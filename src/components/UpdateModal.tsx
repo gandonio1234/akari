@@ -64,7 +64,7 @@ export function UpdateModal({
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [config, setConfig] = useState<UpdaterConfig>({
-    repo: "gandonio/akari",
+    repo: "gandonio1234/akari",
     token: "",
   });
   const [savingCfg, setSavingCfg] = useState(false);
@@ -418,10 +418,10 @@ export function UpdateModal({
                 type="button"
                 disabled={backupBusy}
                 onClick={() => void handleExportBackup()}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:border-accent disabled:opacity-50"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:border-accent disabled:opacity-50"
               >
-                <FolderDown size={14} className="text-accent" />
-                <span>Сохранить копию</span>
+                <FolderDown size={14} className="shrink-0 text-accent" />
+                <span>Сохранить</span>
               </button>
               <button
                 type="button"
@@ -467,7 +467,7 @@ export function UpdateModal({
                     onChange={(e) =>
                       setConfig((prev) => ({ ...prev, repo: e.target.value }))
                     }
-                    placeholder="gandonio/akari"
+                    placeholder="gandonio1234/akari"
                     className="w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
                   />
                 </div>

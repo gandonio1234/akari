@@ -5,10 +5,12 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use tokio::io::AsyncWriteExt;
-use tracing::{info, warn};
+use tracing::info;
+#[cfg(not(any(target_os = "android", target_os = "windows")))]
+use tracing::warn;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEFAULT_GITHUB_REPO: &str = "gandonio/akari";
+pub const DEFAULT_GITHUB_REPO: &str = "gandonio1234/akari";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,7 +136,7 @@ impl UpdaterService {
     pub fn save_config(&self, mut next: UpdaterConfig) -> Result<UpdaterConfig, String> {
         let clean_repo = normalize_repo(&next.repo);
         if clean_repo.is_empty() || !clean_repo.contains('/') {
-            return Err("Укажите репозиторий в формате owner/repo (например: gandonio/akari)".into());
+            return Err("Укажите репозиторий в формате owner/repo (например: gandonio1234/akari)".into());
         }
         next.repo = clean_repo;
         next.token = next.token.trim().to_string();
@@ -635,10 +637,10 @@ mod tests {
 
     #[test]
     fn normalizes_github_repo_urls() {
-        assert_eq!(normalize_repo("gandonio/akari"), "gandonio/akari");
+        assert_eq!(normalize_repo("gandonio1234/akari"), "gandonio1234/akari");
         assert_eq!(
-            normalize_repo("https://github.com/gandonio/akari.git"),
-            "gandonio/akari"
+            normalize_repo("https://github.com/gandonio1234/akari.git"),
+            "gandonio1234/akari"
         );
     }
 
