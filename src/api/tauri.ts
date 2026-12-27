@@ -1,0 +1,316 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AnimeDetail,
+  AnimeLookup,
+  CatalogFilter,
+  CatalogResponse,
+  CharacterSummary,
+  CinemaAddonConfig,
+  CinemaDetail,
+  CinemaStreamOption,
+  CinemaSummary,
+  CustomSourceConfig,
+  DownloadTask,
+  EnqueueDownloadRequest,
+  EpisodeProgress,
+  HomeShowcase,
+  LocalMediaItem,
+  MangaDetail,
+  MangaProgress,
+  MangaSummary,
+  MpvCommand,
+  PlayEpisodeRequest,
+  PlayerKind,
+  PlayerLaunchResult,
+  SearchSuggestion,
+  UpdateDownloadResult,
+  UpdateInfo,
+  UpdateProgress,
+  UpdaterConfig,
+  VoiceoverInfo,
+  WatchProgress,
+} from "../types/anime";
+
+export async function fetchHomeShowcase(
+  includeAdult: boolean,
+  offlineMode: boolean,
+  forceRefresh = false
+): Promise<HomeShowcase> {
+  return invoke<HomeShowcase>("get_home_showcase", {
+    includeAdult,
+    offlineMode,
+    forceRefresh,
+  });
+}
+
+export async function fetchCatalog(filter: CatalogFilter): Promise<CatalogResponse> {
+  return invoke<CatalogResponse>("get_catalog", { filter });
+}
+
+export async function fetchSearchSuggestions(
+  query: string,
+  includeAdult: boolean,
+  offlineMode: boolean
+): Promise<SearchSuggestion[]> {
+  return invoke<SearchSuggestion[]>("search_suggestions", {
+    query,
+    includeAdult,
+    offlineMode,
+  });
+}
+
+export async function fetchAnimeDetail(
+  animeId: number,
+  includeAdult: boolean,
+  offlineMode: boolean
+): Promise<AnimeDetail> {
+  return invoke<AnimeDetail>("get_anime_detail", {
+    animeId,
+    includeAdult,
+    offlineMode,
+  });
+}
+
+export async function fetchSeasonCharacters(
+  animeId: number,
+  offlineMode: boolean
+): Promise<CharacterSummary[]> {
+  return invoke<CharacterSummary[]>("get_season_characters", {
+    animeId,
+    offlineMode,
+  });
+}
+
+export async function fetchVoiceovers(
+  lookup: AnimeLookup,
+  forceRefresh = false
+): Promise<VoiceoverInfo[]> {
+  return invoke<VoiceoverInfo[]>("get_voiceovers", { lookup, forceRefresh });
+}
+
+export async function launchEpisodePlayer(
+  request: PlayEpisodeRequest
+): Promise<PlayerLaunchResult> {
+  return invoke<PlayerLaunchResult>("play_episode", { request });
+}
+
+export async function launchLocalFilePlayer(
+  path: string,
+  title: string,
+  player: PlayerKind
+): Promise<PlayerLaunchResult> {
+  return invoke<PlayerLaunchResult>("play_local_file", {
+    path,
+    title,
+    player,
+  });
+}
+
+export async function sendMpvCommand(command: MpvCommand): Promise<string> {
+  return invoke<string>("mpv_ipc_control", { command });
+}
+
+export async function saveWatchProgress(progress: WatchProgress): Promise<void> {
+  return invoke<void>("save_watch_progress", { progress });
+}
+
+export async function loadWatchProgress(): Promise<WatchProgress[]> {
+  return invoke<WatchProgress[]>("get_watch_progress");
+}
+
+export async function loadAnimeEpisodesProgress(
+  anilistId: number
+): Promise<EpisodeProgress[]> {
+  return invoke<EpisodeProgress[]>("get_anime_episodes_progress", { anilistId });
+}
+
+export async function removeWatchProgress(anilistId: number): Promise<void> {
+  return invoke<void>("remove_watch_progress", { anilistId });
+}
+
+// --- Manga ---
+
+export async function searchManga(
+  query: string | null,
+  lang: string,
+  includeAdult: boolean,
+  page: number,
+  offlineMode: boolean
+): Promise<MangaSummary[]> {
+  return invoke<MangaSummary[]>("search_manga", {
+    query,
+    lang,
+    includeAdult,
+    page,
+    offlineMode,
+  });
+}
+
+export async function fetchMangaDetail(
+  mangaId: string,
+  lang: string,
+  includeAdult: boolean,
+  offlineMode: boolean
+): Promise<MangaDetail> {
+  return invoke<MangaDetail>("get_manga_detail", {
+    mangaId,
+    lang,
+    includeAdult,
+    offlineMode,
+  });
+}
+
+export async function fetchMangaChapterPages(chapterId: string): Promise<string[]> {
+  return invoke<string[]>("get_manga_chapter_pages", { chapterId });
+}
+
+export async function saveMangaProgress(progress: MangaProgress): Promise<void> {
+  return invoke<void>("save_manga_progress", { progress });
+}
+
+export async function loadMangaProgress(): Promise<MangaProgress[]> {
+  return invoke<MangaProgress[]>("get_manga_progress");
+}
+
+// --- Movies & Live-Action Series ---
+
+export async function fetchCinemaCatalog(
+  kind: "movie" | "series",
+  search: string | null,
+  genre: string | null,
+  offlineMode: boolean
+): Promise<CinemaSummary[]> {
+  return invoke<CinemaSummary[]>("get_cinema_catalog", {
+    kind,
+    search,
+    genre,
+    offlineMode,
+  });
+}
+
+export async function fetchCinemaDetail(
+  kind: string,
+  imdbId: string,
+  offlineMode: boolean
+): Promise<CinemaDetail> {
+  return invoke<CinemaDetail>("get_cinema_detail", {
+    kind,
+    imdbId,
+    offlineMode,
+  });
+}
+
+export async function fetchCinemaStreams(
+  kind: string,
+  imdbId: string,
+  season?: number,
+  episode?: number
+): Promise<CinemaStreamOption[]> {
+  return invoke<CinemaStreamOption[]>("get_cinema_streams", {
+    kind,
+    imdbId,
+    season: season ?? null,
+    episode: episode ?? null,
+  });
+}
+
+export async function loadCinemaAddons(): Promise<CinemaAddonConfig[]> {
+  return invoke<CinemaAddonConfig[]>("get_cinema_addons");
+}
+
+export async function saveCinemaAddons(
+  addons: CinemaAddonConfig[]
+): Promise<number> {
+  return invoke<number>("save_cinema_addons", { addons });
+}
+
+// --- Offline & Sources ---
+
+export async function enqueueDownload(
+  request: EnqueueDownloadRequest
+): Promise<DownloadTask> {
+  return invoke<DownloadTask>("enqueue_download", { request });
+}
+
+export async function listDownloads(): Promise<DownloadTask[]> {
+  return invoke<DownloadTask[]>("list_downloads");
+}
+
+export async function deleteDownload(
+  id: number,
+  deleteFile: boolean
+): Promise<void> {
+  return invoke<void>("delete_download", { id, deleteFile });
+}
+
+export async function scanLocalLibrary(
+  extraDir?: string
+): Promise<LocalMediaItem[]> {
+  return invoke<LocalMediaItem[]>("scan_local_library", {
+    extraDir: extraDir || null,
+  });
+}
+
+export async function getDownloadDir(): Promise<string> {
+  return invoke<string>("get_download_dir");
+}
+
+export async function loadCustomSources(): Promise<CustomSourceConfig[]> {
+  return invoke<CustomSourceConfig[]>("get_custom_sources");
+}
+
+export async function saveCustomSources(
+  sources: CustomSourceConfig[]
+): Promise<number> {
+  return invoke<number>("save_custom_sources", { sources });
+}
+
+export async function clearApiCache(): Promise<number> {
+  return invoke<number>("clear_cache");
+}
+
+// --- Updater & Backup ---
+
+export async function getAppVersion(): Promise<string> {
+  return invoke<string>("get_app_version");
+}
+
+export async function getUpdaterConfig(): Promise<UpdaterConfig> {
+  return invoke<UpdaterConfig>("get_updater_config");
+}
+
+export async function saveUpdaterConfig(config: UpdaterConfig): Promise<UpdaterConfig> {
+  return invoke<UpdaterConfig>("save_updater_config", { config });
+}
+
+export async function checkForUpdate(): Promise<UpdateInfo> {
+  return invoke<UpdateInfo>("check_for_update");
+}
+
+export async function downloadAndInstallUpdate(
+  assetUrl: string,
+  assetName: string,
+  expectedSize: number
+): Promise<UpdateDownloadResult> {
+  return invoke<UpdateDownloadResult>("download_and_install_update", {
+    assetUrl,
+    assetName,
+    expectedSize,
+  });
+}
+
+export async function getUpdateProgress(): Promise<UpdateProgress> {
+  return invoke<UpdateProgress>("get_update_progress");
+}
+
+export async function restartApp(): Promise<void> {
+  return invoke<void>("restart_app");
+}
+
+export async function exportUserBackup(extraJson?: string): Promise<string> {
+  return invoke<string>("export_user_backup", { extraJson: extraJson ?? null });
+}
+
+export async function importUserBackup(jsonContent: string): Promise<number> {
+  return invoke<number>("import_user_backup", { jsonContent });
+}

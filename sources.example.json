@@ -1,0 +1,13 @@
+{
+  "sources": [
+    {
+      "id": "local-media-bridge",
+      "name": "Мой медиа-мост (Studio Band / JAM Club / Plex)",
+      "baseUrl": "http://127.0.0.1:8787/api",
+      "enabled": false,
+      "headers": {
+        "X-Client": "AnimeLauncher"
+      }
+    }
+  ]
+}

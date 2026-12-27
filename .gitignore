@@ -1,0 +1,27 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/app/src/main/jniLibs/
+src-tauri/gen/android/build/
+src-tauri/gen/android/local.properties
+src-tauri/gen/android/keystore.properties
+src-tauri/gen/android/app/src/main/assets/
+
+# Signing keys & local secrets (NEVER commit!)
+*.jks
+*.keystore
+*.p12
+updater.json
+sources.json
+cinema_addons.json
+akari_backup.json
+.env
+.env.*
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db

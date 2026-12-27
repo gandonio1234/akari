@@ -1,0 +1,20 @@
+artboard("akari_icon", w=512, h=512, bg="none")
+coords("illustrator")
+origin("top_left")
+
+// 1. Unified matte midnight squircle (single seamless radial lighting, zero rings or stripes)
+tile = squircle(448, 448, n=5.0, at=(256, 256))
+  | fill(radial((256, 175), 360, "#1E2434", "#0C0F16"))
+  | no_stroke()
+
+// 2. Clean golden crescent optically centered inside the squircle
+crescent = circle(r=136, at=(262, 256))
+  | diff(circle(r=110, at=(308, 240)))
+  | fill(linear((138, 120), (360, 392), "#F9D68E", "#DE8E28", interp="perceptual"))
+  | no_stroke()
+
+// 3. Soft G2-rounded Play mark nestled cleanly inside the crescent curve
+play_tri = polyline([(246, 186), (368, 252), (246, 318)], closed=true)
+  | fillet("all", r=24, shape="g2")
+  | fill(linear((246, 186), (368, 318), "#FDE5B4", "#E69B35", interp="perceptual"))
+  | no_stroke()

@@ -1,0 +1,720 @@
+pub mod api;
+pub mod cache;
+pub mod dns;
+pub mod models;
+pub mod offline;
+pub mod player;
+pub mod providers;
+pub mod proxy;
+pub mod updater;
+
+use crate::api::cinema::CinemaService;
+use crate::api::mangadex::MangaDexService;
+use crate::api::CatalogService;
+use crate::cache::SqliteCache;
+use crate::models::{
+    AnimeDetail, AnimeLookup, CatalogFilter, CatalogResponse, CharacterSummary, CinemaAddonConfig,
+    CinemaDetail, CinemaStreamOption, CinemaSummary, CustomSourceConfig, DownloadTask,
+    EnqueueDownloadRequest, EpisodeProgress, HomeShowcase, LocalMediaItem, MangaDetail,
+    MangaProgress, MangaSummary, PlayEpisodeRequest, PlayerKind, PlayerLaunchResult,
+    SearchSuggestion, StreamKind, StreamResult, VoiceoverInfo, WatchProgress,
+};
+use crate::offline::OfflineManager;
+use crate::player::{MpvCommand, PlayerManager};
+use crate::providers::ProviderRegistry;
+use crate::proxy::{build_local_proxy_url, start_local_proxy};
+use crate::updater::{
+    UpdateDownloadResult, UpdateInfo, UpdateProgress, UpdaterConfig, UpdaterService,
+    CURRENT_VERSION,
+};
+use reqwest::Client;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{Manager, State};
+use tracing_subscriber::EnvFilter;
+
+pub struct AppState {
+    pub catalog: CatalogService,
+    pub manga: MangaDexService,
+    pub cinema: CinemaService,
+    pub cache: Arc<SqliteCache>,
+    pub providers: Arc<ProviderRegistry>,
+    pub player: PlayerManager,
+    pub offline: Arc<OfflineManager>,
+    pub updater: Arc<UpdaterService>,
+    pub data_dir: std::path::PathBuf,
+    pub proxy_port: u16,
+}
+
+#[tauri::command]
+async fn get_home_showcase(
+    state: State<'_, AppState>,
+    include_adult: bool,
+    offline_mode: bool,
+    force_refresh: Option<bool>,
+) -> Result<HomeShowcase, String> {
+    state
+        .catalog
+        .get_home_showcase(include_adult, offline_mode, force_refresh.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_catalog(
+    state: State<'_, AppState>,
+    filter: CatalogFilter,
+) -> Result<CatalogResponse, String> {
+    state
+        .catalog
+        .get_catalog(&filter)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn search_suggestions(
+    state: State<'_, AppState>,
+    query: String,
+    include_adult: bool,
+    offline_mode: bool,
+) -> Result<Vec<SearchSuggestion>, String> {
+    state
+        .catalog
+        .search_suggestions(&query, include_adult, offline_mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_anime_detail(
+    state: State<'_, AppState>,
+    anime_id: i64,
+    include_adult: bool,
+    offline_mode: bool,
+) -> Result<AnimeDetail, String> {
+    state
+        .catalog
+        .get_anime_detail(anime_id, include_adult, offline_mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_season_characters(
+    state: State<'_, AppState>,
+    anime_id: i64,
+    offline_mode: bool,
+) -> Result<Vec<CharacterSummary>, String> {
+    state
+        .catalog
+        .get_season_characters(anime_id, offline_mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_voiceovers(
+    state: State<'_, AppState>,
+    lookup: AnimeLookup,
+    force_refresh: Option<bool>,
+) -> Result<Vec<VoiceoverInfo>, String> {
+    let key = SqliteCache::make_key("voiceovers_v6", &lookup.anilist_id).ok();
+    if !force_refresh.unwrap_or(false) {
+        if let Some(ref k) = key {
+            if let Ok(Some(cached)) = state.cache.get::<Vec<VoiceoverInfo>>(k) {
+                if !cached.is_empty() {
+                    return Ok(cached);
+                }
+            }
+        }
+    }
+
+    let list = state
+        .providers
+        .get_all_voiceovers(&lookup)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let Some(ref k) = key {
+        let _ = state.cache.set(k, &list, 30 * 60);
+    }
+    Ok(list)
+}
+
+#[tauri::command]
+async fn play_episode(
+    state: State<'_, AppState>,
+    request: PlayEpisodeRequest,
+) -> Result<PlayerLaunchResult, String> {
+    if let Some(local_path) = state.offline.find_local_episode(
+        request.anime.anilist_id,
+        request.episode,
+        &request.provider_id,
+        &request.voiceover_id,
+    ) {
+        let path_str = local_path.to_string_lossy().into_owned();
+        let proxy_url = build_local_proxy_url(state.proxy_port, &path_str);
+        let mime = if path_str.to_lowercase().ends_with(".m3u8") {
+            "application/vnd.apple.mpegurl"
+        } else {
+            "video/mp4"
+        };
+        let local_stream = StreamResult {
+            url: path_str,
+            proxy_url: Some(proxy_url),
+            quality: "Локально".into(),
+            mime_type: mime.into(),
+            headers: HashMap::new(),
+            episode: request.episode,
+            title: format!(
+                "{} — Серия {} (Офлайн)",
+                request
+                    .anime
+                    .title_russian
+                    .as_deref()
+                    .unwrap_or(&request.anime.title_romaji),
+                request.episode
+            ),
+            provider_id: "local".into(),
+            voiceover_name: "Локальный файл".into(),
+            stream_kind: StreamKind::DirectVideo,
+            opening: None,
+            ending: None,
+            is_local: true,
+            quality_urls: HashMap::new(),
+        };
+        return state
+            .player
+            .launch(request.player, local_stream)
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    let mut stream = state
+        .providers
+        .get_stream_url(
+            &request.provider_id,
+            &request.anime,
+            &request.voiceover_id,
+            request.episode,
+            request.preferred_quality.as_deref(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Automatically attach exact Opening & Ending skip timestamps from AniSkip API
+    // for ANY direct video stream (AniLibria, AnimeVost, AniTube UA, custom sources)!
+    if stream.stream_kind == StreamKind::DirectVideo
+        && (stream.opening.is_none() || stream.ending.is_none())
+    {
+        if let Some(mal_id) = request.anime.mal_id {
+            let (op, ed) = state
+                .providers
+                .fetch_aniskip_intervals(mal_id, request.episode)
+                .await;
+            if stream.opening.is_none() {
+                stream.opening = op;
+            }
+            if stream.ending.is_none() {
+                stream.ending = ed;
+            }
+        }
+    }
+
+    state
+        .player
+        .launch(request.player, stream)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn play_local_file(
+    state: State<'_, AppState>,
+    path: String,
+    title: String,
+    player: PlayerKind,
+) -> Result<PlayerLaunchResult, String> {
+    let proxy_url = build_local_proxy_url(state.proxy_port, &path);
+    let ext = std::path::Path::new(&path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "m3u8" => "application/vnd.apple.mpegurl",
+        _ => "video/mp4",
+    };
+
+    let stream = StreamResult {
+        url: path,
+        proxy_url: Some(proxy_url),
+        quality: "Локально".into(),
+        mime_type: mime.into(),
+        headers: HashMap::new(),
+        episode: 1.0,
+        title,
+        provider_id: "local".into(),
+        voiceover_name: "Локальный файл".into(),
+        stream_kind: StreamKind::DirectVideo,
+        opening: None,
+        ending: None,
+        is_local: true,
+        quality_urls: HashMap::new(),
+    };
+
+    state
+        .player
+        .launch(player, stream)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn mpv_ipc_control(
+    state: State<'_, AppState>,
+    command: MpvCommand,
+) -> Result<String, String> {
+    state
+        .player
+        .send_ipc_command(command)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_watch_progress(
+    state: State<'_, AppState>,
+    progress: WatchProgress,
+) -> Result<(), String> {
+    state
+        .cache
+        .save_watch_progress(&progress)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_watch_progress(state: State<'_, AppState>) -> Result<Vec<WatchProgress>, String> {
+    state
+        .cache
+        .list_watch_progress(24)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_anime_episodes_progress(
+    state: State<'_, AppState>,
+    anilist_id: i64,
+) -> Result<Vec<EpisodeProgress>, String> {
+    state
+        .cache
+        .list_anime_episodes_progress(anilist_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn remove_watch_progress(
+    state: State<'_, AppState>,
+    anilist_id: i64,
+) -> Result<(), String> {
+    state
+        .cache
+        .remove_watch_progress(anilist_id)
+        .map_err(|e| e.to_string())
+}
+
+// ================= MANGA COMMANDS =================
+
+#[tauri::command]
+async fn search_manga(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    lang: String,
+    include_adult: bool,
+    page: u32,
+    offline_mode: bool,
+) -> Result<Vec<MangaSummary>, String> {
+    state
+        .manga
+        .search_manga(query.as_deref(), &lang, include_adult, page.max(1), offline_mode)
+        .await
+}
+
+#[tauri::command]
+async fn get_manga_detail(
+    state: State<'_, AppState>,
+    manga_id: String,
+    lang: String,
+    include_adult: bool,
+    offline_mode: bool,
+) -> Result<MangaDetail, String> {
+    state
+        .manga
+        .get_manga_detail(&manga_id, &lang, include_adult, offline_mode)
+        .await
+}
+
+#[tauri::command]
+async fn get_manga_chapter_pages(
+    state: State<'_, AppState>,
+    chapter_id: String,
+) -> Result<Vec<String>, String> {
+    state.manga.get_chapter_pages(&chapter_id).await
+}
+
+#[tauri::command]
+async fn save_manga_progress(
+    state: State<'_, AppState>,
+    progress: MangaProgress,
+) -> Result<(), String> {
+    state
+        .cache
+        .save_manga_progress(&progress)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_manga_progress(state: State<'_, AppState>) -> Result<Vec<MangaProgress>, String> {
+    state
+        .cache
+        .list_manga_progress(20)
+        .map_err(|e| e.to_string())
+}
+
+// ================= MOVIES & SERIES COMMANDS =================
+
+#[tauri::command]
+async fn get_cinema_catalog(
+    state: State<'_, AppState>,
+    kind: String,
+    search: Option<String>,
+    genre: Option<String>,
+    offline_mode: bool,
+) -> Result<Vec<CinemaSummary>, String> {
+    state
+        .cinema
+        .get_catalog(&kind, search.as_deref(), genre.as_deref(), offline_mode)
+        .await
+}
+
+#[tauri::command]
+async fn get_cinema_detail(
+    state: State<'_, AppState>,
+    kind: String,
+    imdb_id: String,
+    offline_mode: bool,
+) -> Result<CinemaDetail, String> {
+    state.cinema.get_detail(&kind, &imdb_id, offline_mode).await
+}
+
+#[tauri::command]
+async fn get_cinema_streams(
+    state: State<'_, AppState>,
+    kind: String,
+    imdb_id: String,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> Result<Vec<CinemaStreamOption>, String> {
+    state
+        .cinema
+        .get_streams(&kind, &imdb_id, season, episode)
+        .await
+}
+
+#[tauri::command]
+async fn get_cinema_addons(
+    state: State<'_, AppState>,
+) -> Result<Vec<CinemaAddonConfig>, String> {
+    Ok(state.cinema.list_addons().await)
+}
+
+#[tauri::command]
+async fn save_cinema_addons(
+    state: State<'_, AppState>,
+    addons: Vec<CinemaAddonConfig>,
+) -> Result<usize, String> {
+    state.cinema.save_addons(addons).await
+}
+
+// ================= OFFLINE / DOWNLOADS / SOURCES =================
+
+#[tauri::command]
+async fn enqueue_download(
+    state: State<'_, AppState>,
+    request: EnqueueDownloadRequest,
+) -> Result<DownloadTask, String> {
+    state.offline.enqueue(request)
+}
+
+#[tauri::command]
+async fn list_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadTask>, String> {
+    state.offline.list_downloads()
+}
+
+#[tauri::command]
+async fn delete_download(
+    state: State<'_, AppState>,
+    id: i64,
+    delete_file: bool,
+) -> Result<(), String> {
+    state.offline.delete_download(id, delete_file)
+}
+
+#[tauri::command]
+async fn scan_local_library(
+    state: State<'_, AppState>,
+    extra_dir: Option<String>,
+) -> Result<Vec<LocalMediaItem>, String> {
+    Ok(state.offline.scan_local_library(extra_dir.as_deref()))
+}
+
+#[tauri::command]
+async fn get_download_dir(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.offline.download_dir().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn get_custom_sources(state: State<'_, AppState>) -> Result<Vec<CustomSourceConfig>, String> {
+    Ok(state.providers.list_custom_configs().await)
+}
+
+#[tauri::command]
+async fn save_custom_sources(
+    state: State<'_, AppState>,
+    sources: Vec<CustomSourceConfig>,
+) -> Result<usize, String> {
+    state
+        .providers
+        .save_custom_configs(sources)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clear_cache(state: State<'_, AppState>) -> Result<u64, String> {
+    state.cache.clear_all().map_err(|e| e.to_string())
+}
+
+// ================= UPDATER & BACKUP COMMANDS =================
+
+#[tauri::command]
+async fn get_app_version() -> Result<String, String> {
+    Ok(CURRENT_VERSION.to_string())
+}
+
+#[tauri::command]
+async fn get_updater_config(state: State<'_, AppState>) -> Result<UpdaterConfig, String> {
+    Ok(state.updater.get_config())
+}
+
+#[tauri::command]
+async fn save_updater_config(
+    state: State<'_, AppState>,
+    config: UpdaterConfig,
+) -> Result<UpdaterConfig, String> {
+    state.updater.save_config(config)
+}
+
+#[tauri::command]
+async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    state.updater.check_for_update().await
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    state: State<'_, AppState>,
+    asset_url: String,
+    asset_name: String,
+    expected_size: u64,
+) -> Result<UpdateDownloadResult, String> {
+    state
+        .updater
+        .download_and_install(&asset_url, &asset_name, expected_size)
+        .await
+}
+
+#[tauri::command]
+async fn get_update_progress(state: State<'_, AppState>) -> Result<UpdateProgress, String> {
+    Ok(state.updater.get_progress())
+}
+
+#[tauri::command]
+async fn restart_app(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+        app.exit(0);
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn export_user_backup(
+    state: State<'_, AppState>,
+    extra_json: Option<String>,
+) -> Result<String, String> {
+    let mut payload = state
+        .cache
+        .export_user_backup()
+        .map_err(|e| e.to_string())?;
+    if let Some(extra_s) = extra_json {
+        if let Ok(extra_v) = serde_json::from_str::<serde_json::Value>(&extra_s) {
+            payload["frontendState"] = extra_v;
+        }
+    }
+    let pretty = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    let backup_file = state.data_dir.join("akari_backup.json");
+    let _ = std::fs::write(&backup_file, &pretty);
+    Ok(pretty)
+}
+
+#[tauri::command]
+async fn import_user_backup(
+    state: State<'_, AppState>,
+    json_content: String,
+) -> Result<usize, String> {
+    let payload: serde_json::Value =
+        serde_json::from_str(&json_content).map_err(|e| format!("Некорректный JSON-файл резервной копии: {e}"))?;
+    state
+        .cache
+        .import_user_backup(&payload)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .try_init();
+
+    tauri::Builder::default()
+        .setup(|app| {
+            let cache_dir = app
+                .path()
+                .app_cache_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("akari-cache"));
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("akari-data"));
+            let download_dir = app
+                .path()
+                .video_dir()
+                .unwrap_or_else(|_| data_dir.clone())
+                .join("Akari");
+
+            // Store SQLite user database (watch history, episode resume, manga progress, downloads)
+            // in PERMANENT `data_dir` so Android cache cleanup & app updates never wipe progress!
+            let permanent_db = data_dir.join("akari_db.sqlite");
+            let legacy_cache_db = cache_dir.join("anime_cache.db");
+            let cache = Arc::new(
+                SqliteCache::open(&permanent_db).expect("failed to initialize SQLite database"),
+            );
+            let _ = cache.migrate_user_data_from(&legacy_cache_db);
+            let _ = cache.purge_old(30 * 24 * 60 * 60);
+
+            let dns_resolver = crate::dns::AkariDnsResolver::new();
+            let http = Client::builder()
+                .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .dns_resolver(Arc::clone(&dns_resolver))
+                .connect_timeout(Duration::from_secs(6))
+                .timeout(Duration::from_secs(18))
+                .tcp_nodelay(true)
+                .pool_idle_timeout(Duration::from_secs(60))
+                .build()
+                .expect("failed to build HTTP client");
+
+            let proxy_port = tauri::async_runtime::block_on(start_local_proxy(http.clone(), dns_resolver))
+                .expect("failed to start local media proxy");
+
+            let updater = Arc::new(UpdaterService::new(http.clone(), &data_dir, &cache_dir));
+            let catalog = CatalogService::new(http.clone(), Arc::clone(&cache));
+            let manga = MangaDexService::new(http.clone(), Arc::clone(&cache), proxy_port);
+            let cinema = CinemaService::new(
+                http.clone(),
+                Arc::clone(&cache),
+                proxy_port,
+                data_dir.join("cinema_addons.json"),
+            );
+            let providers = Arc::new(ProviderRegistry::new(
+                http.clone(),
+                data_dir.join("sources.json"),
+            ));
+            let player = PlayerManager::new(proxy_port);
+            let offline = OfflineManager::new(
+                Arc::clone(&cache),
+                Arc::clone(&providers),
+                http,
+                download_dir,
+                proxy_port,
+            );
+
+            app.manage(AppState {
+                catalog,
+                manga,
+                cinema,
+                cache,
+                providers,
+                player,
+                offline,
+                updater,
+                data_dir,
+                proxy_port,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_home_showcase,
+            get_catalog,
+            search_suggestions,
+            get_anime_detail,
+            get_season_characters,
+            get_voiceovers,
+            play_episode,
+            play_local_file,
+            mpv_ipc_control,
+            save_watch_progress,
+            get_watch_progress,
+            get_anime_episodes_progress,
+            remove_watch_progress,
+            search_manga,
+            get_manga_detail,
+            get_manga_chapter_pages,
+            save_manga_progress,
+            get_manga_progress,
+            get_cinema_catalog,
+            get_cinema_detail,
+            get_cinema_streams,
+            get_cinema_addons,
+            save_cinema_addons,
+            enqueue_download,
+            list_downloads,
+            delete_download,
+            scan_local_library,
+            get_download_dir,
+            get_custom_sources,
+            save_custom_sources,
+            clear_cache,
+            get_app_version,
+            get_updater_config,
+            save_updater_config,
+            check_for_update,
+            download_and_install_update,
+            get_update_progress,
+            restart_app,
+            export_user_backup,
+            import_user_backup,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Akari");
+}
