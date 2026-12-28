@@ -33,7 +33,7 @@ import {
 } from "firebase/firestore";
 import type { MangaProgress, WatchProgress } from "../types/anime";
 import { detectPlatform, getCloudHandle, getOrCreateDeviceId } from "./firebase";
-import { CREATOR_EMAIL } from "./firebaseConfig";
+import { CREATOR_UID } from "./firebaseConfig";
 import type {
   AkariAnnouncement,
   AkariInstallRecord,
@@ -91,10 +91,8 @@ function generateRoomCode(): string {
   return code;
 }
 
-function isCreatorEmail(user: User | null): boolean {
-  return Boolean(
-    user?.email && user.email.toLowerCase() === CREATOR_EMAIL.toLowerCase()
-  );
+function isCreatorUser(user: User | null): boolean {
+  return Boolean(user && user.uid === CREATOR_UID);
 }
 
 // ================= AUTH & PROFILE =================
@@ -158,7 +156,7 @@ export async function ensureUserProfile(
   const ref = doc(handle.db, "users", user.uid);
   const existing = await getDoc(ref);
 
-  const creatorVerified = isCreatorEmail(user) && user.emailVerified;
+  const creatorVerified = isCreatorUser(user) && user.emailVerified;
   let profile: AkariUserProfile;
 
   if (existing.exists()) {

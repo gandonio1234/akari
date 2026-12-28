@@ -378,7 +378,7 @@ export function AuthGateScreen({
                     maxLength={40}
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Akari"
+                    placeholder="Ваше имя"
                     className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
                   />
                 </div>

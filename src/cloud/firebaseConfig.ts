@@ -60,6 +60,6 @@ export function clearFirebaseConfigOverride(): void {
   localStorage.removeItem(STORAGE_KEY);
 }
 
-export const CREATOR_EMAIL = "gandonio1234@users.noreply.github.com";
+export const CREATOR_UID = "q3ug9J9Rg7Oy68tMQuSdAnpOh0z2";
 export const GOOGLE_WEB_CLIENT_ID =
   "308813042225-36opvlbvbm100ivk7u5dbqocpobq003d.apps.googleusercontent.com";

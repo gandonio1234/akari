@@ -21,7 +21,7 @@ import {
   resendVerificationEmail,
   updateMyProfile,
 } from "../cloud/cloudService";
-import { CREATOR_EMAIL } from "../cloud/firebaseConfig";
+import { CREATOR_UID } from "../cloud/firebaseConfig";
 import type { AkariUserProfile } from "../cloud/types";
 
 interface ProfileModalProps {
@@ -113,7 +113,7 @@ export function ProfileModal({
   }
 
   const isPendingCreator =
-    userEmail?.toLowerCase() === CREATOR_EMAIL.toLowerCase() &&
+    profile.uid === CREATOR_UID &&
     profile.role !== "creator";
 
   return (

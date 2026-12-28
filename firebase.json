@@ -29,7 +29,6 @@
       "emailPassword": true,
       "googleSignIn": {
         "oAuthBrandDisplayName": "Akari",
-        "supportEmail": "gandonio1234@users.noreply.github.com",
         "authorizedRedirectUris": [
           "https://akari-anime-cloud.firebaseapp.com/__/auth/handler",
           "https://akari-anime-cloud.web.app/__/auth/handler",
