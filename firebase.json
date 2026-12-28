@@ -31,8 +31,9 @@
         "oAuthBrandDisplayName": "Akari",
         "supportEmail": "gandonio1234@users.noreply.github.com",
         "authorizedRedirectUris": [
-          "http://localhost:1420",
-          "http://127.0.0.1"
+          "https://akari-anime-cloud.firebaseapp.com/__/auth/handler",
+          "https://akari-anime-cloud.web.app/__/auth/handler",
+          "http://localhost:1420"
         ]
       }
     }

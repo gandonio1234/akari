@@ -13,12 +13,12 @@ export interface AkariFirebaseConfig {
  * This gets populated automatically once the Firebase project is created & linked.
  */
 export const DEFAULT_FIREBASE_CONFIG: AkariFirebaseConfig = {
-  apiKey: "",
-  authDomain: "",
-  projectId: "",
-  storageBucket: "",
-  messagingSenderId: "",
-  appId: "",
+  apiKey: "AIzaSyByd80PkzkYx1bX4mKTdNhMsiXI6mf_pF8",
+  authDomain: "akari-anime-cloud.firebaseapp.com",
+  projectId: "akari-anime-cloud",
+  storageBucket: "akari-anime-cloud.firebasestorage.app",
+  messagingSenderId: "308813042225",
+  appId: "1:308813042225:web:2663b1caafddbede4a3b10",
 };
 
 const STORAGE_KEY = "akari_firebase_config";

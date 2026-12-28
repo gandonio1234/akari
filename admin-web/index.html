@@ -73,8 +73,14 @@
       import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, signOut } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
       import { getFirestore, collection, doc, onSnapshot, query, orderBy, limit, updateDoc, deleteDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
-      // Populated automatically when Firebase project is provisioned
-      const firebaseConfig = window.AKARI_FIREBASE_CONFIG || null;
+      const firebaseConfig = {
+        apiKey: "AIzaSyByd80PkzkYx1bX4mKTdNhMsiXI6mf_pF8",
+        authDomain: "akari-anime-cloud.firebaseapp.com",
+        projectId: "akari-anime-cloud",
+        storageBucket: "akari-anime-cloud.firebasestorage.app",
+        messagingSenderId: "308813042225",
+        appId: "1:308813042225:web:2663b1caafddbede4a3b10",
+      };
       const statusEl = document.getElementById("status");
       const loginBox = document.getElementById("loginBox");
       const dash = document.getElementById("dashboard");
