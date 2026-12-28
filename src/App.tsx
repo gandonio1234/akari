@@ -14,9 +14,13 @@ import {
   HardDrive,
   Home,
   Loader2,
+  LogOut,
+  Megaphone,
   Palette,
   RefreshCw,
+  Shield,
   SlidersHorizontal,
+  Users,
   Wifi,
   WifiOff,
   X,
@@ -26,15 +30,31 @@ import {
   clearApiCache,
   fetchCatalog,
   fetchHomeShowcase,
+  getAppVersion,
   launchEpisodePlayer,
   loadWatchProgress,
   removeWatchProgress,
+  saveWatchProgress,
 } from "./api/tauri";
+import { UserAvatar } from "./cloud/avatars";
+import {
+  ensureUserProfile,
+  loadCloudPreferences,
+  logoutCloud,
+  mergeProgressWithCloud,
+  saveCloudPreferences,
+  subscribeAnnouncement,
+  subscribeAuth,
+  subscribeCloudProgress,
+} from "./cloud/cloudService";
+import type { AkariAnnouncement, AkariUserProfile } from "./cloud/types";
 import { AnimeCard } from "./components/AnimeCard";
 import { AnimePage } from "./components/AnimePage";
+import { AuthGateScreen } from "./components/AuthGateScreen";
 import { FilterPanel } from "./components/FilterPanel";
 import { HomeView } from "./components/HomeView";
 import { OfflineQueueView } from "./components/OfflineQueueView";
+import { ProfileModal } from "./components/ProfileModal";
 import { SearchBar } from "./components/SearchBar";
 import { SourcesModal } from "./components/SourcesModal";
 import { UpdateModal } from "./components/UpdateModal";
@@ -65,8 +85,26 @@ const MangaView = lazy(() =>
 const CinemaView = lazy(() =>
   import("./components/CinemaView").then((m) => ({ default: m.CinemaView }))
 );
+const WatchTogetherView = lazy(() =>
+  import("./components/WatchTogetherView").then((m) => ({
+    default: m.WatchTogetherView,
+  }))
+);
+const ModerationView = lazy(() =>
+  import("./components/ModerationView").then((m) => ({
+    default: m.ModerationView,
+  }))
+);
 
-type NavTab = "home" | "catalog" | "manga" | "cinema" | "genres" | "offline";
+type NavTab =
+  | "home"
+  | "catalog"
+  | "rooms"
+  | "manga"
+  | "cinema"
+  | "genres"
+  | "offline"
+  | "moderation";
 
 const INITIAL_FILTER: CatalogFilter = {
   search: "",
@@ -134,8 +172,31 @@ export function App() {
   } | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState<boolean>(false);
   const [updateOpen, setUpdateOpen] = useState<boolean>(false);
+  const [profileOpen, setProfileOpen] = useState<boolean>(false);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+
+  // Cloud Auth, Profile, Sync & Announcement
+  const [appVersion, setAppVersion] = useState<string>("5.0.0");
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
+  const [authEmailVerified, setAuthEmailVerified] = useState<boolean>(false);
+  const [userProfile, setUserProfile] = useState<AkariUserProfile | null>(null);
+  const [announcement, setAnnouncement] = useState<AkariAnnouncement | null>(null);
+  const [annDismissed, setAnnDismissed] = useState<boolean>(false);
+  const [pendingPartyAnime, setPendingPartyAnime] = useState<{
+    anilistId: number;
+    malId: number | null;
+    seasonYear: number | null;
+    title: string;
+    romaji: string;
+    cover: string | null;
+    providerId: string;
+    voiceoverId: string;
+    voiceoverName: string;
+    episode: number;
+    quality: string;
+  } | null>(null);
 
   const headerMenusRef = useRef<HTMLDivElement>(null);
   const debouncedSearch = useDebounce(filter.search ?? "", 300);
@@ -191,6 +252,74 @@ export function App() {
       .then(setWatchHistory)
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    void getAppVersion().then(setAppVersion).catch(() => {});
+  }, []);
+
+  // Subscribe Firebase Auth & live profile; merge local SQLite progress <-> cloud on sign-in!
+  useEffect(() => {
+    let progressUnsub: (() => void) | null = null;
+    let annUnsub: (() => void) | null = null;
+    const unsub = subscribeAuth((user, profile) => {
+      setAuthReady(true);
+      setAuthUserEmail(user?.email ?? null);
+      setAuthEmailVerified(Boolean(user?.emailVerified));
+      if (progressUnsub) {
+        progressUnsub();
+        progressUnsub = null;
+      }
+      if (annUnsub) {
+        annUnsub();
+        annUnsub = null;
+      }
+      if (user && profile) {
+        setUserProfile(profile);
+        void loadWatchProgress()
+          .then((localItems) =>
+            mergeProgressWithCloud(user.uid, localItems, saveWatchProgress)
+          )
+          .then(setWatchHistory)
+          .catch(() => {});
+        void loadCloudPreferences(user.uid).then((prefs) => {
+          if (prefs?.theme) setTheme(prefs.theme as ThemeId);
+          if (prefs?.lang) setLang(prefs.lang as LangCode);
+        });
+        progressUnsub = subscribeCloudProgress(user.uid, (cloudItems) => {
+          if (cloudItems.length > 0) {
+            setWatchHistory(cloudItems);
+          }
+        });
+        annUnsub = subscribeAnnouncement((a) => {
+          setAnnouncement(a);
+          setAnnDismissed(false);
+        });
+      } else if (user && !profile) {
+        void ensureUserProfile(user, appVersion)
+          .then(setUserProfile)
+          .catch(() => {});
+      } else {
+        setUserProfile(null);
+      }
+    });
+    return () => {
+      unsub();
+      if (progressUnsub) progressUnsub();
+      if (annUnsub) annUnsub();
+    };
+  }, [appVersion]);
+
+  // Sync theme & language changes up to cloud
+  useEffect(() => {
+    if (!userProfile) return;
+    void saveCloudPreferences(userProfile.uid, {
+      theme,
+      lang,
+      autoSkip: localStorage.getItem("akari_auto_skip") === "1",
+      favorites: [],
+      updatedAt: Date.now(),
+    });
+  }, [theme, lang, userProfile?.uid]);
 
   useEffect(() => {
     refreshHistory();
@@ -349,6 +478,10 @@ export function App() {
         setQueuePlayIndex(null);
         return true;
       }
+      if (profileOpen) {
+        setProfileOpen(false);
+        return true;
+      }
       if (updateOpen) {
         setUpdateOpen(false);
         return true;
@@ -381,6 +514,7 @@ export function App() {
     };
   }, [
     standaloneStream,
+    profileOpen,
     updateOpen,
     sourcesOpen,
     themeMenuOpen,
@@ -440,9 +574,13 @@ export function App() {
     });
   }
 
+  const isStaff =
+    userProfile?.role === "creator" || userProfile?.role === "moderator";
+
   const navItems: { id: NavTab; label: string; icon: typeof Home; badge?: number }[] = [
     { id: "home", label: t.navHome, icon: Home },
     { id: "catalog", label: t.navCatalog, icon: Compass },
+    { id: "rooms", label: "Вместе", icon: Users },
     { id: "manga", label: t.navManga, icon: BookOpen },
     { id: "cinema", label: t.navCinema, icon: Clapperboard },
     { id: "genres", label: t.navTopGenres, icon: Crown },
@@ -452,7 +590,47 @@ export function App() {
       icon: HardDrive,
       badge: watchQueue.length > 0 ? watchQueue.length : undefined,
     },
+    ...(isStaff ? [{ id: "moderation" as NavTab, label: "Модерация", icon: Shield }] : []),
   ];
+
+  if (!authReady) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-canvas text-ink">
+        <Loader2 size={28} className="animate-spin text-accent" />
+      </div>
+    );
+  }
+
+  if (!userProfile) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <AuthGateScreen
+          appVersion={appVersion}
+          onAuthenticated={(prof) => setUserProfile(prof)}
+        />
+      </MotionConfig>
+    );
+  }
+
+  if (userProfile.banned) {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-canvas p-6 text-center text-ink">
+        <AlertCircle size={36} className="text-rosewarn" />
+        <h1 className="text-xl font-bold">Аккаунт заблокирован</h1>
+        <p className="max-w-sm text-xs text-muted">
+          Доступ к Akari для @{userProfile.username} ограничен модератором.
+        </p>
+        <button
+          type="button"
+          onClick={() => void logoutCloud()}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-4 py-2 text-xs font-semibold text-ink"
+        >
+          <LogOut size={14} />
+          <span>Выйти из аккаунта</span>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">
@@ -631,8 +809,25 @@ export function App() {
               )}
             </div>
 
-            {/* Right Controls: Update Button + Live Refresh + Theme Picker + Language Picker */}
+            {/* Right Controls: Admin (staff) + Update + Refresh + Theme + Lang + Profile Avatar */}
             <div ref={headerMenusRef} className="relative flex shrink-0 items-center gap-1.5 sm:gap-2">
+              {isStaff && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedAnime(null);
+                    setActiveTab("moderation");
+                  }}
+                  title="Панель модерации"
+                  className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors md:hidden ${
+                    activeTab === "moderation"
+                      ? "border-accent bg-accent/20 text-accent"
+                      : "border-line bg-surface text-accent hover:border-accent"
+                  }`}
+                >
+                  <Shield size={14} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setUpdateOpen(true)}
@@ -744,8 +939,40 @@ export function App() {
                   </div>
                 )}
               </div>
+
+              <button
+                type="button"
+                onClick={() => setProfileOpen(true)}
+                title={`${userProfile.displayName} (@${userProfile.username})`}
+                className="rounded-full transition-transform hover:scale-105"
+              >
+                <UserAvatar
+                  avatarId={userProfile.avatarId}
+                  avatarDataUrl={userProfile.avatarDataUrl}
+                  displayName={userProfile.displayName}
+                  size="sm"
+                />
+              </button>
             </div>
           </header>
+
+          {/* Creator Global Announcement Banner */}
+          {announcement?.active && announcement.text && !annDismissed && (
+            <div className="flex items-center justify-between gap-2 border-b border-accent/30 bg-accent/10 px-3.5 py-2 text-xs text-ink sm:px-5">
+              <div className="flex min-w-0 items-center gap-2">
+                <Megaphone size={14} className="shrink-0 text-accent" />
+                <span className="truncate font-medium">{announcement.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAnnDismissed(true)}
+                aria-label="Скрыть объявление"
+                className="shrink-0 text-muted hover:text-ink"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
 
           {/* Route Body */}
           {selectedAnime !== null ? (
@@ -755,6 +982,12 @@ export function App() {
               includeAdult={filter.includeAdult}
               offlineMode={offlineMode}
               autoWatch={selectedAnime.autoWatch}
+              profile={userProfile}
+              onStartWatchParty={(payload) => {
+                setPendingPartyAnime(payload);
+                setSelectedAnime(null);
+                setActiveTab("rooms");
+              }}
               onBack={() => setSelectedAnime(null)}
               onNavigateAnime={(nextId) => setSelectedAnime({ id: nextId })}
               onAddToQueue={(item) => {
@@ -802,6 +1035,31 @@ export function App() {
               }}
               onRetry={() => void loadShowcase(true, false)}
             />
+          ) : activeTab === "rooms" ? (
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center p-16 text-muted">
+                  <Loader2 size={24} className="animate-spin text-accent" />
+                </div>
+              }
+            >
+              <WatchTogetherView
+                profile={userProfile}
+                initialRoomAnime={pendingPartyAnime}
+                onClearInitialAnime={() => setPendingPartyAnime(null)}
+                onNotify={notify}
+              />
+            </Suspense>
+          ) : activeTab === "moderation" && isStaff ? (
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center p-16 text-muted">
+                  <Loader2 size={24} className="animate-spin text-accent" />
+                </div>
+              }
+            >
+              <ModerationView profile={userProfile} onNotify={notify} />
+            </Suspense>
           ) : activeTab === "manga" ? (
             <Suspense
               fallback={
@@ -814,6 +1072,7 @@ export function App() {
                 lang={lang}
                 includeAdult={filter.includeAdult}
                 offlineMode={offlineMode}
+                profile={userProfile}
                 onNotify={notify}
               />
             </Suspense>
@@ -828,6 +1087,7 @@ export function App() {
               <CinemaView
                 lang={lang}
                 offlineMode={offlineMode}
+                profile={userProfile}
                 onNotify={notify}
               />
             </Suspense>
@@ -990,8 +1250,8 @@ export function App() {
             [
               { id: "home", label: t.navHome, icon: Home },
               { id: "catalog", label: t.navCatalog, icon: Compass },
+              { id: "rooms", label: "Вместе", icon: Users },
               { id: "manga", label: t.navManga, icon: BookOpen },
-              { id: "cinema", label: "Кино", icon: Clapperboard },
               { id: "offline", label: "Офлайн", icon: HardDrive },
             ] as { id: NavTab; label: string; icon: typeof Home }[]
           ).map((item) => {
@@ -1041,6 +1301,18 @@ export function App() {
               </Suspense>
             </div>
           </div>
+        )}
+
+        {profileOpen && userProfile && (
+          <ProfileModal
+            profile={userProfile}
+            userEmail={authUserEmail}
+            emailVerified={authEmailVerified}
+            appVersion={appVersion}
+            onClose={() => setProfileOpen(false)}
+            onUpdated={setUserProfile}
+            onNotify={notify}
+          />
         )}
 
         {updateOpen && (

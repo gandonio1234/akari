@@ -1,0 +1,471 @@
+import { useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Cloud,
+  KeyRound,
+  Loader2,
+  LogIn,
+  Mail,
+  Settings2,
+  ShieldCheck,
+  UserPlus,
+} from "lucide-react";
+import {
+  loginWithEmailOrUsername,
+  loginWithGooglePopup,
+  registerWithEmail,
+  requestPasswordReset,
+} from "../cloud/cloudService";
+import { PRESET_AVATARS, UserAvatar } from "../cloud/avatars";
+import {
+  isCloudConfigured,
+} from "../cloud/firebase";
+import {
+  saveFirebaseConfigOverride,
+  type AkariFirebaseConfig,
+} from "../cloud/firebaseConfig";
+import type { AkariUserProfile } from "../cloud/types";
+
+interface AuthGateScreenProps {
+  appVersion: string;
+  onAuthenticated: (profile: AkariUserProfile) => void;
+}
+
+export function AuthGateScreen({
+  appVersion,
+  onAuthenticated,
+}: AuthGateScreenProps) {
+  const [mode, setMode] = useState<"login" | "register" | "reset">("login");
+  const [identifier, setIdentifier] = useState("");
+  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [password, setPassword] = useState("");
+  const [avatarId, setAvatarId] = useState("akari-moon");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [cloudReady, setCloudReady] = useState(() => isCloudConfigured());
+  const [configOpen, setConfigOpen] = useState(() => !isCloudConfigured());
+  const [cfgText, setCfgText] = useState("");
+
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const profile = await loginWithEmailOrUsername(identifier, password, appVersion);
+      onAuthenticated(profile);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRegister(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const profile = await registerWithEmail({
+        email,
+        password,
+        username,
+        displayName: displayName || username,
+        avatarId,
+        appVersion,
+      });
+      onAuthenticated(profile);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleReset(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const sentTo = await requestPasswordReset(identifier);
+      setNotice(`Письмо для сброса пароля отправлено на ${sentTo}.`);
+      setMode("login");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoogleLogin() {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const profile = await loginWithGooglePopup(appVersion);
+      onAuthenticated(profile);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(
+        msg.includes("popup") || msg.includes("disallowed")
+          ? "Если встроенное окно Google заблокировано системой, используйте вход по почте/нику и паролю."
+          : msg
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleSaveFirebaseJson() {
+    setError(null);
+    try {
+      const parsed = JSON.parse(cfgText) as Partial<AkariFirebaseConfig>;
+      if (!parsed.apiKey || !parsed.projectId || !parsed.appId) {
+        throw new Error("В JSON должны быть поля apiKey, projectId и appId.");
+      }
+      saveFirebaseConfigOverride({
+        apiKey: parsed.apiKey,
+        authDomain: parsed.authDomain || `${parsed.projectId}.firebaseapp.com`,
+        projectId: parsed.projectId,
+        storageBucket: parsed.storageBucket || `${parsed.projectId}.firebasestorage.app`,
+        messagingSenderId: parsed.messagingSenderId || "",
+        appId: parsed.appId,
+      });
+      setCloudReady(true);
+      setConfigOpen(false);
+      setNotice("Облако Firebase подключено — перезапустите Akari или войдите в аккаунт.");
+      window.setTimeout(() => window.location.reload(), 600);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Неверный формат JSON");
+    }
+  }
+
+  return (
+    <div className="safe-top safe-bottom flex min-h-screen w-screen items-center justify-center overflow-y-auto bg-canvas px-4 py-8 text-ink">
+      <div className="w-full max-w-md space-y-5">
+        {/* Brand Header */}
+        <div className="flex flex-col items-center text-center">
+          <img src="/akari-icon.svg" alt="Akari" className="mb-3 h-14 w-14" />
+          <h1 className="text-2xl font-bold tracking-tight text-ink">Akari</h1>
+          <p className="mt-1 text-xs text-muted">
+            Аниме, манга, кино и совместный просмотр с друзьями — без рекламы
+          </p>
+        </div>
+
+        {/* Auth Card */}
+        <div className="rounded-xl border border-line bg-surface p-5 shadow-2xl sm:p-6">
+          {/* Tabs */}
+          {mode !== "reset" && (
+            <div className="mb-5 grid grid-cols-2 gap-1 rounded-lg border border-line bg-canvas p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("login");
+                  setError(null);
+                  setNotice(null);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition-colors ${
+                  mode === "login"
+                    ? "bg-accent text-accent-ink"
+                    : "text-muted hover:text-ink"
+                }`}
+              >
+                <LogIn size={14} />
+                <span>Вход</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("register");
+                  setError(null);
+                  setNotice(null);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition-colors ${
+                  mode === "register"
+                    ? "bg-accent text-accent-ink"
+                    : "text-muted hover:text-ink"
+                }`}
+              >
+                <UserPlus size={14} />
+                <span>Регистрация</span>
+              </button>
+            </div>
+          )}
+
+          {!cloudReady && (
+            <div className="mb-4 flex items-start gap-2 rounded-lg border border-accent/40 bg-accent/10 p-3 text-xs text-ink">
+              <Cloud size={15} className="mt-0.5 shrink-0 text-accent" />
+              <span>
+                Облачный сервер Firebase ещё не привязан к этой сборке. Подключите
+                конфиг ниже, чтобы включить аккаунты, синхронизацию и комнаты.
+              </span>
+            </div>
+          )}
+
+          {error && (
+            <div className="mb-4 flex items-start gap-2 rounded-lg border border-rosewarn/50 bg-rosewarn/10 p-3 text-xs text-rosewarn">
+              <AlertCircle size={15} className="mt-0.5 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {notice && (
+            <div className="mb-4 flex items-start gap-2 rounded-lg border border-accent/50 bg-accent/10 p-3 text-xs text-ink">
+              <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-accent" />
+              <span>{notice}</span>
+            </div>
+          )}
+
+          {mode === "login" && (
+            <form onSubmit={(e) => void handleLogin(e)} className="space-y-3.5">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted">
+                  Почта или никнейм
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="name@gmail.com или ваш ник"
+                  className="w-full rounded-lg border border-line bg-canvas px-3 py-2.5 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-[11px] font-medium text-muted">
+                    Пароль
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("reset");
+                      setError(null);
+                    }}
+                    className="text-[11px] text-accent hover:underline"
+                  >
+                    Забыл пароль?
+                  </button>
+                </div>
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••"
+                  className="w-full rounded-lg border border-line bg-canvas px-3 py-2.5 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy || !cloudReady}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent py-2.5 text-sm font-semibold text-accent-ink transition-colors hover:bg-accent-strong disabled:opacity-50"
+              >
+                {busy ? <Loader2 size={16} className="animate-spin" /> : <LogIn size={16} />}
+                <span>Войти в Akari</span>
+              </button>
+
+              <div className="relative py-1 text-center">
+                <div className="absolute inset-x-0 top-1/2 h-px bg-line" />
+                <span className="relative bg-surface px-2.5 text-[11px] text-muted">
+                  или
+                </span>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy || !cloudReady}
+                onClick={() => void handleGoogleLogin()}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
+              >
+                <Mail size={15} className="text-accent" />
+                <span>Войти через Google</span>
+              </button>
+            </form>
+          )}
+
+          {mode === "register" && (
+            <form onSubmit={(e) => void handleRegister(e)} className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted">
+                    Ник (латиница)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={24}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="tanjiro_ua"
+                    className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted">
+                    Имя в профиле
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="Akari"
+                    className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted">
+                  Электронная почта
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@gmail.com"
+                  className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted">
+                  Пароль (от 6 символов)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Минимум 6 символов"
+                  className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-[11px] font-medium text-muted">
+                  Аватарка профиля
+                </label>
+                <div className="grid grid-cols-6 gap-2">
+                  {PRESET_AVATARS.map((av) => (
+                    <button
+                      key={av.id}
+                      type="button"
+                      onClick={() => setAvatarId(av.id)}
+                      className={`flex justify-center rounded-full p-0.5 transition-transform ${
+                        avatarId === av.id
+                          ? "scale-105 ring-2 ring-accent"
+                          : "opacity-75 hover:opacity-100"
+                      }`}
+                    >
+                      <UserAvatar avatarId={av.id} size="sm" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy || !cloudReady}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent py-2.5 text-sm font-semibold text-accent-ink transition-colors hover:bg-accent-strong disabled:opacity-50"
+              >
+                {busy ? <Loader2 size={16} className="animate-spin" /> : <UserPlus size={16} />}
+                <span>Создать аккаунт</span>
+              </button>
+            </form>
+          )}
+
+          {mode === "reset" && (
+            <form onSubmit={(e) => void handleReset(e)} className="space-y-3.5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+                <KeyRound size={16} className="text-accent" />
+                <span>Восстановление пароля</span>
+              </div>
+              <input
+                type="text"
+                required
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="Введите почту или ник"
+                className="w-full rounded-lg border border-line bg-canvas px-3 py-2.5 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMode("login")}
+                  className="flex-1 rounded-lg border border-line bg-elevated py-2 text-xs font-medium text-ink"
+                >
+                  Назад
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || !cloudReady}
+                  className="flex-1 rounded-lg bg-accent py-2 text-xs font-semibold text-accent-ink disabled:opacity-50"
+                >
+                  Отправить письмо
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+
+        {/* Security Note + Optional Firebase Config Override */}
+        <div className="space-y-2 text-center text-[11px] text-muted">
+          <p className="inline-flex items-center justify-center gap-1.5">
+            <ShieldCheck size={13} className="text-accent" />
+            <span>
+              Защита Firebase Auth + Firestore Rules · Синхронизация ПК и Android
+            </span>
+          </p>
+
+          <div>
+            <button
+              type="button"
+              onClick={() => setConfigOpen((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-ink"
+            >
+              <Settings2 size={12} />
+              <span>Настроить Firebase вручную</span>
+            </button>
+          </div>
+
+          {configOpen && (
+            <div className="rounded-lg border border-line bg-surface p-3 text-left">
+              <p className="mb-2 text-[11px] text-muted">
+                Вставьте JSON-конфиг веб-приложения Firebase (`apiKey`, `authDomain`,
+                `projectId`, `appId`).
+              </p>
+              <textarea
+                rows={4}
+                value={cfgText}
+                onChange={(e) => setCfgText(e.target.value)}
+                placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'
+                className="w-full rounded border border-line bg-canvas p-2 font-mono text-[11px] text-ink focus:border-accent focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSaveFirebaseJson}
+                className="mt-2 w-full rounded-md bg-accent py-1.5 text-xs font-semibold text-accent-ink"
+              >
+                Подключить облако
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

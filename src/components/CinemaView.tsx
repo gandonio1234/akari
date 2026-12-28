@@ -23,6 +23,8 @@ import {
 } from "../api/tauri";
 import { useDebounce } from "../hooks/useDebounce";
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
+import type { AkariUserProfile } from "../cloud/types";
+import { ReviewsSection } from "./ReviewsSection";
 import type {
   CinemaAddonConfig,
   CinemaDetail,
@@ -38,6 +40,7 @@ const CinemaPlayer = lazy(() =>
 interface CinemaViewProps {
   lang: LangCode;
   offlineMode: boolean;
+  profile?: AkariUserProfile | null;
   onNotify: (msg: string, kind?: "info" | "error") => void;
 }
 
@@ -53,7 +56,7 @@ const FEATURED_SHORTCUTS = [
   { label: "Интерстеллар", kind: "movie" as const, id: "tt0816692" },
 ];
 
-export function CinemaView({ lang, offlineMode, onNotify }: CinemaViewProps) {
+export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewProps) {
   const t = DICTIONARIES[lang];
   const [kind, setKind] = useState<"series" | "movie">("series");
   const [query, setQuery] = useState("");
@@ -589,6 +592,17 @@ export function CinemaView({ lang, offlineMode, onNotify }: CinemaViewProps) {
                     ))}
                   </div>
                 </section>
+              )}
+
+              {profile && (
+                <ReviewsSection
+                  targetType="cinema"
+                  targetId={detail.summary.id}
+                  targetTitle={detail.summary.name}
+                  targetCover={detail.summary.poster}
+                  profile={profile}
+                  onNotify={onNotify}
+                />
               )}
             </div>
           </>

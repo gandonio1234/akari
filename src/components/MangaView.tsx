@@ -20,6 +20,8 @@ import {
 } from "../api/tauri";
 import { useDebounce } from "../hooks/useDebounce";
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
+import type { AkariUserProfile } from "../cloud/types";
+import { ReviewsSection } from "./ReviewsSection";
 import type {
   MangaChapter,
   MangaDetail,
@@ -31,6 +33,7 @@ interface MangaViewProps {
   lang: LangCode;
   includeAdult: boolean;
   offlineMode: boolean;
+  profile?: AkariUserProfile | null;
   onNotify: (msg: string, kind?: "info" | "error") => void;
 }
 
@@ -40,6 +43,7 @@ export function MangaView({
   lang,
   includeAdult,
   offlineMode,
+  profile,
   onNotify,
 }: MangaViewProps) {
   const t = DICTIONARIES[lang];
@@ -510,6 +514,17 @@ export function MangaView({
                   </div>
                 )}
               </section>
+
+              {profile && (
+                <ReviewsSection
+                  targetType="manga"
+                  targetId={detail.summary.id}
+                  targetTitle={detail.summary.title}
+                  targetCover={detail.summary.coverUrl}
+                  profile={profile}
+                  onNotify={onNotify}
+                />
+              )}
             </>
           )}
         </div>

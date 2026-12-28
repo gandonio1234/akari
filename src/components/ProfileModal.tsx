@@ -1,0 +1,310 @@
+import { useRef, useState } from "react";
+import {
+  CheckCircle2,
+  Loader2,
+  LogOut,
+  MailCheck,
+  Save,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  PRESET_AVATARS,
+  RoleBadge,
+  UserAvatar,
+  compressAvatarFile,
+} from "../cloud/avatars";
+import {
+  logoutCloud,
+  reloadCurrentUserAndPromote,
+  resendVerificationEmail,
+  updateMyProfile,
+} from "../cloud/cloudService";
+import { CREATOR_EMAIL } from "../cloud/firebaseConfig";
+import type { AkariUserProfile } from "../cloud/types";
+
+interface ProfileModalProps {
+  profile: AkariUserProfile;
+  userEmail: string | null;
+  emailVerified: boolean;
+  appVersion: string;
+  onClose: () => void;
+  onUpdated: (profile: AkariUserProfile) => void;
+  onNotify: (msg: string, kind?: "info" | "error") => void;
+}
+
+export function ProfileModal({
+  profile,
+  userEmail,
+  emailVerified,
+  appVersion,
+  onClose,
+  onUpdated,
+  onNotify,
+}: ProfileModalProps) {
+  const [displayName, setDisplayName] = useState(profile.displayName);
+  const [bio, setBio] = useState(profile.bio || "");
+  const [avatarId, setAvatarId] = useState(profile.avatarId || "akari-moon");
+  const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(
+    profile.avatarDataUrl || null
+  );
+  const [saving, setSaving] = useState(false);
+  const [checkingVerify, setCheckingVerify] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function handleFilePick(file: File | undefined) {
+    if (!file) return;
+    try {
+      const compressed = await compressAvatarFile(file);
+      setAvatarDataUrl(compressed);
+      onNotify("Аватарка подготовлена — нажмите «Сохранить».");
+    } catch (e) {
+      onNotify(String(e), "error");
+    }
+  }
+
+  async function handleSave() {
+    setSaving(true);
+    try {
+      await updateMyProfile(profile.uid, {
+        displayName,
+        bio,
+        avatarId,
+        avatarDataUrl,
+      });
+      onUpdated({
+        ...profile,
+        displayName: displayName.trim().slice(0, 40) || profile.displayName,
+        bio: bio.trim().slice(0, 200),
+        avatarId,
+        avatarDataUrl,
+      });
+      onNotify("Профиль и аватарка синхронизированы с облаком!");
+      onClose();
+    } catch (e) {
+      onNotify(`Не удалось сохранить: ${String(e)}`, "error");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleVerifyCheck() {
+    setCheckingVerify(true);
+    try {
+      const next = await reloadCurrentUserAndPromote(appVersion);
+      if (next) {
+        onUpdated(next);
+        onNotify(
+          next.role === "creator"
+            ? "Почта подтверждена! Права Создателя активированы."
+            : "Статус почты обновлён."
+        );
+      }
+    } catch (e) {
+      onNotify(String(e), "error");
+    } finally {
+      setCheckingVerify(false);
+    }
+  }
+
+  const isPendingCreator =
+    userEmail?.toLowerCase() === CREATOR_EMAIL.toLowerCase() &&
+    profile.role !== "creator";
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/85 p-3.5 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Профиль пользователя"
+    >
+      <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
+        <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
+          <div className="flex items-center gap-3">
+            <UserAvatar
+              avatarId={avatarId}
+              avatarDataUrl={avatarDataUrl}
+              displayName={displayName}
+              size="md"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h2 className="truncate text-sm font-bold text-ink">
+                  {profile.displayName}
+                </h2>
+                <RoleBadge role={profile.role} compact />
+              </div>
+              <p className="truncate text-[11px] text-muted">
+                @{profile.username}
+                {userEmail ? ` · ${userEmail}` : ""}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрыть"
+            className="rounded-md p-1.5 text-muted hover:bg-elevated hover:text-ink"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="space-y-4 overflow-y-auto p-4 sm:p-5">
+          {!emailVerified && (
+            <div className="space-y-2 rounded-lg border border-accent/40 bg-accent/10 p-3 text-xs text-ink">
+              <div className="flex items-center gap-2 font-semibold text-accent">
+                <MailCheck size={15} />
+                <span>
+                  {isPendingCreator
+                    ? "Подтвердите почту, чтобы включить панель Создателя"
+                    : "Подтвердите вашу почту"}
+                </span>
+              </div>
+              <p className="text-[11px] text-muted">
+                Мы отправили ссылку подтверждения на {userEmail}.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void resendVerificationEmail()
+                      .then(() => onNotify("Письмо отправлено повторно."))
+                      .catch((e) => onNotify(String(e), "error"))
+                  }
+                  className="rounded border border-line bg-surface px-2.5 py-1 text-[11px] text-ink"
+                >
+                  Отправить снова
+                </button>
+                <button
+                  type="button"
+                  disabled={checkingVerify}
+                  onClick={() => void handleVerifyCheck()}
+                  className="inline-flex items-center gap-1 rounded bg-accent px-2.5 py-1 text-[11px] font-semibold text-accent-ink"
+                >
+                  {checkingVerify && <Loader2 size={11} className="animate-spin" />}
+                  <span>Я подтвердил</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {emailVerified && (
+            <div className="flex items-center gap-1.5 text-[11px] text-accent">
+              <CheckCircle2 size={14} />
+              <span>Почта подтверждена · синхронизация ПК и телефона активна</span>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-muted">
+                Отображаемое имя
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-muted">
+                О себе
+              </label>
+              <textarea
+                rows={2}
+                maxLength={200}
+                value={bio}
+                onChange={(e) => setBio(e.target.value)}
+                placeholder="Любимые аниме, озвучки..."
+                className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-muted">
+                  Аватарка профиля
+                </span>
+                <div className="flex items-center gap-2">
+                  {avatarDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setAvatarDataUrl(null)}
+                      className="text-[11px] text-muted hover:text-ink"
+                    >
+                      Сбросить фото
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded border border-line bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink hover:border-accent"
+                  >
+                    <Upload size={12} className="text-accent" />
+                    <span>Своё фото</span>
+                  </button>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => void handleFilePick(e.target.files?.[0])}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-6 gap-2">
+                {PRESET_AVATARS.map((av) => (
+                  <button
+                    key={av.id}
+                    type="button"
+                    onClick={() => {
+                      setAvatarId(av.id);
+                      setAvatarDataUrl(null);
+                    }}
+                    className={`flex justify-center rounded-full p-0.5 transition-transform ${
+                      !avatarDataUrl && avatarId === av.id
+                        ? "scale-105 ring-2 ring-accent"
+                        : "opacity-75 hover:opacity-100"
+                    }`}
+                  >
+                    <UserAvatar avatarId={av.id} size="sm" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 border-t border-line pt-3">
+            <button
+              type="button"
+              onClick={() => void logoutCloud().then(onClose)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rosewarn/40 bg-rosewarn/10 px-3 py-2 text-xs font-medium text-rosewarn hover:bg-rosewarn/20"
+            >
+              <LogOut size={14} />
+              <span>Выйти</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSave()}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong disabled:opacity-50"
+            >
+              {saving ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Save size={14} />
+              )}
+              <span>Сохранить</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

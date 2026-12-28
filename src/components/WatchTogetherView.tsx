@@ -1,0 +1,1357 @@
+import { useEffect, useRef, useState } from "react";
+import Hls from "hls.js";
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Crown,
+  Globe,
+  Loader2,
+  Lock,
+  MessageCircle,
+  MicOff,
+  Pause,
+  Play,
+  Plus,
+  Search,
+  Send,
+  Settings2,
+  Shield,
+  SkipForward,
+  Unlock,
+  UserMinus,
+  Users,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import {
+  fetchSearchSuggestions,
+  fetchVoiceovers,
+  launchEpisodePlayer,
+} from "../api/tauri";
+import { RoleBadge, UserAvatar } from "../cloud/avatars";
+import {
+  createWatchRoom,
+  findRoomByCode,
+  hostKickMember,
+  hostToggleMuteMember,
+  hostUpdateRoom,
+  joinWatchRoom,
+  leaveWatchRoom,
+  pingRoomMember,
+  sendRoomMessage,
+  subscribePublicRooms,
+  subscribeRoom,
+  subscribeRoomMembers,
+  subscribeRoomMessages,
+  updateRoomMedia,
+  updateRoomPlayback,
+} from "../cloud/cloudService";
+import type {
+  AkariUserProfile,
+  RoomMember,
+  RoomMessage,
+  WatchRoom,
+} from "../cloud/types";
+import {
+  formatTimecode,
+  type SearchSuggestion,
+  type StreamResult,
+  type VoiceoverInfo,
+} from "../types/anime";
+
+const REACTIONS = ["🔥", "😂", "❤️", "🤯", "👏", "😭"];
+
+interface WatchTogetherViewProps {
+  profile: AkariUserProfile;
+  initialRoomAnime?: {
+    anilistId: number;
+    malId: number | null;
+    seasonYear: number | null;
+    title: string;
+    romaji: string;
+    cover: string | null;
+    providerId: string;
+    voiceoverId: string;
+    voiceoverName: string;
+    episode: number;
+    quality: string;
+  } | null;
+  onClearInitialAnime?: () => void;
+  onNotify: (msg: string, kind?: "info" | "error") => void;
+}
+
+interface FloatingEmoji {
+  id: string;
+  emoji: string;
+  leftPct: number;
+}
+
+export function WatchTogetherView({
+  profile,
+  initialRoomAnime,
+  onClearInitialAnime,
+  onNotify,
+}: WatchTogetherViewProps) {
+  const [publicRooms, setPublicRooms] = useState<WatchRoom[]>([]);
+  const [joinCode, setJoinCode] = useState("");
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [room, setRoom] = useState<WatchRoom | null>(null);
+  const [members, setMembers] = useState<RoomMember[]>([]);
+  const [messages, setMessages] = useState<RoomMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const [createOpen, setCreateOpen] = useState(Boolean(initialRoomAnime));
+  const [roomTitle, setRoomTitle] = useState(
+    initialRoomAnime ? `Смотрим ${initialRoomAnime.title}` : "Вечерний просмотр"
+  );
+  const [roomDesc, setRoomDesc] = useState("");
+  const [roomPublic, setRoomPublic] = useState(true);
+  const [controlMode, setControlMode] = useState<"host_only" | "everyone">("host_only");
+  const [searchQ, setSearchQ] = useState(initialRoomAnime?.title || "");
+  const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
+  const [pickedAnime, setPickedAnime] = useState<SearchSuggestion | null>(
+    initialRoomAnime
+      ? {
+          id: initialRoomAnime.anilistId,
+          title: {
+            romaji: initialRoomAnime.romaji,
+            russian: initialRoomAnime.title,
+            english: null,
+            native: null,
+          },
+          seasonYear: initialRoomAnime.seasonYear,
+          format: "TV",
+          averageScore: null,
+          coverImage: initialRoomAnime.cover,
+          isAdult: false,
+          isEcchi: false,
+        }
+      : null
+  );
+  const [pickedVoices, setPickedVoices] = useState<VoiceoverInfo[]>([]);
+  const [pickedVoiceId, setPickedVoiceId] = useState(initialRoomAnime?.voiceoverId || "");
+  const [pickedEpisode, setPickedEpisode] = useState(initialRoomAnime?.episode || 1);
+  const [creating, setCreating] = useState(false);
+  const [loadingVoices, setLoadingVoices] = useState(false);
+
+  // Room playback state
+  const [stream, setStream] = useState<StreamResult | null>(null);
+  const [streamLoading, setStreamLoading] = useState(false);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [localPlaying, setLocalPlaying] = useState(false);
+  const [localTime, setLocalTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [sideTab, setSideTab] = useState<"chat" | "members" | "admin">("chat");
+  const [floating, setFloating] = useState<FloatingEmoji[]>([]);
+  const [hostVoices, setHostVoices] = useState<VoiceoverInfo[]>([]);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const lastAppliedSeqRef = useRef<number>(0);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const seenReactionRef = useRef<Set<string>>(new Set());
+
+  const isHost = Boolean(room && room.hostUid === profile.uid);
+  const isStaff = profile.role === "creator" || profile.role === "moderator";
+  const canControl = Boolean(
+    room && (isHost || isStaff || room.controlMode === "everyone")
+  );
+  const canAdmin = isHost || isStaff;
+  const amMuted = Boolean(room && room.mutedUids?.includes(profile.uid));
+
+  useEffect(() => {
+    const unsub = subscribePublicRooms(setPublicRooms);
+    return () => unsub();
+  }, []);
+
+  // Load voices when picking anime in create modal
+  useEffect(() => {
+    if (!createOpen || !pickedAnime) return;
+    setLoadingVoices(true);
+    void fetchVoiceovers({
+      anilistId: pickedAnime.id,
+      malId: initialRoomAnime?.anilistId === pickedAnime.id ? initialRoomAnime.malId : null,
+      titleRomaji: pickedAnime.title.romaji,
+      titleEnglish: pickedAnime.title.english,
+      titleNative: pickedAnime.title.native,
+      titleRussian: pickedAnime.title.russian,
+      seasonYear: pickedAnime.seasonYear,
+    })
+      .then((list) => {
+        const direct = list.filter((v) => v.streamKind === "directVideo");
+        const usable = direct.length > 0 ? direct : list;
+        setPickedVoices(usable);
+        if (usable.length > 0 && !usable.some((v) => v.id === pickedVoiceId)) {
+          setPickedVoiceId(usable[0].id);
+        }
+      })
+      .catch(() => setPickedVoices([]))
+      .finally(() => setLoadingVoices(false));
+  }, [createOpen, pickedAnime]);
+
+  // Search suggestions in create modal
+  useEffect(() => {
+    if (!createOpen || searchQ.trim().length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void fetchSearchSuggestions(searchQ.trim(), false, false)
+        .then(setSuggestions)
+        .catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [createOpen, searchQ]);
+
+  // Subscribe active room state, members, and messages
+  useEffect(() => {
+    if (!activeRoomId) return;
+    const u1 = subscribeRoom(activeRoomId, (next) => {
+      if (!next || next.status === "closed") {
+        onNotify("Комната была закрыта.");
+        setActiveRoomId(null);
+        setRoom(null);
+        return;
+      }
+      if (next.kickedUids?.includes(profile.uid)) {
+        onNotify("Вы были исключены из комнаты хостом.", "error");
+        setActiveRoomId(null);
+        setRoom(null);
+        return;
+      }
+      setRoom(next);
+    });
+    const u2 = subscribeRoomMembers(activeRoomId, setMembers);
+    const u3 = subscribeRoomMessages(activeRoomId, (msgs) => {
+      setMessages(msgs);
+      // Spawn floating emoji reactions for newly received reaction messages
+      for (const m of msgs.slice(-6)) {
+        if (
+          m.kind === "reaction" &&
+          !seenReactionRef.current.has(m.id) &&
+          Date.now() - m.createdAt < 8000
+        ) {
+          seenReactionRef.current.add(m.id);
+          const id = `${m.id}-${Math.random()}`;
+          setFloating((prev) => [
+            ...prev.slice(-12),
+            { id, emoji: m.text, leftPct: 15 + Math.random() * 70 },
+          ]);
+          window.setTimeout(() => {
+            setFloating((prev) => prev.filter((f) => f.id !== id));
+          }, 2600);
+        }
+      }
+    });
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  }, [activeRoomId, profile.uid]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length]);
+
+  // Load host voiceovers for switching inside admin panel
+  useEffect(() => {
+    if (!room || !canAdmin) return;
+    void fetchVoiceovers({
+      anilistId: room.anilistId,
+      malId: room.malId,
+      titleRomaji: room.animeRomaji,
+      titleEnglish: null,
+      titleNative: null,
+      titleRussian: room.animeTitle,
+      seasonYear: room.seasonYear,
+    })
+      .then((list) => setHostVoices(list.filter((v) => v.streamKind === "directVideo")))
+      .catch(() => {});
+  }, [room?.anilistId, canAdmin]);
+
+  // Fetch playable direct HLS stream whenever room anime/voiceover/episode changes
+  const mediaKey = room
+    ? `${room.anilistId}:${room.providerId}:${room.voiceoverId}:${room.episode}:${room.quality}`
+    : "";
+  useEffect(() => {
+    if (!room) {
+      setStream(null);
+      return;
+    }
+    setStreamLoading(true);
+    setStreamError(null);
+    void launchEpisodePlayer({
+      anime: {
+        anilistId: room.anilistId,
+        malId: room.malId,
+        titleRomaji: room.animeRomaji,
+        titleEnglish: null,
+        titleNative: null,
+        titleRussian: room.animeTitle,
+        seasonYear: room.seasonYear,
+      },
+      providerId: room.providerId,
+      voiceoverId: room.voiceoverId,
+      episode: room.episode,
+      preferredQuality: room.quality,
+      player: "webView",
+    })
+      .then((res) => setStream(res.stream))
+      .catch((err) => setStreamError(String(err)))
+      .finally(() => setStreamLoading(false));
+  }, [mediaKey]);
+
+  // Attach stream to `<video>` via hls.js
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !stream || stream.streamKind === "embedIframe") return;
+
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+
+    const src = stream.proxyUrl || stream.url;
+    const isHls =
+      stream.mimeType.toLowerCase().includes("mpegurl") || src.includes(".m3u8");
+
+    if (isHls && Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        startLevel: -1,
+        abrEwmaDefaultEstimate: 850_000,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 45,
+        maxBufferHole: 2.5,
+      });
+      hlsRef.current = hls;
+      hls.loadSource(src);
+      hls.attachMedia(v);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (room && room.positionSec > 2) {
+          v.currentTime = room.positionSec;
+        }
+        if (room?.isPlaying) {
+          void v.play().catch(() => {});
+        }
+      });
+    } else {
+      v.src = src;
+      v.load();
+    }
+
+    return () => {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+  }, [stream]);
+
+  // Sync incoming room play/pause/seek commands with drift correction
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!room || !v || !stream) return;
+    if (room.syncSeq <= lastAppliedSeqRef.current) return;
+    lastAppliedSeqRef.current = room.syncSeq;
+
+    // Account for elapsed network latency when room is actively playing
+    const elapsedSec = room.isPlaying
+      ? Math.max(0, (Date.now() - room.updatedAt) / 1000) * (room.playbackRate || 1)
+      : 0;
+    const targetSec = room.positionSec + elapsedSec;
+
+    if (Math.abs(v.currentTime - targetSec) > 2.5) {
+      try {
+        v.currentTime = targetSec;
+        setLocalTime(targetSec);
+      } catch {
+        // wait until readyState allows seek
+      }
+    }
+    v.playbackRate = room.playbackRate || 1;
+    if (room.isPlaying && v.paused) {
+      void v.play().catch(() => {});
+    } else if (!room.isPlaying && !v.paused) {
+      v.pause();
+    }
+  }, [room?.syncSeq, room?.isPlaying, room?.positionSec, stream]);
+
+  // Periodic member ping (every 10s so host sees everyone's timestamp)
+  useEffect(() => {
+    if (!activeRoomId) return;
+    const id = window.setInterval(() => {
+      const cur = videoRef.current?.currentTime ?? 0;
+      void pingRoomMember(activeRoomId, profile.uid, cur);
+    }, 10000);
+    return () => window.clearInterval(id);
+  }, [activeRoomId, profile.uid]);
+
+  async function handleCreateRoom(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pickedAnime) {
+      onNotify("Выберите аниме для совместного просмотра.", "error");
+      return;
+    }
+    const voice = pickedVoices.find((v) => v.id === pickedVoiceId) || pickedVoices[0];
+    if (!voice) {
+      onNotify("Для этого аниме не найдена прямая озвучка.", "error");
+      return;
+    }
+    setCreating(true);
+    try {
+      const created = await createWatchRoom({
+        host: profile,
+        title: roomTitle,
+        description: roomDesc,
+        isPublic: roomPublic,
+        controlMode,
+        anilistId: pickedAnime.id,
+        malId: initialRoomAnime?.anilistId === pickedAnime.id ? initialRoomAnime.malId : null,
+        seasonYear: pickedAnime.seasonYear,
+        animeTitle: pickedAnime.title.russian || pickedAnime.title.romaji,
+        animeRomaji: pickedAnime.title.romaji,
+        animeCover: pickedAnime.coverImage,
+        providerId: voice.providerId,
+        voiceoverId: voice.id,
+        voiceoverName: voice.name,
+        episode: pickedEpisode,
+        quality: "720p",
+      });
+      setCreateOpen(false);
+      onClearInitialAnime?.();
+      setActiveRoomId(created.id);
+      setRoom(created);
+      onNotify(`Комната создана! Код: ${created.code}`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function handleJoinRoom(target: WatchRoom) {
+    try {
+      await joinWatchRoom(target, profile);
+      setActiveRoomId(target.id);
+      setRoom(target);
+      setSideTab("chat");
+      lastAppliedSeqRef.current = 0;
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    }
+  }
+
+  async function handleJoinByCode(e: React.FormEvent) {
+    e.preventDefault();
+    if (!joinCode.trim()) return;
+    try {
+      const found = await findRoomByCode(joinCode);
+      if (!found) {
+        onNotify("Комната с таким кодом не найдена.", "error");
+        return;
+      }
+      await handleJoinRoom(found);
+      setJoinCode("");
+    } catch (err) {
+      onNotify(String(err), "error");
+    }
+  }
+
+  async function handleLeaveRoom() {
+    if (activeRoomId) {
+      await leaveWatchRoom(activeRoomId, profile.uid);
+    }
+    setActiveRoomId(null);
+    setRoom(null);
+    setStream(null);
+  }
+
+  async function handleSyncedPlayPause() {
+    const v = videoRef.current;
+    if (!room || !v || !canControl) return;
+    const nextPlay = v.paused;
+    const cur = v.currentTime;
+    if (nextPlay) void v.play().catch(() => {});
+    else v.pause();
+    await updateRoomPlayback(room.id, profile.uid, {
+      isPlaying: nextPlay,
+      positionSec: cur,
+      syncSeq: (room.syncSeq || 0) + 1,
+    });
+  }
+
+  async function handleSyncedSeek(targetSec: number) {
+    const v = videoRef.current;
+    if (!room || !v || !canControl) return;
+    const clamped = Math.max(0, Math.min(duration || 99999, targetSec));
+    v.currentTime = clamped;
+    setLocalTime(clamped);
+    await updateRoomPlayback(room.id, profile.uid, {
+      isPlaying: !v.paused,
+      positionSec: clamped,
+      syncSeq: (room.syncSeq || 0) + 1,
+    });
+  }
+
+  async function handleSendChat(e: React.FormEvent) {
+    e.preventDefault();
+    if (!room || !chatInput.trim()) return;
+    if (amMuted || profile.muted) {
+      onNotify("Вам ограничена отправка сообщений в этой комнате.", "error");
+      return;
+    }
+    const text = chatInput;
+    setChatInput("");
+    await sendRoomMessage(room.id, profile, text, "chat");
+  }
+
+  async function handleReaction(emoji: string) {
+    if (!room || amMuted || profile.muted) return;
+    await sendRoomMessage(room.id, profile, emoji, "reaction");
+  }
+
+  function handleCopyCode() {
+    if (!room) return;
+    void navigator.clipboard?.writeText(room.code);
+    setCopied(true);
+    onNotify(`Код ${room.code} скопирован!`);
+    window.setTimeout(() => setCopied(false), 1800);
+  }
+
+  // ==================== ACTIVE ROOM UI ====================
+  if (room) {
+    return (
+      <main className="flex flex-1 flex-col overflow-hidden bg-canvas">
+        {/* Room Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2.5 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void handleLeaveRoom()}
+              className="rounded-md border border-line bg-canvas p-1.5 text-muted hover:text-ink"
+              title="Выйти из комнаты"
+            >
+              <ArrowLeft size={16} />
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="truncate text-sm font-bold text-ink sm:text-base">
+                  {room.title}
+                </h1>
+                {room.locked && <Lock size={13} className="shrink-0 text-rosewarn" />}
+              </div>
+              <p className="truncate text-[11px] text-muted">
+                {room.animeTitle} · сер. {room.episode} · {room.voiceoverName}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              className="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1 text-xs font-bold tracking-wider text-accent"
+            >
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+              <span>{room.code}</span>
+            </button>
+            <span className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2 py-1 text-xs text-muted">
+              <Users size={12} />
+              <span className="tabular-nums">{members.length || room.memberCount}</span>
+            </span>
+          </div>
+        </div>
+
+        {/* Main Split: Synced Player + Chat/Members/Host Admin */}
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          {/* Video Stage */}
+          <div className="flex flex-col bg-black lg:flex-1">
+            <div className="relative aspect-video w-full bg-black lg:h-full lg:flex-1">
+              {streamLoading ? (
+                <div className="flex h-full items-center justify-center">
+                  <Loader2 size={28} className="animate-spin text-accent" />
+                </div>
+              ) : streamError ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-rosewarn">
+                  <p>{streamError}</p>
+                </div>
+              ) : (
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted={muted}
+                  onPlay={() => setLocalPlaying(true)}
+                  onPause={() => setLocalPlaying(false)}
+                  onTimeUpdate={(e) => {
+                    setLocalTime(e.currentTarget.currentTime);
+                    if (Number.isFinite(e.currentTarget.duration)) {
+                      setDuration(e.currentTarget.duration);
+                    }
+                  }}
+                  onClick={() => void handleSyncedPlayPause()}
+                  className="h-full w-full cursor-pointer object-contain"
+                />
+              )}
+
+              {/* Floating Emoji Reactions */}
+              <div className="pointer-events-none absolute inset-0 overflow-hidden">
+                {floating.map((item) => (
+                  <span
+                    key={item.id}
+                    style={{ left: `${item.leftPct}%` }}
+                    className="absolute bottom-6 animate-bounce text-3xl drop-shadow-lg"
+                  >
+                    {item.emoji}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Compact Synced Controls Bar */}
+            <div className="space-y-2 border-t border-white/10 bg-[#0b0d14] px-3 py-2.5 text-white sm:px-4">
+              <div
+                role="slider"
+                aria-label="Синхронизированная перемотка"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(duration)}
+                aria-valuenow={Math.round(localTime)}
+                tabIndex={0}
+                onClick={(e) => {
+                  if (!canControl || duration <= 0) return;
+                  const r = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+                  void handleSyncedSeek(ratio * duration);
+                }}
+                className={`relative h-2 w-full rounded-full bg-white/20 ${
+                  canControl ? "cursor-pointer" : "cursor-default"
+                }`}
+              >
+                <div
+                  className="absolute inset-y-0 left-0 rounded-full bg-accent"
+                  style={{
+                    width: `${duration > 0 ? Math.min(100, (localTime / duration) * 100) : 0}%`,
+                  }}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!canControl}
+                    onClick={() => void handleSyncedPlayPause()}
+                    className="rounded-md bg-accent px-2.5 py-1.5 text-accent-ink disabled:opacity-40"
+                    title={canControl ? "Пауза / Старт для всех" : "Только хост управляет"}
+                  >
+                    {localPlaying ? <Pause size={15} /> : <Play size={15} className="fill-current" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMuted((m) => !m)}
+                    className="rounded-md p-1.5 text-white/80 hover:bg-white/10"
+                  >
+                    {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                  </button>
+                  <span className="text-[11px] tabular-nums text-white/85">
+                    {formatTimecode(localTime)} / {formatTimecode(duration)}
+                  </span>
+                  {canControl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateRoomMedia(room.id, profile.uid, (room.syncSeq || 0) + 1, {
+                          anilistId: room.anilistId,
+                          malId: room.malId,
+                          seasonYear: room.seasonYear,
+                          animeTitle: room.animeTitle,
+                          animeRomaji: room.animeRomaji,
+                          animeCover: room.animeCover,
+                          providerId: room.providerId,
+                          voiceoverId: room.voiceoverId,
+                          voiceoverName: room.voiceoverName,
+                          episode: room.episode + 1,
+                          quality: room.quality,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-white/15 px-2 py-1 text-[11px] text-white/80 hover:border-accent"
+                    >
+                      <SkipForward size={12} />
+                      <span>След.</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Live Reaction Bar */}
+                <div className="flex items-center gap-1">
+                  {REACTIONS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => void handleReaction(em)}
+                      className="rounded px-1.5 py-0.5 text-sm transition-transform hover:scale-125 hover:bg-white/10"
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Sidebar: Chat / Participants / Host Mini-Admin */}
+          <aside className="flex h-[320px] flex-col border-t border-line bg-surface lg:h-auto lg:w-80 lg:border-l lg:border-t-0">
+            <div className="grid shrink-0 grid-cols-3 border-b border-line text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setSideTab("chat")}
+                className={`flex items-center justify-center gap-1 py-2.5 ${
+                  sideTab === "chat"
+                    ? "border-b-2 border-accent text-accent"
+                    : "text-muted hover:text-ink"
+                }`}
+              >
+                <MessageCircle size={13} />
+                <span>Чат</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSideTab("members")}
+                className={`flex items-center justify-center gap-1 py-2.5 ${
+                  sideTab === "members"
+                    ? "border-b-2 border-accent text-accent"
+                    : "text-muted hover:text-ink"
+                }`}
+              >
+                <Users size={13} />
+                <span>{members.length}</span>
+              </button>
+              {canAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => setSideTab("admin")}
+                  className={`flex items-center justify-center gap-1 py-2.5 ${
+                    sideTab === "admin"
+                      ? "border-b-2 border-accent text-accent"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  <Settings2 size={13} />
+                  <span>Админ</span>
+                </button>
+              ) : (
+                <div />
+              )}
+            </div>
+
+            {sideTab === "chat" && (
+              <>
+                <div className="flex-1 space-y-2 overflow-y-auto p-3">
+                  {messages.filter((m) => m.kind !== "reaction").map((m) =>
+                    m.kind === "system" ? (
+                      <p
+                        key={m.id}
+                        className="rounded bg-elevated/60 px-2.5 py-1 text-center text-[10px] text-muted"
+                      >
+                        {m.text}
+                      </p>
+                    ) : (
+                      <div key={m.id} className="flex items-start gap-2">
+                        <UserAvatar
+                          avatarId={m.avatarId}
+                          avatarDataUrl={m.avatarDataUrl}
+                          displayName={m.displayName}
+                          size="xs"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="truncate text-[11px] font-semibold text-ink">
+                              {m.displayName}
+                            </span>
+                            <RoleBadge
+                              role={m.role}
+                              isHost={m.uid === room.hostUid}
+                              compact
+                            />
+                          </div>
+                          <p className="break-words text-xs text-ink/90">{m.text}</p>
+                        </div>
+                      </div>
+                    )
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <form
+                  onSubmit={(e) => void handleSendChat(e)}
+                  className="flex items-center gap-1.5 border-t border-line p-2.5"
+                >
+                  <input
+                    type="text"
+                    value={chatInput}
+                    disabled={amMuted || profile.muted}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder={amMuted ? "Чат отключён" : "Написать сообщение..."}
+                    className="min-w-0 flex-1 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={amMuted || profile.muted || !chatInput.trim()}
+                    className="rounded-md bg-accent p-1.5 text-accent-ink disabled:opacity-40"
+                  >
+                    <Send size={14} />
+                  </button>
+                </form>
+              </>
+            )}
+
+            {sideTab === "members" && (
+              <div className="flex-1 space-y-2 overflow-y-auto p-3">
+                {members.map((m) => {
+                  const mutedFlag = room.mutedUids?.includes(m.uid);
+                  return (
+                    <div
+                      key={m.uid}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-line bg-canvas/60 px-2.5 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <UserAvatar
+                          avatarId={m.avatarId}
+                          avatarDataUrl={m.avatarDataUrl}
+                          displayName={m.displayName}
+                          size="xs"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1">
+                            <span className="truncate text-xs font-medium text-ink">
+                              {m.displayName}
+                            </span>
+                            <RoleBadge role={m.role} isHost={m.uid === room.hostUid} compact />
+                          </div>
+                          <span className="text-[10px] tabular-nums text-muted">
+                            {formatTimecode(m.currentSec || 0)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {canAdmin && m.uid !== profile.uid && m.role !== "creator" && (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void hostToggleMuteMember(room.id, m.uid, !mutedFlag)
+                            }
+                            title={mutedFlag ? "Включить чат" : "Замутить чат"}
+                            className={`rounded p-1 ${
+                              mutedFlag ? "text-rosewarn" : "text-muted hover:text-ink"
+                            }`}
+                          >
+                            <MicOff size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void hostUpdateRoom(room.id, {
+                                hostUid: m.uid,
+                                hostName: m.displayName,
+                              })
+                            }
+                            title="Передать хоста"
+                            className="rounded p-1 text-muted hover:text-accent"
+                          >
+                            <Crown size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void hostKickMember(room.id, m.uid)}
+                            title="Исключить из комнаты"
+                            className="rounded p-1 text-muted hover:text-rosewarn"
+                          >
+                            <UserMinus size={13} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {sideTab === "admin" && canAdmin && (
+              <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-accent">
+                  <Shield size={14} />
+                  <span>Мини-админ комнаты</span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void hostUpdateRoom(room.id, { isPublic: !room.isPublic })
+                    }
+                    className={`flex items-center justify-center gap-1.5 rounded-md border py-2 font-medium ${
+                      room.isPublic
+                        ? "border-accent bg-accent/15 text-accent"
+                        : "border-line bg-canvas text-muted"
+                    }`}
+                  >
+                    <Globe size={13} />
+                    <span>{room.isPublic ? "Публичная" : "По коду"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void hostUpdateRoom(room.id, { locked: !room.locked })
+                    }
+                    className={`flex items-center justify-center gap-1.5 rounded-md border py-2 font-medium ${
+                      room.locked
+                        ? "border-rosewarn bg-rosewarn/15 text-rosewarn"
+                        : "border-line bg-canvas text-ink"
+                    }`}
+                  >
+                    {room.locked ? <Lock size={13} /> : <Unlock size={13} />}
+                    <span>{room.locked ? "Закрыта" : "Открыта"}</span>
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <p className="text-[11px] text-muted">Управление плеером</p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void hostUpdateRoom(room.id, { controlMode: "host_only" })
+                      }
+                      className={`rounded border py-1.5 ${
+                        room.controlMode === "host_only"
+                          ? "border-accent bg-accent text-accent-ink font-semibold"
+                          : "border-line bg-canvas text-muted"
+                      }`}
+                    >
+                      Только хост
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void hostUpdateRoom(room.id, { controlMode: "everyone" })
+                      }
+                      className={`rounded border py-1.5 ${
+                        room.controlMode === "everyone"
+                          ? "border-accent bg-accent text-accent-ink font-semibold"
+                          : "border-line bg-canvas text-muted"
+                      }`}
+                    >
+                      Все участники
+                    </button>
+                  </div>
+                </div>
+
+                {hostVoices.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-muted">Сменить озвучку</p>
+                    <select
+                      value={room.voiceoverId}
+                      onChange={(e) => {
+                        const v = hostVoices.find((x) => x.id === e.target.value);
+                        if (!v) return;
+                        void updateRoomMedia(room.id, profile.uid, (room.syncSeq || 0) + 1, {
+                          anilistId: room.anilistId,
+                          malId: room.malId,
+                          seasonYear: room.seasonYear,
+                          animeTitle: room.animeTitle,
+                          animeRomaji: room.animeRomaji,
+                          animeCover: room.animeCover,
+                          providerId: v.providerId,
+                          voiceoverId: v.id,
+                          voiceoverName: v.name,
+                          episode: room.episode,
+                          quality: room.quality,
+                        });
+                      }}
+                      className="w-full rounded-md border border-line bg-canvas px-2 py-1.5 text-xs text-ink"
+                    >
+                      {hostVoices.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name} ({v.episodeCount} сер.)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void hostUpdateRoom(room.id, { status: "closed" });
+                    setActiveRoomId(null);
+                    setRoom(null);
+                  }}
+                  className="w-full rounded-md border border-rosewarn/50 bg-rosewarn/15 py-2 font-semibold text-rosewarn hover:bg-rosewarn/25"
+                >
+                  Закрыть комнату для всех
+                </button>
+              </div>
+            )}
+          </aside>
+        </div>
+      </main>
+    );
+  }
+
+  // ==================== LOBBY UI ====================
+  return (
+    <main className="flex-1 overflow-y-auto px-3.5 py-4 sm:px-6 sm:py-6">
+      <div className="mx-auto max-w-6xl space-y-6">
+        {/* Hero Banner */}
+        <section className="flex flex-col justify-between gap-4 rounded-xl border border-line bg-surface p-5 sm:flex-row sm:items-center sm:p-6">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 rounded bg-accent/15 px-2 py-0.5 text-[11px] font-semibold text-accent">
+              <Users size={13} />
+              <span>Совместный просмотр · Реальное время</span>
+            </div>
+            <h1 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">
+              Смотри видео с другом или подругой
+            </h1>
+            <p className="max-w-xl text-xs text-muted sm:text-sm">
+              Создавайте открытые или приватные комнаты по коду, выбирайте аниме и
+              озвучку — пауза, перемотка, чат и реакции синхронизируются мгновенно.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2 sm:shrink-0 sm:flex-row">
+            <form onSubmit={(e) => void handleJoinByCode(e)} className="flex gap-1.5">
+              <input
+                type="text"
+                maxLength={8}
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                placeholder="Код комнаты"
+                className="w-32 rounded-lg border border-line bg-canvas px-3 py-2 text-xs font-semibold uppercase tracking-wider text-ink placeholder:font-normal placeholder:normal-case placeholder:tracking-normal focus:border-accent focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg border border-line bg-elevated px-3 py-2 text-xs font-semibold text-ink hover:border-accent"
+              >
+                Войти
+              </button>
+            </form>
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+            >
+              <Plus size={15} />
+              <span>Создать комнату</span>
+            </button>
+          </div>
+        </section>
+
+        {/* Active Public Rooms */}
+        <section className="space-y-3">
+          <div className="flex items-center gap-2">
+            <Globe size={17} className="text-accent" />
+            <h2 className="text-base font-bold text-ink">Открытые комнаты сейчас</h2>
+            <span className="rounded bg-elevated px-2 py-0.5 text-xs tabular-nums text-muted">
+              {publicRooms.length}
+            </span>
+          </div>
+
+          {publicRooms.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-line bg-surface/50 px-5 py-12 text-center">
+              <p className="text-sm font-medium text-ink">Открытых комнат пока нет</p>
+              <p className="mt-1 text-xs text-muted">
+                Создайте первую комнату и отправьте код другу или откройте её для всех!
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {publicRooms.map((rm) => (
+                <div
+                  key={rm.id}
+                  className="flex flex-col justify-between gap-3 rounded-xl border border-line bg-surface p-3.5 transition-colors hover:border-accent/60"
+                >
+                  <div className="flex gap-3">
+                    {rm.animeCover && (
+                      <img
+                        src={rm.animeCover}
+                        alt=""
+                        className="h-24 w-16 shrink-0 rounded-md object-cover"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-sm font-bold text-ink">{rm.title}</p>
+                        {rm.locked && <Lock size={12} className="shrink-0 text-rosewarn" />}
+                      </div>
+                      <p className="truncate text-xs text-accent">{rm.animeTitle}</p>
+                      <p className="text-[11px] text-muted">
+                        сер. {rm.episode} · {rm.voiceoverName}
+                      </p>
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <UserAvatar avatarId={rm.hostAvatarId} size="xs" />
+                        <span className="truncate text-[11px] text-muted">
+                          {rm.hostName}
+                        </span>
+                        <RoleBadge role={rm.hostRole} compact />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between border-t border-line pt-2.5">
+                    <span className="inline-flex items-center gap-1 text-xs text-muted">
+                      <Users size={13} />
+                      <span className="tabular-nums">{rm.memberCount}</span>
+                      <span className="mx-1">·</span>
+                      <span className="font-mono text-[11px] text-ink">{rm.code}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleJoinRoom(rm)}
+                      className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+                    >
+                      Подключиться
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Create Room Modal */}
+      {createOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/85 p-3.5"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => void handleCreateRoom(e)}
+            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
+              <h2 className="text-sm font-bold text-ink sm:text-base">
+                Новая комната совместного просмотра
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateOpen(false);
+                  onClearInitialAnime?.();
+                }}
+                className="rounded p-1 text-muted hover:text-ink"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-3.5 overflow-y-auto p-4">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted">
+                  Название комнаты
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={roomTitle}
+                  onChange={(e) => setRoomTitle(e.target.value)}
+                  className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted">
+                  Выберите аниме
+                </label>
+                <div className="relative">
+                  <Search size={14} className="pointer-events-none absolute left-3 top-2.5 text-muted" />
+                  <input
+                    type="text"
+                    value={searchQ}
+                    onChange={(e) => setSearchQ(e.target.value)}
+                    placeholder="Например: Клинок, Токийский гуль..."
+                    className="w-full rounded-lg border border-line bg-canvas py-2 pl-9 pr-3 text-sm text-ink focus:border-accent focus:outline-none"
+                  />
+                </div>
+                {suggestions.length > 0 && !pickedAnime && (
+                  <div className="mt-1 max-h-40 divide-y divide-line overflow-y-auto rounded-lg border border-line bg-canvas">
+                    {suggestions.slice(0, 6).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => {
+                          setPickedAnime(s);
+                          setSearchQ(s.title.russian || s.title.romaji);
+                          setSuggestions([]);
+                        }}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs hover:bg-elevated"
+                      >
+                        {s.coverImage && (
+                          <img src={s.coverImage} alt="" className="h-9 w-6 rounded object-cover" />
+                        )}
+                        <span className="truncate font-medium text-ink">
+                          {s.title.russian || s.title.romaji}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {pickedAnime && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-xs">
+                    <span className="truncate font-semibold text-ink">
+                      {pickedAnime.title.russian || pickedAnime.title.romaji}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPickedAnime(null);
+                        setPickedVoices([]);
+                      }}
+                      className="text-muted hover:text-ink"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {pickedAnime && (
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="col-span-2">
+                    <label className="mb-1 block text-[11px] font-medium text-muted">
+                      Озвучка
+                    </label>
+                    {loadingVoices ? (
+                      <div className="flex items-center gap-1.5 rounded border border-line bg-canvas px-3 py-2 text-xs text-muted">
+                        <Loader2 size={13} className="animate-spin text-accent" />
+                        <span>Поиск...</span>
+                      </div>
+                    ) : (
+                      <select
+                        value={pickedVoiceId}
+                        onChange={(e) => setPickedVoiceId(e.target.value)}
+                        className="w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs text-ink"
+                      >
+                        {pickedVoices.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name} ({v.episodeCount} сер.)
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-muted">
+                      Серия
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={pickedEpisode}
+                      onChange={(e) => setPickedEpisode(Math.max(1, Number(e.target.value)))}
+                      className="w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs text-ink"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted">
+                  Описание (необязательно)
+                </label>
+                <input
+                  type="text"
+                  maxLength={240}
+                  value={roomDesc}
+                  onChange={(e) => setRoomDesc(e.target.value)}
+                  placeholder="Смотрим без спойлеров!"
+                  className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setRoomPublic(true)}
+                  className={`rounded-lg border py-2 font-medium ${
+                    roomPublic
+                      ? "border-accent bg-accent/15 text-accent"
+                      : "border-line bg-canvas text-muted"
+                  }`}
+                >
+                  Открыта для всех
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoomPublic(false)}
+                  className={`rounded-lg border py-2 font-medium ${
+                    !roomPublic
+                      ? "border-accent bg-accent/15 text-accent"
+                      : "border-line bg-canvas text-muted"
+                  }`}
+                >
+                  Только по коду
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setControlMode("host_only")}
+                  className={`rounded-lg border py-2 font-medium ${
+                    controlMode === "host_only"
+                      ? "border-accent bg-accent/15 text-accent"
+                      : "border-line bg-canvas text-muted"
+                  }`}
+                >
+                  Пауза/перемотка: хост
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setControlMode("everyone")}
+                  className={`rounded-lg border py-2 font-medium ${
+                    controlMode === "everyone"
+                      ? "border-accent bg-accent/15 text-accent"
+                      : "border-line bg-canvas text-muted"
+                  }`}
+                >
+                  Пауза/перемотка: все
+                </button>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-line px-4 py-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateOpen(false);
+                  onClearInitialAnime?.();
+                }}
+                className="rounded-lg px-3 py-2 text-xs text-muted hover:text-ink"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                disabled={creating || !pickedAnime}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong disabled:opacity-50"
+              >
+                {creating && <Loader2 size={14} className="animate-spin" />}
+                <span>Открыть комнату</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </main>
+  );
+}

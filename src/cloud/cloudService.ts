@@ -1,0 +1,1112 @@
+import {
+  GoogleAuthProvider,
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithCredential,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from "firebase/auth";
+import {
+  addDoc,
+  arrayRemove,
+  arrayUnion,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from "firebase/firestore";
+import type { MangaProgress, WatchProgress } from "../types/anime";
+import { detectPlatform, getCloudHandle, getOrCreateDeviceId } from "./firebase";
+import { CREATOR_EMAIL } from "./firebaseConfig";
+import type {
+  AkariAnnouncement,
+  AkariInstallRecord,
+  AkariReview,
+  AkariUserProfile,
+  RoomMember,
+  RoomMessage,
+  SyncPreferences,
+  UserRole,
+  WatchRoom,
+} from "./types";
+
+function mapAuthError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes("auth/invalid-credential") || raw.includes("auth/wrong-password")) {
+    return "Неверный логин, почта или пароль.";
+  }
+  if (raw.includes("auth/user-not-found")) {
+    return "Аккаунт с такими данными не найден.";
+  }
+  if (raw.includes("auth/email-already-in-use")) {
+    return "Эта почта уже зарегистрирована — войдите в аккаунт.";
+  }
+  if (raw.includes("auth/weak-password")) {
+    return "Пароль должен быть не короче 6 символов.";
+  }
+  if (raw.includes("auth/invalid-email")) {
+    return "Введите корректный адрес электронной почты.";
+  }
+  if (raw.includes("auth/too-many-requests")) {
+    return "Слишком много попыток. Подождите пару минут.";
+  }
+  if (raw.includes("auth/popup-closed-by-user")) {
+    return "Окно входа Google было закрыто.";
+  }
+  if (raw.includes("auth/unauthorized-domain")) {
+    return "Домен не добавлен в Firebase Authorized Domains.";
+  }
+  return raw;
+}
+
+export function normalizeUsername(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, "");
+}
+
+function generateRoomCode(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 6; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
+}
+
+function isCreatorEmail(user: User | null): boolean {
+  return Boolean(
+    user?.email && user.email.toLowerCase() === CREATOR_EMAIL.toLowerCase()
+  );
+}
+
+// ================= AUTH & PROFILE =================
+
+export function subscribeAuth(
+  onChange: (user: User | null, profile: AkariUserProfile | null) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) {
+    onChange(null, null);
+    return () => {};
+  }
+
+  let profileUnsub: Unsubscribe | null = null;
+
+  const authUnsub = onAuthStateChanged(handle.auth, async (user) => {
+    if (profileUnsub) {
+      profileUnsub();
+      profileUnsub = null;
+    }
+    if (!user) {
+      onChange(null, null);
+      return;
+    }
+
+    const profileRef = doc(handle.db, "users", user.uid);
+    profileUnsub = onSnapshot(
+      profileRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as AkariUserProfile;
+          onChange(user, data);
+        } else {
+          onChange(user, null);
+        }
+      },
+      () => {
+        onChange(user, null);
+      }
+    );
+  });
+
+  return () => {
+    authUnsub();
+    if (profileUnsub) profileUnsub();
+  };
+}
+
+export async function ensureUserProfile(
+  user: User,
+  appVersion: string,
+  preferredUsername?: string,
+  preferredDisplayName?: string,
+  avatarId = "akari-moon"
+): Promise<AkariUserProfile> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако Firebase ещё не настроено.");
+
+  const now = Date.now();
+  const platform = detectPlatform();
+  const ref = doc(handle.db, "users", user.uid);
+  const existing = await getDoc(ref);
+
+  const creatorVerified = isCreatorEmail(user) && user.emailVerified;
+  let profile: AkariUserProfile;
+
+  if (existing.exists()) {
+    const prev = existing.data() as AkariUserProfile;
+    const role: UserRole = creatorVerified ? "creator" : prev.role;
+    const patch: Partial<AkariUserProfile> = {
+      platform,
+      appVersion,
+      lastSeenAt: now,
+    };
+    if (creatorVerified && prev.role !== "creator") {
+      patch.role = "creator";
+    }
+    await updateDoc(ref, patch).catch(() => {});
+    profile = { ...prev, ...patch, role };
+  } else {
+    const fallbackBase =
+      normalizeUsername(
+        preferredUsername ||
+          (user.email ? user.email.split("@")[0] : "") ||
+          `akari${user.uid.slice(0, 6)}`
+      ) || `akari${user.uid.slice(0, 6)}`;
+    let usernameLower = fallbackBase.slice(0, 20);
+    if (usernameLower.length < 3) usernameLower = `${usernameLower}123`;
+
+    // Reserve username safely if not already taken
+    if (user.email) {
+      try {
+        const uRef = doc(handle.db, "usernames", usernameLower);
+        const uSnap = await getDoc(uRef);
+        if (uSnap.exists() && uSnap.data()?.uid !== user.uid) {
+          usernameLower = `${usernameLower.slice(0, 15)}${Math.floor(1000 + Math.random() * 9000)}`;
+        }
+        await setDoc(doc(handle.db, "usernames", usernameLower), {
+          uid: user.uid,
+          email: user.email.toLowerCase(),
+        });
+      } catch {
+        // Non-fatal if username reservation conflicted
+      }
+    }
+
+    const displayName = (
+      preferredDisplayName?.trim() ||
+      user.displayName?.trim() ||
+      preferredUsername?.trim() ||
+      usernameLower
+    ).slice(0, 40);
+
+    profile = {
+      uid: user.uid,
+      username: displayName === usernameLower ? usernameLower : preferredUsername?.trim() || usernameLower,
+      usernameLower,
+      displayName,
+      avatarId: creatorVerified ? "crown-gold" : avatarId,
+      avatarDataUrl: null,
+      bio: creatorVerified ? "Создатель Akari" : "",
+      role: creatorVerified ? "creator" : "user",
+      banned: false,
+      muted: false,
+      platform,
+      appVersion,
+      createdAt: now,
+      lastSeenAt: now,
+    };
+
+    await setDoc(ref, profile);
+  }
+
+  // Save private email + telemetry metadata separately (never exposed in public user profile!)
+  await setDoc(
+    doc(handle.db, "userPrivate", user.uid),
+    {
+      uid: user.uid,
+      email: user.email?.toLowerCase() || "",
+      lastPlatform: platform,
+      lastVersion: appVersion,
+      updatedAt: now,
+    },
+    { merge: true }
+  ).catch(() => {});
+
+  // Record install / device telemetry for Creator moderation mini-app
+  const deviceId = getOrCreateDeviceId();
+  const instRef = doc(handle.db, "installs", deviceId);
+  const instSnap = await getDoc(instRef).catch(() => null);
+  await setDoc(
+    instRef,
+    {
+      deviceId,
+      uid: user.uid,
+      username: profile.username,
+      displayName: profile.displayName,
+      platform,
+      appVersion,
+      firstSeenAt: instSnap?.exists() ? instSnap.data()?.firstSeenAt || now : now,
+      lastSeenAt: now,
+    },
+    { merge: true }
+  ).catch(() => {});
+
+  return profile;
+}
+
+export async function registerWithEmail(params: {
+  email: string;
+  password: string;
+  username: string;
+  displayName: string;
+  avatarId: string;
+  appVersion: string;
+}): Promise<AkariUserProfile> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако Firebase ещё не настроено.");
+
+  const email = params.email.trim().toLowerCase();
+  const cleanUser = normalizeUsername(params.username);
+  if (cleanUser.length < 3 || cleanUser.length > 24) {
+    throw new Error("Ник должен быть от 3 до 24 символов (латиница, цифры, ., _, -).");
+  }
+  if (params.password.length < 6) {
+    throw new Error("Пароль должен быть не короче 6 символов.");
+  }
+
+  // Check if username is already taken
+  const existingU = await getDoc(doc(handle.db, "usernames", cleanUser));
+  if (existingU.exists()) {
+    throw new Error("Этот ник уже занят — выберите другой.");
+  }
+
+  try {
+    const cred = await createUserWithEmailAndPassword(handle.auth, email, params.password);
+    await updateProfile(cred.user, {
+      displayName: params.displayName.trim() || params.username.trim(),
+    });
+    void sendEmailVerification(cred.user).catch(() => {});
+    return await ensureUserProfile(
+      cred.user,
+      params.appVersion,
+      params.username.trim(),
+      params.displayName.trim() || params.username.trim(),
+      params.avatarId
+    );
+  } catch (err) {
+    throw new Error(mapAuthError(err));
+  }
+}
+
+export async function loginWithEmailOrUsername(
+  identifier: string,
+  password: string,
+  appVersion: string
+): Promise<AkariUserProfile> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако Firebase ещё не настроено.");
+
+  const raw = identifier.trim();
+  if (!raw || !password) {
+    throw new Error("Введите почту или ник и пароль.");
+  }
+
+  let email = raw.toLowerCase();
+  if (!raw.includes("@")) {
+    const clean = normalizeUsername(raw);
+    const snap = await getDoc(doc(handle.db, "usernames", clean));
+    if (!snap.exists() || !snap.data()?.email) {
+      throw new Error("Пользователь с таким ником не найден.");
+    }
+    email = String(snap.data().email);
+  }
+
+  try {
+    const cred = await signInWithEmailAndPassword(handle.auth, email, password);
+    return await ensureUserProfile(cred.user, appVersion);
+  } catch (err) {
+    throw new Error(mapAuthError(err));
+  }
+}
+
+export async function loginWithGooglePopup(appVersion: string): Promise<AkariUserProfile> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако Firebase ещё не настроено.");
+  try {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    const cred = await signInWithPopup(handle.auth, provider);
+    return await ensureUserProfile(cred.user, appVersion);
+  } catch (err) {
+    throw new Error(mapAuthError(err));
+  }
+}
+
+export async function loginWithGoogleIdToken(
+  idToken: string,
+  appVersion: string
+): Promise<AkariUserProfile> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако Firebase ещё не настроено.");
+  try {
+    const credential = GoogleAuthProvider.credential(idToken);
+    const cred = await signInWithCredential(handle.auth, credential);
+    return await ensureUserProfile(cred.user, appVersion);
+  } catch (err) {
+    throw new Error(mapAuthError(err));
+  }
+}
+
+export async function requestPasswordReset(emailOrUsername: string): Promise<string> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако Firebase ещё не настроено.");
+  let email = emailOrUsername.trim().toLowerCase();
+  if (!email.includes("@")) {
+    const snap = await getDoc(doc(handle.db, "usernames", normalizeUsername(email)));
+    if (!snap.exists() || !snap.data()?.email) {
+      throw new Error("Аккаунт не найден.");
+    }
+    email = String(snap.data().email);
+  }
+  await sendPasswordResetEmail(handle.auth, email);
+  return email;
+}
+
+export async function resendVerificationEmail(): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle?.auth.currentUser) return;
+  await sendEmailVerification(handle.auth.currentUser);
+}
+
+export async function reloadCurrentUserAndPromote(
+  appVersion: string
+): Promise<AkariUserProfile | null> {
+  const handle = getCloudHandle();
+  const user = handle?.auth.currentUser;
+  if (!handle || !user) return null;
+  await user.reload();
+  return ensureUserProfile(user, appVersion);
+}
+
+export async function logoutCloud(): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await signOut(handle.auth);
+}
+
+export async function updateMyProfile(
+  uid: string,
+  patch: {
+    displayName?: string;
+    avatarId?: string;
+    avatarDataUrl?: string | null;
+    bio?: string;
+  }
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  const clean: Record<string, unknown> = { lastSeenAt: Date.now() };
+  if (patch.displayName !== undefined) clean.displayName = patch.displayName.trim().slice(0, 40);
+  if (patch.avatarId !== undefined) clean.avatarId = patch.avatarId;
+  if (patch.avatarDataUrl !== undefined) clean.avatarDataUrl = patch.avatarDataUrl;
+  if (patch.bio !== undefined) clean.bio = patch.bio.trim().slice(0, 200);
+  await updateDoc(doc(handle.db, "users", uid), clean);
+}
+
+// ================= CROSS-DEVICE PROGRESS SYNC =================
+
+function toEpochMs(ts?: number): number {
+  if (!ts || !Number.isFinite(ts)) return Date.now();
+  return ts < 1e12 ? Math.round(ts * 1000) : Math.round(ts);
+}
+
+function toEpochSec(ts?: number): number {
+  if (!ts || !Number.isFinite(ts)) return Math.floor(Date.now() / 1000);
+  return ts >= 1e12 ? Math.floor(ts / 1000) : Math.round(ts);
+}
+
+export async function pushWatchProgressToCloud(
+  uid: string,
+  progress: WatchProgress
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  const normalized = {
+    anilistId: Math.round(progress.anilistId),
+    titleRomaji: (progress.titleRomaji || "Anime").slice(0, 200),
+    titleRussian: progress.titleRussian ? progress.titleRussian.slice(0, 200) : null,
+    coverImage: progress.coverImage || null,
+    episode: Math.max(0, Math.round(progress.episode)),
+    positionSec: Math.max(0, progress.positionSec),
+    durationSec: Math.max(0, progress.durationSec),
+    providerId: (progress.providerId || "anilibria").slice(0, 64),
+    voiceoverId: (progress.voiceoverId || "default").slice(0, 128),
+    voiceoverName: (progress.voiceoverName || "AniLibria").slice(0, 120),
+    updatedAt: toEpochMs(progress.updatedAt),
+  };
+  await setDoc(
+    doc(handle.db, "users", uid, "sync_progress", String(normalized.anilistId)),
+    normalized,
+    { merge: true }
+  ).catch(() => {});
+}
+
+export async function mergeProgressWithCloud(
+  uid: string,
+  localItems: WatchProgress[],
+  saveLocalFn: (item: WatchProgress) => Promise<void>
+): Promise<WatchProgress[]> {
+  const handle = getCloudHandle();
+  if (!handle) return localItems;
+
+  const snap = await getDocs(collection(handle.db, "users", uid, "sync_progress"));
+  const merged = new Map<number, WatchProgress>();
+
+  for (const item of localItems) {
+    merged.set(item.anilistId, item);
+  }
+
+  for (const d of snap.docs) {
+    const raw = d.data() as WatchProgress;
+    const cloud: WatchProgress = { ...raw, updatedAt: toEpochSec(raw.updatedAt) };
+    const local = merged.get(cloud.anilistId);
+    if (!local || toEpochMs(cloud.updatedAt) > toEpochMs(local.updatedAt)) {
+      merged.set(cloud.anilistId, cloud);
+      await saveLocalFn(cloud).catch(() => {});
+    }
+  }
+
+  // Push any newer local progress (like Demon Slayer / Tokyo Ghoul) up to the cloud!
+  for (const item of localItems) {
+    const cloudDoc = snap.docs.find((d) => Number(d.id) === item.anilistId);
+    const cloudData = cloudDoc?.data() as WatchProgress | undefined;
+    if (!cloudData || toEpochMs(item.updatedAt) > toEpochMs(cloudData.updatedAt)) {
+      await pushWatchProgressToCloud(uid, item);
+    }
+  }
+
+  return Array.from(merged.values()).sort(
+    (a, b) => toEpochMs(b.updatedAt) - toEpochMs(a.updatedAt)
+  );
+}
+
+export function subscribeCloudProgress(
+  uid: string,
+  onUpdate: (items: WatchProgress[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "users", uid, "sync_progress"),
+    orderBy("updatedAt", "desc"),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(
+        snap.docs.map((d) => {
+          const raw = d.data() as WatchProgress;
+          return { ...raw, updatedAt: toEpochSec(raw.updatedAt) };
+        })
+      );
+    },
+    () => {}
+  );
+}
+
+export async function pushMangaProgressToCloud(
+  uid: string,
+  p: MangaProgress
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await setDoc(doc(handle.db, "users", uid, "sync_manga", p.mangaId), p, {
+    merge: true,
+  }).catch(() => {});
+}
+
+export async function saveCloudPreferences(
+  uid: string,
+  prefs: SyncPreferences
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await setDoc(doc(handle.db, "users", uid, "sync_state", "preferences"), prefs, {
+    merge: true,
+  }).catch(() => {});
+}
+
+export async function loadCloudPreferences(
+  uid: string
+): Promise<SyncPreferences | null> {
+  const handle = getCloudHandle();
+  if (!handle) return null;
+  const snap = await getDoc(doc(handle.db, "users", uid, "sync_state", "preferences"));
+  return snap.exists() ? (snap.data() as SyncPreferences) : null;
+}
+
+// ================= WATCH TOGETHER ROOMS =================
+
+export async function createWatchRoom(params: {
+  host: AkariUserProfile;
+  title: string;
+  description: string;
+  isPublic: boolean;
+  controlMode: "host_only" | "everyone";
+  anilistId: number;
+  malId: number | null;
+  seasonYear: number | null;
+  animeTitle: string;
+  animeRomaji: string;
+  animeCover: string | null;
+  providerId: string;
+  voiceoverId: string;
+  voiceoverName: string;
+  episode: number;
+  quality: string;
+}): Promise<WatchRoom> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако не подключено.");
+
+  const now = Date.now();
+  const code = generateRoomCode();
+  const roomRef = doc(collection(handle.db, "rooms"));
+  const room: WatchRoom = {
+    id: roomRef.id,
+    code,
+    title: params.title.trim().slice(0, 80) || params.animeTitle,
+    description: params.description.trim().slice(0, 240),
+    isPublic: params.isPublic,
+    locked: false,
+    hostUid: params.host.uid,
+    hostName: params.host.displayName,
+    hostAvatarId: params.host.avatarId,
+    hostRole: params.host.role,
+    controlMode: params.controlMode,
+    anilistId: params.anilistId,
+    malId: params.malId,
+    seasonYear: params.seasonYear,
+    animeTitle: params.animeTitle,
+    animeRomaji: params.animeRomaji,
+    animeCover: params.animeCover,
+    providerId: params.providerId,
+    voiceoverId: params.voiceoverId,
+    voiceoverName: params.voiceoverName,
+    episode: params.episode,
+    quality: params.quality,
+    isPlaying: false,
+    positionSec: 0,
+    playbackRate: 1,
+    syncSeq: 1,
+    updatedByUid: params.host.uid,
+    updatedAt: now,
+    kickedUids: [],
+    mutedUids: [],
+    memberCount: 1,
+    status: "active",
+    createdAt: now,
+  };
+
+  await setDoc(roomRef, room);
+  await setDoc(doc(handle.db, "rooms", room.id, "members", params.host.uid), {
+    uid: params.host.uid,
+    displayName: params.host.displayName,
+    username: params.host.username,
+    avatarId: params.host.avatarId,
+    avatarDataUrl: params.host.avatarDataUrl,
+    role: params.host.role,
+    isHost: true,
+    joinedAt: now,
+    lastPingAt: now,
+    currentSec: 0,
+  });
+  await sendRoomMessage(
+    room.id,
+    params.host,
+    `Комната создана! Код приглашения: ${code}`,
+    "system"
+  );
+  return room;
+}
+
+export function subscribePublicRooms(
+  onUpdate: (rooms: WatchRoom[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "rooms"),
+    where("isPublic", "==", true),
+    where("status", "==", "active"),
+    orderBy("createdAt", "desc"),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(snap.docs.map((d) => ({ ...(d.data() as WatchRoom), id: d.id })));
+    },
+    () => onUpdate([])
+  );
+}
+
+export async function findRoomByCode(code: string): Promise<WatchRoom | null> {
+  const handle = getCloudHandle();
+  if (!handle) return null;
+  const clean = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!clean) return null;
+  const q = query(
+    collection(handle.db, "rooms"),
+    where("code", "==", clean),
+    where("status", "==", "active"),
+    limit(1)
+  );
+  const snap = await getDocs(q);
+  if (snap.empty) return null;
+  const d = snap.docs[0];
+  return { ...(d.data() as WatchRoom), id: d.id };
+}
+
+export function subscribeRoom(
+  roomId: string,
+  onUpdate: (room: WatchRoom | null) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  return onSnapshot(
+    doc(handle.db, "rooms", roomId),
+    (snap) => {
+      onUpdate(snap.exists() ? { ...(snap.data() as WatchRoom), id: snap.id } : null);
+    },
+    () => onUpdate(null)
+  );
+}
+
+export function subscribeRoomMembers(
+  roomId: string,
+  onUpdate: (members: RoomMember[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  return onSnapshot(
+    collection(handle.db, "rooms", roomId, "members"),
+    (snap) => {
+      onUpdate(snap.docs.map((d) => d.data() as RoomMember));
+    },
+    () => {}
+  );
+}
+
+export function subscribeRoomMessages(
+  roomId: string,
+  onUpdate: (msgs: RoomMessage[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "rooms", roomId, "messages"),
+    orderBy("createdAt", "desc"),
+    limit(80)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ ...(d.data() as RoomMessage), id: d.id }))
+        .reverse();
+      onUpdate(list);
+    },
+    () => {}
+  );
+}
+
+export async function joinWatchRoom(
+  room: WatchRoom,
+  profile: AkariUserProfile
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  if (room.kickedUids?.includes(profile.uid)) {
+    throw new Error("Хост удалил вас из этой комнаты.");
+  }
+  if (
+    room.locked &&
+    room.hostUid !== profile.uid &&
+    profile.role !== "creator" &&
+    profile.role !== "moderator"
+  ) {
+    throw new Error("Комната закрыта для новых зрителей.");
+  }
+  const now = Date.now();
+  const memberRef = doc(handle.db, "rooms", room.id, "members", profile.uid);
+  const existing = await getDoc(memberRef);
+  await setDoc(memberRef, {
+    uid: profile.uid,
+    displayName: profile.displayName,
+    username: profile.username,
+    avatarId: profile.avatarId,
+    avatarDataUrl: profile.avatarDataUrl,
+    role: profile.role,
+    isHost: room.hostUid === profile.uid,
+    joinedAt: existing.exists() ? existing.data()?.joinedAt || now : now,
+    lastPingAt: now,
+    currentSec: room.positionSec || 0,
+  });
+  if (!existing.exists()) {
+    await updateDoc(doc(handle.db, "rooms", room.id), {
+      memberCount: increment(1),
+    }).catch(() => {});
+    await sendRoomMessage(
+      room.id,
+      profile,
+      `${profile.displayName} вошёл(а) в комнату`,
+      "system"
+    ).catch(() => {});
+  }
+}
+
+export async function leaveWatchRoom(
+  roomId: string,
+  uid: string
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "rooms", roomId, "members", uid)).catch(() => {});
+  await updateDoc(doc(handle.db, "rooms", roomId), {
+    memberCount: increment(-1),
+  }).catch(() => {});
+}
+
+export async function pingRoomMember(
+  roomId: string,
+  uid: string,
+  currentSec: number
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await updateDoc(doc(handle.db, "rooms", roomId, "members", uid), {
+    lastPingAt: Date.now(),
+    currentSec,
+  }).catch(() => {});
+}
+
+export async function updateRoomPlayback(
+  roomId: string,
+  uid: string,
+  patch: {
+    isPlaying: boolean;
+    positionSec: number;
+    playbackRate?: number;
+    syncSeq: number;
+  }
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await updateDoc(doc(handle.db, "rooms", roomId), {
+    isPlaying: patch.isPlaying,
+    positionSec: Math.max(0, patch.positionSec),
+    playbackRate: patch.playbackRate ?? 1,
+    syncSeq: patch.syncSeq,
+    updatedByUid: uid,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function updateRoomMedia(
+  roomId: string,
+  uid: string,
+  syncSeq: number,
+  media: {
+    anilistId: number;
+    malId: number | null;
+    seasonYear: number | null;
+    animeTitle: string;
+    animeRomaji: string;
+    animeCover: string | null;
+    providerId: string;
+    voiceoverId: string;
+    voiceoverName: string;
+    episode: number;
+    quality: string;
+  }
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await updateDoc(doc(handle.db, "rooms", roomId), {
+    ...media,
+    isPlaying: false,
+    positionSec: 0,
+    syncSeq,
+    updatedByUid: uid,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function hostUpdateRoom(
+  roomId: string,
+  patch: Partial<
+    Pick<
+      WatchRoom,
+      "title" | "isPublic" | "locked" | "controlMode" | "hostUid" | "hostName" | "status"
+    >
+  >
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await updateDoc(doc(handle.db, "rooms", roomId), {
+    ...patch,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function hostKickMember(roomId: string, targetUid: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await updateDoc(doc(handle.db, "rooms", roomId), {
+    kickedUids: arrayUnion(targetUid),
+    memberCount: increment(-1),
+  });
+  await deleteDoc(doc(handle.db, "rooms", roomId, "members", targetUid)).catch(() => {});
+}
+
+export async function hostToggleMuteMember(
+  roomId: string,
+  targetUid: string,
+  mute: boolean
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await updateDoc(doc(handle.db, "rooms", roomId), {
+    mutedUids: mute ? arrayUnion(targetUid) : arrayRemove(targetUid),
+  });
+}
+
+export async function sendRoomMessage(
+  roomId: string,
+  profile: AkariUserProfile,
+  text: string,
+  kind: "chat" | "system" | "reaction" = "chat"
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  const clean = text.trim().slice(0, 500);
+  if (!clean) return;
+  await addDoc(collection(handle.db, "rooms", roomId, "messages"), {
+    uid: profile.uid,
+    displayName: profile.displayName,
+    avatarId: profile.avatarId,
+    avatarDataUrl: profile.avatarDataUrl,
+    role: profile.role,
+    text: clean,
+    kind,
+    createdAt: Date.now(),
+  });
+}
+
+// ================= REVIEWS (ANIME / CINEMA / MANGA) =================
+
+export function subscribeTargetReviews(
+  targetType: "anime" | "cinema" | "manga",
+  targetId: string,
+  onUpdate: (reviews: AkariReview[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "reviews"),
+    where("targetType", "==", targetType),
+    where("targetId", "==", targetId),
+    where("hidden", "==", false),
+    orderBy("createdAt", "desc"),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(
+        snap.docs
+          .map((d) => ({ ...(d.data() as AkariReview), id: d.id }))
+          .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt - a.createdAt)
+      );
+    },
+    () => onUpdate([])
+  );
+}
+
+export async function submitReview(params: {
+  author: AkariUserProfile;
+  targetType: "anime" | "cinema" | "manga";
+  targetId: string;
+  targetTitle: string;
+  targetCover: string | null;
+  rating: number;
+  text: string;
+  hasSpoiler: boolean;
+}): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако не подключено.");
+  if (params.author.muted || params.author.banned) {
+    throw new Error("Ваш аккаунт временно ограничен в публикации отзывов.");
+  }
+  const clean = params.text.trim();
+  if (clean.length < 3) {
+    throw new Error("Напишите хотя бы пару слов в отзыве.");
+  }
+  const now = Date.now();
+  await addDoc(collection(handle.db, "reviews"), {
+    targetType: params.targetType,
+    targetId: params.targetId,
+    targetTitle: params.targetTitle.slice(0, 120),
+    targetCover: params.targetCover,
+    uid: params.author.uid,
+    username: params.author.username,
+    displayName: params.author.displayName,
+    avatarId: params.author.avatarId,
+    avatarDataUrl: params.author.avatarDataUrl,
+    authorRole: params.author.role,
+    rating: Math.max(1, Math.min(5, Math.round(params.rating))),
+    text: clean.slice(0, 2000),
+    hasSpoiler: params.hasSpoiler,
+    likes: 0,
+    likedBy: [],
+    hidden: false,
+    pinned: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+export async function toggleReviewLike(
+  review: AkariReview,
+  uid: string
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  const already = review.likedBy?.includes(uid);
+  await updateDoc(doc(handle.db, "reviews", review.id), {
+    likedBy: already ? arrayRemove(uid) : arrayUnion(uid),
+    likes: increment(already ? -1 : 1),
+  });
+}
+
+export async function deleteReview(reviewId: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "reviews", reviewId));
+}
+
+// ================= CREATOR / MODERATION MINI-APP =================
+
+export function subscribeAllUsersForAdmin(
+  onUpdate: (users: AkariUserProfile[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "users"),
+    orderBy("lastSeenAt", "desc"),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => onUpdate(snap.docs.map((d) => d.data() as AkariUserProfile)),
+    () => {}
+  );
+}
+
+export function subscribeInstallsForAdmin(
+  onUpdate: (installs: AkariInstallRecord[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "installs"),
+    orderBy("lastSeenAt", "desc"),
+    limit(250)
+  );
+  return onSnapshot(
+    q,
+    (snap) => onUpdate(snap.docs.map((d) => d.data() as AkariInstallRecord)),
+    () => {}
+  );
+}
+
+export function subscribeAllReviewsForAdmin(
+  onUpdate: (reviews: AkariReview[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "reviews"),
+    orderBy("createdAt", "desc"),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) =>
+      onUpdate(snap.docs.map((d) => ({ ...(d.data() as AkariReview), id: d.id }))),
+    () => {}
+  );
+}
+
+export function subscribeAllRoomsForAdmin(
+  onUpdate: (rooms: WatchRoom[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "rooms"),
+    orderBy("createdAt", "desc"),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => onUpdate(snap.docs.map((d) => ({ ...(d.data() as WatchRoom), id: d.id }))),
+    () => {}
+  );
+}
+
+export async function moderateUser(
+  uid: string,
+  patch: Partial<Pick<AkariUserProfile, "role" | "banned" | "muted">>
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await updateDoc(doc(handle.db, "users", uid), patch);
+}
+
+export async function moderateReview(
+  reviewId: string,
+  patch: Partial<Pick<AkariReview, "hidden" | "pinned">>
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await updateDoc(doc(handle.db, "reviews", reviewId), patch);
+}
+
+export function subscribeAnnouncement(
+  onUpdate: (ann: AkariAnnouncement | null) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  return onSnapshot(
+    doc(handle.db, "meta", "announcement"),
+    (snap) => onUpdate(snap.exists() ? (snap.data() as AkariAnnouncement) : null),
+    () => {}
+  );
+}
+
+export async function saveAnnouncement(ann: AkariAnnouncement): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await setDoc(doc(handle.db, "meta", "announcement"), ann);
+}

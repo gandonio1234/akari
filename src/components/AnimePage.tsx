@@ -30,6 +30,8 @@ import {
   sendMpvCommand,
 } from "../api/tauri";
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
+import { pushWatchProgressToCloud } from "../cloud/cloudService";
+import type { AkariUserProfile } from "../cloud/types";
 import {
   formatCountdown,
   formatTimecode,
@@ -43,6 +45,7 @@ import {
   type VoiceoverInfo,
   type WatchQueueItem,
 } from "../types/anime";
+import { ReviewsSection } from "./ReviewsSection";
 import { StarRating } from "./StarRating";
 
 const CinemaPlayer = lazy(() =>
@@ -55,6 +58,20 @@ interface AnimePageProps {
   includeAdult: boolean;
   offlineMode: boolean;
   autoWatch?: boolean;
+  profile?: AkariUserProfile | null;
+  onStartWatchParty?: (payload: {
+    anilistId: number;
+    malId: number | null;
+    seasonYear: number | null;
+    title: string;
+    romaji: string;
+    cover: string | null;
+    providerId: string;
+    voiceoverId: string;
+    voiceoverName: string;
+    episode: number;
+    quality: string;
+  }) => void;
   onBack: () => void;
   onNavigateAnime: (nextId: number) => void;
   onAddToQueue: (item: WatchQueueItem) => void;
@@ -74,6 +91,8 @@ export function AnimePage({
   includeAdult,
   offlineMode,
   autoWatch = false,
+  profile,
+  onStartWatchParty,
   onBack,
   onNavigateAnime,
   onAddToQueue,
@@ -655,6 +674,30 @@ export function AnimePage({
 
                 {activeVoiceover && (
                   <>
+                    {onStartWatchParty && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onStartWatchParty({
+                            anilistId: detail.id,
+                            malId: detail.idMal,
+                            seasonYear: detail.seasonYear,
+                            title: displayTitle,
+                            romaji: detail.title.romaji,
+                            cover: detail.coverImage,
+                            providerId: activeVoiceover.providerId,
+                            voiceoverId: activeVoiceover.id,
+                            voiceoverName: activeVoiceover.name,
+                            episode: selectedEpisode,
+                            quality: selectedQuality,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-accent/50 bg-accent/15 px-3.5 py-2.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/25"
+                      >
+                        <Users size={14} />
+                        <span>Смотреть с другом</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleAddToWatchQueue}
@@ -776,7 +819,7 @@ export function AnimePage({
                 };
                 setEpisodeProgressMap(episodeProgressRef.current);
 
-                void saveWatchProgress({
+                const wp = {
                   anilistId: detail.id,
                   titleRomaji: detail.title.romaji,
                   titleRussian: detail.title.russian,
@@ -788,7 +831,11 @@ export function AnimePage({
                   voiceoverId: activeVoiceover.id,
                   voiceoverName: activeVoiceover.name,
                   updatedAt: now,
-                }).catch(() => {});
+                };
+                void saveWatchProgress(wp).catch(() => {});
+                if (profile) {
+                  void pushWatchProgressToCloud(profile.uid, wp);
+                }
               }}
               onPlayNext={() => {
                 if (nextEpisodeObj && activeVoiceover) {
@@ -1305,6 +1352,18 @@ export function AnimePage({
             </div>
           )}
         </section>
+
+        {/* Community Reviews with Spoiler Blur */}
+        {profile && (
+          <ReviewsSection
+            targetType="anime"
+            targetId={String(detail.id)}
+            targetTitle={displayTitle}
+            targetCover={detail.coverImage}
+            profile={profile}
+            onNotify={onNotify}
+          />
+        )}
       </div>
     </motion.div>
   );

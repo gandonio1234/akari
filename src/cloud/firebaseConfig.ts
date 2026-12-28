@@ -1,0 +1,63 @@
+export interface AkariFirebaseConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+}
+
+/**
+ * Firebase Spark (Free Forever) public client configuration.
+ * Security is enforced server-side by `firestore.rules` (NOT by hiding these IDs).
+ * This gets populated automatically once the Firebase project is created & linked.
+ */
+export const DEFAULT_FIREBASE_CONFIG: AkariFirebaseConfig = {
+  apiKey: "",
+  authDomain: "",
+  projectId: "",
+  storageBucket: "",
+  messagingSenderId: "",
+  appId: "",
+};
+
+const STORAGE_KEY = "akari_firebase_config";
+
+export function loadActiveFirebaseConfig(): AkariFirebaseConfig | null {
+  if (
+    DEFAULT_FIREBASE_CONFIG.apiKey &&
+    DEFAULT_FIREBASE_CONFIG.projectId &&
+    DEFAULT_FIREBASE_CONFIG.appId
+  ) {
+    return DEFAULT_FIREBASE_CONFIG;
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AkariFirebaseConfig>;
+      if (parsed.apiKey && parsed.projectId && parsed.appId) {
+        return {
+          apiKey: parsed.apiKey.trim(),
+          authDomain: (parsed.authDomain || `${parsed.projectId}.firebaseapp.com`).trim(),
+          projectId: parsed.projectId.trim(),
+          storageBucket: (parsed.storageBucket || `${parsed.projectId}.firebasestorage.app`).trim(),
+          messagingSenderId: (parsed.messagingSenderId || "").trim(),
+          appId: parsed.appId.trim(),
+        };
+      }
+    }
+  } catch {
+    // ignore malformed override
+  }
+  return null;
+}
+
+export function saveFirebaseConfigOverride(cfg: AkariFirebaseConfig): void {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+}
+
+export function clearFirebaseConfigOverride(): void {
+  localStorage.removeItem(STORAGE_KEY);
+}
+
+export const CREATOR_EMAIL = "gandonio1234@users.noreply.github.com";

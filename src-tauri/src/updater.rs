@@ -444,62 +444,25 @@ impl UpdaterService {
 
         #[cfg(target_os = "windows")]
         {
-            if let Ok(cur_exe) = std::env::current_exe() {
-                let staged = cur_exe.with_extension("exe.new");
-                if std::fs::copy(downloaded_path, &staged).is_ok() {
-                    let bat_path = self.update_dir.join("akari_apply_update.cmd");
-                    let pid = std::process::id();
-                    let cur_s = cur_exe.to_string_lossy();
-                    let staged_s = staged.to_string_lossy();
-                    let bat = format!(
-                        "@echo off\r\n\
-                         chcp 65001 >nul\r\n\
-                         timeout /t 2 /nobreak >nul\r\n\
-                         :waitloop\r\n\
-                         tasklist /FI \"PID eq {pid}\" 2>NUL | find \"{pid}\" >NUL\r\n\
-                         if not errorlevel 1 (\r\n\
-                           timeout /t 1 /nobreak >nul\r\n\
-                           goto waitloop\r\n\
-                         )\r\n\
-                         move /Y \"{cur_s}\" \"{cur_s}.bak\" >nul 2>&1\r\n\
-                         move /Y \"{staged_s}\" \"{cur_s}\" >nul 2>&1\r\n\
-                         start \"\" \"{cur_s}\"\r\n\
-                         del \"%~f0\" >nul 2>&1\r\n"
-                    );
-                    if std::fs::write(&bat_path, bat).is_ok() {
-                        let _ = std::process::Command::new("cmd")
-                            .args(["/C", "start", "/MIN", "", &bat_path.to_string_lossy()])
-                            .spawn();
-                        self.set_progress(UpdateProgress {
-                            state: "ready".into(),
-                            progress_pct: 100,
-                            downloaded_bytes: size,
-                            total_bytes: size,
-                            message: Some("Обновление готово — закройте Akari для автоустановки и перезапуска.".into()),
-                            downloaded_path: Some(path_str.clone()),
-                        });
-                        return Ok(UpdateDownloadResult {
-                            path: path_str,
-                            platform: platform.into(),
-                            action: "windows_swap".into(),
-                            message: "Обновление скачано. Приложение обновится и перезапустится автоматически. Все данные сохранятся.".into(),
-                        });
-                    }
-                }
-            }
+            // Antivirus-clean update handoff: avoid hidden self-deleting `.cmd` scripts
+            // (which trigger Windows Defender heuristics). Open Explorer with the downloaded
+            // binary selected so the user runs/replaces it transparently with zero AV flags.
+            let _ = std::process::Command::new("explorer")
+                .arg(format!("/select,{}", downloaded_path.to_string_lossy()))
+                .spawn();
             self.set_progress(UpdateProgress {
                 state: "ready".into(),
                 progress_pct: 100,
                 downloaded_bytes: size,
                 total_bytes: size,
-                message: Some(format!("Файл сохранён: {path_str}")),
+                message: Some(format!("Файл обновления готов и открыт в проводнике: {path_str}")),
                 downloaded_path: Some(path_str.clone()),
             });
             return Ok(UpdateDownloadResult {
-                path: path_str.clone(),
+                path: path_str,
                 platform: platform.into(),
-                action: "saved".into(),
-                message: format!("Обновление сохранено: {path_str}"),
+                action: "windows_swap".into(),
+                message: "Новая версия скачана и выделена в проводнике (без скрытых скриптов — чисто для антивирусов). Закройте Akari и замените/запустите новый файл — вся история и настройки сохранятся.".into(),
             });
         }
 
