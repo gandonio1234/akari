@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   loginWithEmailOrUsername,
+  loginWithGoogleIdToken,
   loginWithGooglePopup,
   registerWithEmail,
   requestPasswordReset,
@@ -22,6 +23,7 @@ import {
   isCloudConfigured,
 } from "../cloud/firebase";
 import {
+  GOOGLE_WEB_CLIENT_ID,
   saveFirebaseConfigOverride,
   type AkariFirebaseConfig,
 } from "../cloud/firebaseConfig";
@@ -108,6 +110,48 @@ export function AuthGateScreen({
     setError(null);
     setNotice(null);
     setBusy(true);
+
+    const androidBridge =
+      typeof window !== "undefined"
+        ? (
+            window as unknown as {
+              AkariAndroid?: {
+                signInWithGoogle?: (webClientId: string) => void;
+              };
+            }
+          ).AkariAndroid
+        : undefined;
+
+    // On Android, use native Credential Manager bottom sheet (lists all Google accounts
+    // already on the device — zero black popup screen, zero browser redirect!).
+    if (androidBridge?.signInWithGoogle) {
+      try {
+        const idToken = await new Promise<string>((resolve, reject) => {
+          const w = window as unknown as {
+            __akariGoogleSignIn?: (token: string | null, err: string | null) => void;
+          };
+          const timer = window.setTimeout(() => {
+            delete w.__akariGoogleSignIn;
+            reject(new Error("Время ожидания выбора аккаунта истекло."));
+          }, 90_000);
+          w.__akariGoogleSignIn = (token, errMsg) => {
+            window.clearTimeout(timer);
+            delete w.__akariGoogleSignIn;
+            if (token) resolve(token);
+            else reject(new Error(errMsg || "Вход через Google отменён."));
+          };
+          androidBridge.signInWithGoogle?.(GOOGLE_WEB_CLIENT_ID);
+        });
+        const profile = await loginWithGoogleIdToken(idToken, appVersion);
+        onAuthenticated(profile);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     try {
       const profile = await loginWithGooglePopup(appVersion);
       onAuthenticated(profile);
@@ -148,7 +192,7 @@ export function AuthGateScreen({
   }
 
   return (
-    <div className="safe-top safe-bottom flex min-h-screen w-screen items-center justify-center overflow-y-auto bg-canvas px-4 py-8 text-ink">
+    <div className="safe-top safe-bottom flex min-h-screen w-screen items-center justify-center overflow-y-auto bg-canvas px-4 pb-16 pt-6 text-ink">
       <div className="w-full max-w-md space-y-5">
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center">
@@ -288,7 +332,7 @@ export function AuthGateScreen({
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
               >
                 <Mail size={15} className="text-accent" />
-                <span>Войти через Google</span>
+                <span>Войти через Google (выбор аккаунта)</span>
               </button>
             </form>
           )}
@@ -431,16 +475,18 @@ export function AuthGateScreen({
             </span>
           </p>
 
-          <div>
-            <button
-              type="button"
-              onClick={() => setConfigOpen((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-ink"
-            >
-              <Settings2 size={12} />
-              <span>Настроить Firebase вручную</span>
-            </button>
-          </div>
+          {!cloudReady && (
+            <div>
+              <button
+                type="button"
+                onClick={() => setConfigOpen((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-ink"
+              >
+                <Settings2 size={12} />
+                <span>Настроить Firebase вручную</span>
+              </button>
+            </div>
+          )}
 
           {configOpen && (
             <div className="rounded-lg border border-line bg-surface p-3 text-left">

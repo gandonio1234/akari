@@ -17,6 +17,16 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
+import androidx.lifecycle.lifecycleScope
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.File
 
 class MainActivity : TauriActivity() {
@@ -60,6 +70,18 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(AkariAndroidBridge(), "AkariAndroid")
   }
 
+  private fun sendGoogleSignInResult(idToken: String?, errorMsg: String?) {
+    val wv = akariWebView ?: return
+    val tokenJs = if (idToken != null) JSONObject.quote(idToken) else "null"
+    val errJs = if (errorMsg != null) JSONObject.quote(errorMsg) else "null"
+    runOnUiThread {
+      wv.evaluateJavascript(
+        "if(window.__akariGoogleSignIn){window.__akariGoogleSignIn($tokenJs,$errJs);}",
+        null
+      )
+    }
+  }
+
   private inner class AkariAndroidBridge {
     @JavascriptInterface
     fun setFullscreen(enabled: Boolean) {
@@ -87,6 +109,61 @@ class MainActivity : TauriActivity() {
         } else {
           window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+      }
+    }
+
+    @JavascriptInterface
+    fun signInWithGoogle(webClientId: String) {
+      lifecycleScope.launch {
+        try {
+          val credentialManager = CredentialManager.create(this@MainActivity)
+          val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(webClientId)
+            .setAutoSelectEnabled(false)
+            .build()
+          val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+          val result = credentialManager.getCredential(
+            request = request,
+            context = this@MainActivity
+          )
+          val cred = result.credential
+          if (cred is CustomCredential &&
+            cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+          ) {
+            val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+            sendGoogleSignInResult(googleCred.idToken, null)
+          } else {
+            sendGoogleSignInResult(null, "Не удалось получить токен Google.")
+          }
+        } catch (_: GetCredentialCancellationException) {
+          sendGoogleSignInResult(null, "Вход через Google отменён.")
+        } catch (_: NoCredentialException) {
+          sendGoogleSignInResult(
+            null,
+            "На устройстве не найдено доступных Google-аккаунтов. Добавьте почту Google в настройках Android или войдите по почте и паролю."
+          )
+        } catch (e: Throwable) {
+          sendGoogleSignInResult(
+            null,
+            "Ошибка Google-входа: ${e.localizedMessage ?: e.javaClass.simpleName}"
+          )
+        }
+      }
+    }
+
+    @JavascriptInterface
+    fun openExternalUrl(url: String): Boolean {
+      return try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+        true
+      } catch (_: Throwable) {
+        false
       }
     }
 

@@ -3,162 +3,73 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Akari — Панель модерации</title>
+    <title>Akari — Официальный портал приложения</title>
     <style>
-      :root { color-scheme: dark; --bg: #0e1015; --surface: #141822; --line: #232a3b; --ink: #f1f5f9; --muted: #94a3b8; --accent: #f5b74b; --danger: #f43f5e; }
+      :root { color-scheme: dark; --bg: #0e1015; --surface: #141822; --line: #232a3b; --ink: #f1f5f9; --muted: #94a3b8; --accent: #f5b74b; }
       * { box-sizing: border-box; }
-      body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
-      .wrap { max-width: 1080px; margin: 0 auto; padding: 20px; }
-      .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
-      .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
-      h1 { font-size: 20px; margin: 0; }
-      p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-      input, textarea, select { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px; width: 100%; }
-      button { background: var(--accent); color: #111; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 600; font-size: 13px; cursor: pointer; }
-      button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
-      button.danger { background: rgba(244,63,94,.16); color: var(--danger); border: 1px solid rgba(244,63,94,.4); }
-      .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 14px 0; }
-      .stat-num { font-size: 24px; font-weight: 700; margin-top: 4px; }
-      .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-      .list-item { border-top: 1px solid var(--line); padding: 10px 0; }
-      .list-item:first-child { border-top: 0; }
-      .badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; background: rgba(245,183,75,.15); color: var(--accent); }
-      .hide { display: none !important; }
+      body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.55; }
+      .wrap { max-width: 820px; margin: 0 auto; padding: 32px 20px 60px; }
+      .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+      .logo { width: 42px; height: 42px; border-radius: 12px; background: #171c28; border: 1px solid rgba(245,183,75,.35); display: flex; align-items: center; justify-content: center; font-size: 20px; color: var(--accent); font-weight: 700; }
+      h1 { margin: 0; font-size: 28px; }
+      h2 { margin: 0 0 8px; font-size: 17px; }
+      p { margin: 0 0 10px; color: var(--muted); font-size: 14px; }
+      .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px; margin-top: 16px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 16px; }
+      .badge { display: inline-block; padding: 3px 9px; border-radius: 99px; font-size: 11px; font-weight: 600; background: rgba(245,183,75,.14); color: var(--accent); border: 1px solid rgba(245,183,75,.35); }
+      a.btn { display: inline-block; margin-top: 10px; padding: 9px 16px; border-radius: 9px; background: var(--accent); color: #111; font-weight: 600; text-decoration: none; font-size: 13px; }
+      a.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); margin-left: 8px; }
+      ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+      li { margin-bottom: 5px; }
+      .foot { margin-top: 28px; text-align: center; font-size: 12px; color: var(--muted); }
     </style>
   </head>
   <body>
-    <div class="wrap">
-      <div class="card row">
+    <main class="wrap">
+      <div class="brand">
+        <div class="logo">月</div>
         <div>
-          <h1>Akari · Веб-панель модерации</h1>
-          <p id="status">Загрузка...</p>
+          <h1>Akari</h1>
+          <span class="badge">Официальный портал · v5.0.1</span>
         </div>
-        <button id="logoutBtn" class="ghost hide">Выйти</button>
       </div>
 
-      <div id="loginBox" class="card hide" style="max-width:420px;margin:40px auto">
-        <h2 style="font-size:16px;margin:0 0 10px">Вход Создателя</h2>
-        <p style="margin-bottom:12px">Войдите через Google-аккаунт <b>gandonio1234@users.noreply.github.com</b> или почту/пароль.</p>
-        <div style="display:grid;gap:8px">
-          <input id="email" type="email" placeholder="gandonio1234@users.noreply.github.com" />
-          <input id="password" type="password" placeholder="Пароль" />
-          <button id="emailLoginBtn">Войти по почте</button>
-          <button id="googleLoginBtn" class="ghost">Войти через Google</button>
+      <p>
+        Кроссплатформенный лаунчер аниме, манги и кино без рекламы для
+        <b>Android</b>, <b>Windows x64</b> и <b>Linux</b> с синхронизацией
+        прогресса, комнатами совместного просмотра и отзывами сообщества.
+      </p>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Безопасность и приватность</h2>
+          <ul>
+            <li>Вся авторизация работает через официальный <b>Firebase Auth</b> (Google OAuth 2.0 + шифрование паролей).</li>
+            <li>Жёсткие серверные правила <b>Firestore Rules</b> защищают роли, почты и личный прогресс.</li>
+            <li>Без рекламы, скрытых майнеров, сторонних трекеров и скрытых скриптов установки.</li>
+          </ul>
         </div>
-        <p id="loginErr" style="color:var(--danger);margin-top:10px"></p>
+        <div class="card">
+          <h2>Проверка подлинности сборок</h2>
+          <ul>
+            <li>Каждая сборка сопровождается контрольными суммами <b>SHA-256</b> (файл <code>SHA256SUMS.txt</code> в релизе).</li>
+            <li>Android APK подписан постоянным релиз-ключом разработчика Akari (обновление без потери данных).</li>
+            <li>Связь с создателем: <a href="mailto:gandonio1234@users.noreply.github.com" style="color:var(--accent)">gandonio1234@users.noreply.github.com</a></li>
+          </ul>
+        </div>
       </div>
 
-      <div id="dashboard" class="hide">
-        <div class="stats">
-          <div class="card"><p>Установок / устройств</p><div id="sInstalls" class="stat-num">0</div></div>
-          <div class="card"><p>Аккаунтов</p><div id="sUsers" class="stat-num">0</div></div>
-          <div class="card"><p>Отзывов</p><div id="sReviews" class="stat-num">0</div></div>
-          <div class="card"><p>Активных комнат</p><div id="sRooms" class="stat-num">0</div></div>
-        </div>
-
-        <div class="tabs">
-          <button class="tab" data-tab="installs">Устройства</button>
-          <button class="tab ghost" data-tab="reviews">Отзывы</button>
-          <button class="tab ghost" data-tab="users">Пользователи</button>
-          <button class="tab ghost" data-tab="rooms">Комнаты</button>
-          <button class="tab ghost" data-tab="ann">Объявление</button>
-        </div>
-
-        <div id="panelContent" class="card"></div>
+      <div class="card">
+        <h2>Почему на Windows бывает предупреждение SmartScreen?</h2>
+        <p>
+          Akari — независимый бесплатный проект без платного EV-сертификата Microsoft.
+          Чтобы убедиться, что файл чистый, всегда сверяйте его SHA-256 с официальным релизом
+          или проверяйте на VirusTotal перед запуском.
+        </p>
+        <a class="btn" href="/admin.html">Панель модерации Создателя</a>
       </div>
-    </div>
 
-    <script type="module">
-      import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
-      import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, signOut } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
-      import { getFirestore, collection, doc, onSnapshot, query, orderBy, limit, updateDoc, deleteDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
-
-      const firebaseConfig = {
-        apiKey: "AIzaSyByd80PkzkYx1bX4mKTdNhMsiXI6mf_pF8",
-        authDomain: "akari-anime-cloud.firebaseapp.com",
-        projectId: "akari-anime-cloud",
-        storageBucket: "akari-anime-cloud.firebasestorage.app",
-        messagingSenderId: "308813042225",
-        appId: "1:308813042225:web:2663b1caafddbede4a3b10",
-      };
-      const statusEl = document.getElementById("status");
-      const loginBox = document.getElementById("loginBox");
-      const dash = document.getElementById("dashboard");
-      const panel = document.getElementById("panelContent");
-
-      if (!firebaseConfig || !firebaseConfig.apiKey) {
-        statusEl.textContent = "Ожидается подключение Firebase-проекта (конфиг будет добавлен автоматически после авторизации Firebase).";
-      } else {
-        const app = initializeApp(firebaseConfig);
-        const auth = getAuth(app);
-        const db = getFirestore(app);
-        let curTab = "installs";
-        let state = { installs: [], users: [], reviews: [], rooms: [], ann: { active: false, text: "" } };
-
-        const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
-
-        function render() {
-          document.getElementById("sInstalls").textContent = state.installs.length;
-          document.getElementById("sUsers").textContent = state.users.length;
-          document.getElementById("sReviews").textContent = state.reviews.length;
-          document.getElementById("sRooms").textContent = state.rooms.filter(r => r.status === "active").length;
-          if (curTab === "installs") {
-            panel.innerHTML = state.installs.map(i => `<div class="list-item row"><div><b>${esc(i.displayName || i.username)}</b> <span class="badge">${esc(i.platform)} v${esc(i.appVersion)}</span><p>@${esc(i.username)} · ID ${esc((i.deviceId||"").slice(0,8))}</p></div><p>${new Date(i.lastSeenAt||0).toLocaleString("ru-RU")}</p></div>`).join("") || "<p>Устройств пока нет.</p>";
-          } else if (curTab === "reviews") {
-            panel.innerHTML = state.reviews.map(r => `<div class="list-item row"><div style="flex:1"><b>${esc(r.displayName)}</b> → ${esc(r.targetTitle)} <span class="badge">★ ${r.rating}/5</span>${r.hidden ? ' <span class="badge" style="color:var(--danger)">СКРЫТ</span>' : ''}<p>${esc(r.text)}</p></div><div class="row"><button class="ghost" data-hide="${esc(r.id)}" data-cur="${r.hidden}">${r.hidden ? "Показать" : "Скрыть"}</button><button class="danger" data-del="${esc(r.id)}">Удалить</button></div></div>`).join("") || "<p>Отзывов пока нет.</p>";
-            panel.querySelectorAll("[data-hide]").forEach(b => b.onclick = () => updateDoc(doc(db,"reviews",b.dataset.hide), { hidden: b.dataset.cur !== "true" }));
-            panel.querySelectorAll("[data-del]").forEach(b => b.onclick = () => deleteDoc(doc(db,"reviews",b.dataset.del)));
-          } else if (curTab === "users") {
-            panel.innerHTML = state.users.map(u => `<div class="list-item row"><div><b>${esc(u.displayName)}</b> <span class="badge">${esc(u.role)}</span><p>@${esc(u.username)} · ${esc(u.platform)} v${esc(u.appVersion)}</p></div><div class="row">${u.role !== "creator" ? `<button class="ghost" data-mute="${esc(u.uid)}" data-cur="${u.muted}">${u.muted ? "Размутить" : "Мут"}</button><button class="danger" data-ban="${esc(u.uid)}" data-cur="${u.banned}">${u.banned ? "Разбан" : "Бан"}</button>` : ""}</div></div>`).join("") || "<p>Пользователей пока нет.</p>";
-            panel.querySelectorAll("[data-mute]").forEach(b => b.onclick = () => updateDoc(doc(db,"users",b.dataset.mute), { muted: b.dataset.cur !== "true" }));
-            panel.querySelectorAll("[data-ban]").forEach(b => b.onclick = () => updateDoc(doc(db,"users",b.dataset.ban), { banned: b.dataset.cur !== "true" }));
-          } else if (curTab === "rooms") {
-            const act = state.rooms.filter(r => r.status === "active");
-            panel.innerHTML = act.map(r => `<div class="list-item row"><div><b>${esc(r.title)}</b> <span class="badge">#${esc(r.code)}</span><p>${esc(r.animeTitle)} · Хост: ${esc(r.hostName)} · Зрителей: ${r.memberCount}</p></div><button class="danger" data-close="${esc(r.id)}">Закрыть</button></div>`).join("") || "<p>Активных комнат нет.</p>";
-            panel.querySelectorAll("[data-close]").forEach(b => b.onclick = () => updateDoc(doc(db,"rooms",b.dataset.close), { status: "closed" }));
-          } else {
-            panel.innerHTML = `<label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input id="annAct" type="checkbox" style="width:auto" ${state.ann.active ? "checked" : ""}/> Показывать баннер в Akari</label><textarea id="annTxt" rows="3" placeholder="Текст объявления...">${esc(state.ann.text||"")}</textarea><button id="annSave" style="margin-top:10px">Сохранить</button>`;
-            document.getElementById("annSave").onclick = () => setDoc(doc(db,"meta","announcement"), { active: document.getElementById("annAct").checked, text: document.getElementById("annTxt").value.trim(), kind: "info", updatedAt: Date.now(), updatedBy: "Creator" });
-          }
-        }
-
-        document.querySelectorAll(".tab").forEach(btn => {
-          btn.onclick = () => {
-            curTab = btn.dataset.tab;
-            document.querySelectorAll(".tab").forEach(b => b.classList.toggle("ghost", b !== btn));
-            render();
-          };
-        });
-
-        document.getElementById("emailLoginBtn").onclick = async () => {
-          try { await signInWithEmailAndPassword(auth, email.value.trim(), password.value); }
-          catch (e) { loginErr.textContent = e.message; }
-        };
-        document.getElementById("googleLoginBtn").onclick = async () => {
-          try { await signInWithPopup(auth, new GoogleAuthProvider()); }
-          catch (e) { loginErr.textContent = e.message; }
-        };
-        document.getElementById("logoutBtn").onclick = () => signOut(auth);
-
-        onAuthStateChanged(auth, (user) => {
-          if (!user) {
-            statusEl.textContent = "Требуется вход Создателя";
-            loginBox.classList.remove("hide");
-            dash.classList.add("hide");
-            logoutBtn.classList.add("hide");
-            return;
-          }
-          statusEl.textContent = `Вход выполнен: ${user.email}`;
-          loginBox.classList.add("hide");
-          dash.classList.remove("hide");
-          logoutBtn.classList.remove("hide");
-          onSnapshot(query(collection(db,"installs"), orderBy("lastSeenAt","desc"), limit(200)), s => { state.installs = s.docs.map(d => d.data()); render(); });
-          onSnapshot(query(collection(db,"users"), orderBy("lastSeenAt","desc"), limit(200)), s => { state.users = s.docs.map(d => d.data()); render(); });
-          onSnapshot(query(collection(db,"reviews"), orderBy("createdAt","desc"), limit(200)), s => { state.reviews = s.docs.map(d => ({ ...d.data(), id: d.id })); render(); });
-          onSnapshot(query(collection(db,"rooms"), orderBy("createdAt","desc"), limit(100)), s => { state.rooms = s.docs.map(d => ({ ...d.data(), id: d.id })); render(); });
-          onSnapshot(doc(db,"meta","announcement"), s => { if (s.exists()) state.ann = s.data(); render(); });
-        });
-      }
-    </script>
+      <p class="foot">Akari · Разработано на Rust + Tauri 2 + React + Firebase Spark</p>
+    </main>
   </body>
 </html>

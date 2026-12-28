@@ -61,3 +61,5 @@ export function clearFirebaseConfigOverride(): void {
 }
 
 export const CREATOR_EMAIL = "gandonio1234@users.noreply.github.com";
+export const GOOGLE_WEB_CLIENT_ID =
+  "308813042225-36opvlbvbm100ivk7u5dbqocpobq003d.apps.googleusercontent.com";
