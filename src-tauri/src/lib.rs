@@ -559,6 +559,22 @@ async fn restart_app(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn toggle_window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let current = window.is_fullscreen().map_err(|e| e.to_string())?;
+        let next = !current;
+        window.set_fullscreen(next).map_err(|e| e.to_string())?;
+        return Ok(next);
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = window;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
 async fn export_user_backup(
     state: State<'_, AppState>,
     extra_json: Option<String>,
@@ -712,6 +728,7 @@ pub fn run() {
             download_and_install_update,
             get_update_progress,
             restart_app,
+            toggle_window_fullscreen,
             export_user_backup,
             import_user_backup,
         ])

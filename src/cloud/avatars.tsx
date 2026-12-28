@@ -1,27 +1,60 @@
 import { Crown, Shield, Video } from "lucide-react";
 import type { UserRole } from "./types";
 
+export type AvatarCategory = "anime" | "tv" | "symbol";
+
 export interface PresetAvatar {
   id: string;
   label: string;
+  category: AvatarCategory;
   bg: string;
   accent: string;
   glyph: string;
+  src?: string;
 }
 
 export const PRESET_AVATARS: PresetAvatar[] = [
-  { id: "akari-moon", label: "Акари", bg: "#141822", accent: "#F5B74B", glyph: "月" },
-  { id: "demon-flame", label: "Пламя", bg: "#261215", accent: "#FF6B4A", glyph: "炎" },
-  { id: "water-breath", label: "Вода", bg: "#0E1D2B", accent: "#38BDF8", glyph: "水" },
-  { id: "thunder-bolt", label: "Гром", bg: "#241E0D", accent: "#FACC15", glyph: "雷" },
-  { id: "sakura-wind", label: "Сакура", bg: "#261522", accent: "#F472B6", glyph: "桜" },
-  { id: "jade-blade", label: "Клинок", bg: "#0F211B", accent: "#34D399", glyph: "刃" },
-  { id: "obsidian-star", label: "Ночь", bg: "#131620", accent: "#CBD5E1", glyph: "星" },
-  { id: "shadow-fox", label: "Лис", bg: "#211610", accent: "#FB923C", glyph: "狐" },
-  { id: "crimson-eye", label: "Алый", bg: "#241016", accent: "#F43F5E", glyph: "紅" },
-  { id: "sky-drifter", label: "Небо", bg: "#111B29", accent: "#60A5FA", glyph: "空" },
-  { id: "forest-spirit", label: "Лес", bg: "#142014", accent: "#84CC16", glyph: "森" },
-  { id: "crown-gold", label: "Корона", bg: "#1D1910", accent: "#EAB308", glyph: "王" },
+  // Popular Anime characters (bundled locally in public/avatars — instant & offline)
+  { id: "anime-gojo", label: "Годжо", category: "anime", bg: "#111827", accent: "#60A5FA", glyph: "五", src: "/avatars/anime-gojo.jpg" },
+  { id: "anime-tanjiro", label: "Тандзиро", category: "anime", bg: "#14201B", accent: "#34D399", glyph: "炭", src: "/avatars/anime-tanjiro.jpg" },
+  { id: "anime-nezuko", label: "Недзуко", category: "anime", bg: "#24141D", accent: "#F472B6", glyph: "禰", src: "/avatars/anime-nezuko.jpg" },
+  { id: "anime-naruto", label: "Наруто", category: "anime", bg: "#24180F", accent: "#FB923C", glyph: "鳴", src: "/avatars/anime-naruto.jpg" },
+  { id: "anime-itachi", label: "Итачи", category: "anime", bg: "#241016", accent: "#F43F5E", glyph: "鼬", src: "/avatars/anime-itachi.jpg" },
+  { id: "anime-luffy", label: "Луффи", category: "anime", bg: "#241812", accent: "#FACC15", glyph: "麦", src: "/avatars/anime-luffy.jpg" },
+  { id: "anime-eren", label: "Эрен", category: "anime", bg: "#161B1A", accent: "#84CC16", glyph: "進", src: "/avatars/anime-eren.jpg" },
+  { id: "anime-levi", label: "Леви", category: "anime", bg: "#141822", accent: "#94A3B8", glyph: "兵", src: "/avatars/anime-levi.jpg" },
+  { id: "anime-kaneki", label: "Канеки", category: "anime", bg: "#1A1419", accent: "#F43F5E", glyph: "金", src: "/avatars/anime-kaneki.jpg" },
+  { id: "anime-light", label: "Лайт", category: "anime", bg: "#1A1512", accent: "#EAB308", glyph: "夜", src: "/avatars/anime-light.jpg" },
+  { id: "anime-l", label: "L", category: "anime", bg: "#12151C", accent: "#CBD5E1", glyph: "L", src: "/avatars/anime-l.jpg" },
+  { id: "anime-jotaro", label: "Джотаро", category: "anime", bg: "#141326", accent: "#A78BFA", glyph: "承", src: "/avatars/anime-jotaro.jpg" },
+  { id: "anime-makima", label: "Макима", category: "anime", bg: "#241215", accent: "#F87171", glyph: "マ", src: "/avatars/anime-makima.jpg" },
+  { id: "anime-denji", label: "Дэндзи", category: "anime", bg: "#24180F", accent: "#F59E0B", glyph: "鋸", src: "/avatars/anime-denji.jpg" },
+  { id: "anime-killua", label: "Киллуа", category: "anime", bg: "#111A29", accent: "#38BDF8", glyph: "奇", src: "/avatars/anime-killua.jpg" },
+  { id: "anime-zerotwo", label: "Zero Two", category: "anime", bg: "#261522", accent: "#FB7185", glyph: "02", src: "/avatars/anime-zerotwo.jpg" },
+
+  // Popular TV series
+  { id: "tv-breaking-bad", label: "Breaking Bad", category: "tv", bg: "#1A1C11", accent: "#EAB308", glyph: "Br", src: "/avatars/tv-breaking-bad.jpg" },
+  { id: "tv-the-boys", label: "The Boys", category: "tv", bg: "#151722", accent: "#F43F5E", glyph: "TB", src: "/avatars/tv-the-boys.jpg" },
+  { id: "tv-dexter", label: "Dexter", category: "tv", bg: "#1C1013", accent: "#EF4444", glyph: "Dx", src: "/avatars/tv-dexter.jpg" },
+  { id: "tv-peaky", label: "Peaky Blinders", category: "tv", bg: "#15161A", accent: "#CBD5E1", glyph: "PB", src: "/avatars/tv-peaky.jpg" },
+  { id: "tv-better-call-saul", label: "Better Call Saul", category: "tv", bg: "#1D1812", accent: "#F59E0B", glyph: "S", src: "/avatars/tv-better-call-saul.jpg" },
+  { id: "tv-stranger-things", label: "Stranger Things", category: "tv", bg: "#1F1013", accent: "#FB7185", glyph: "ST", src: "/avatars/tv-stranger-things.jpg" },
+  { id: "tv-wednesday", label: "Wednesday", category: "tv", bg: "#15151B", accent: "#94A3B8", glyph: "W", src: "/avatars/tv-wednesday.jpg" },
+  { id: "tv-got", label: "Game of Thrones", category: "tv", bg: "#121822", accent: "#60A5FA", glyph: "GT", src: "/avatars/tv-got.jpg" },
+
+  // Classic kanji / minimalist symbol avatars (kept for backwards compatibility!)
+  { id: "akari-moon", label: "Акари", category: "symbol", bg: "#141822", accent: "#F5B74B", glyph: "月" },
+  { id: "demon-flame", label: "Пламя", category: "symbol", bg: "#261215", accent: "#FF6B4A", glyph: "炎" },
+  { id: "water-breath", label: "Вода", category: "symbol", bg: "#0E1D2B", accent: "#38BDF8", glyph: "水" },
+  { id: "thunder-bolt", label: "Гром", category: "symbol", bg: "#241E0D", accent: "#FACC15", glyph: "雷" },
+  { id: "sakura-wind", label: "Сакура", category: "symbol", bg: "#261522", accent: "#F472B6", glyph: "桜" },
+  { id: "jade-blade", label: "Клинок", category: "symbol", bg: "#0F211B", accent: "#34D399", glyph: "刃" },
+  { id: "obsidian-star", label: "Ночь", category: "symbol", bg: "#131620", accent: "#CBD5E1", glyph: "星" },
+  { id: "shadow-fox", label: "Лис", category: "symbol", bg: "#211610", accent: "#FB923C", glyph: "狐" },
+  { id: "crimson-eye", label: "Алый", category: "symbol", bg: "#241016", accent: "#F43F5E", glyph: "紅" },
+  { id: "sky-drifter", label: "Небо", category: "symbol", bg: "#111B29", accent: "#60A5FA", glyph: "空" },
+  { id: "forest-spirit", label: "Лес", category: "symbol", bg: "#142014", accent: "#84CC16", glyph: "森" },
+  { id: "crown-gold", label: "Корона", category: "symbol", bg: "#1D1910", accent: "#EAB308", glyph: "王" },
 ];
 
 export function UserAvatar({
@@ -60,6 +93,19 @@ export function UserAvatar({
 
   const preset =
     PRESET_AVATARS.find((p) => p.id === avatarId) ?? PRESET_AVATARS[0];
+
+  if (preset.src) {
+    return (
+      <img
+        src={preset.src}
+        alt={displayName || preset.label}
+        title={displayName || preset.label}
+        loading="lazy"
+        style={{ borderColor: `${preset.accent}88` }}
+        className={`${sizeClass} shrink-0 rounded-full border object-cover ${className}`}
+      />
+    );
+  }
 
   return (
     <div

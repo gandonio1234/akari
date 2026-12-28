@@ -307,6 +307,10 @@ export async function restartApp(): Promise<void> {
   return invoke<void>("restart_app");
 }
 
+export async function toggleWindowFullscreen(): Promise<boolean> {
+  return invoke<boolean>("toggle_window_fullscreen");
+}
+
 export async function exportUserBackup(extraJson?: string): Promise<string> {
   return invoke<string>("export_user_backup", { extraJson: extraJson ?? null });
 }

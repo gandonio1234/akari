@@ -35,6 +35,7 @@ import {
   loadWatchProgress,
   removeWatchProgress,
   saveWatchProgress,
+  toggleWindowFullscreen,
 } from "./api/tauri";
 import { UserAvatar } from "./cloud/avatars";
 import {
@@ -255,6 +256,18 @@ export function App() {
 
   useEffect(() => {
     void getAppVersion().then(setAppVersion).catch(() => {});
+  }, []);
+
+  // Global F11 native OS fullscreen toggle for desktop (Windows & Linux)
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "F11") {
+        e.preventDefault();
+        void toggleWindowFullscreen().catch(() => {});
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   // Subscribe Firebase Auth & live profile; merge local SQLite progress <-> cloud on sign-in!
@@ -854,7 +867,7 @@ export function App() {
                 disabled={refreshing || offlineMode}
                 onClick={() => void handleManualRefresh()}
                 title={t.refreshNow}
-                className="inline-flex items-center justify-center rounded-lg border border-line bg-surface p-1.5 text-muted transition-colors hover:border-accent/60 hover:text-ink disabled:opacity-40"
+                className="hidden items-center justify-center rounded-lg border border-line bg-surface p-1.5 text-muted transition-colors hover:border-accent/60 hover:text-ink disabled:opacity-40 sm:inline-flex"
               >
                 <RefreshCw size={14} className={refreshing ? "animate-spin text-accent" : ""} />
               </button>
@@ -867,7 +880,8 @@ export function App() {
                     setThemeMenuOpen((v) => !v);
                     setLangMenuOpen(false);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/60"
+                  aria-label="Тема оформления"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface p-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/60 sm:px-2.5"
                 >
                   <Palette size={14} className="text-accent" />
                   <span className="hidden md:inline">
@@ -910,10 +924,11 @@ export function App() {
                     setLangMenuOpen((v) => !v);
                     setThemeMenuOpen(false);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/60"
+                  aria-label="Язык"
+                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface p-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/60 sm:gap-1.5 sm:px-2.5"
                 >
                   <Globe size={14} className="text-accent" />
-                  <span>{LANGUAGES.find((l) => l.code === lang)?.short}</span>
+                  <span className="hidden sm:inline">{LANGUAGES.find((l) => l.code === lang)?.short}</span>
                 </button>
 
                 {langMenuOpen && (

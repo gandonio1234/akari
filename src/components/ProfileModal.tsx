@@ -13,6 +13,7 @@ import {
   RoleBadge,
   UserAvatar,
   compressAvatarFile,
+  type AvatarCategory,
 } from "../cloud/avatars";
 import {
   logoutCloud,
@@ -44,7 +45,11 @@ export function ProfileModal({
 }: ProfileModalProps) {
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [bio, setBio] = useState(profile.bio || "");
-  const [avatarId, setAvatarId] = useState(profile.avatarId || "akari-moon");
+  const [avatarId, setAvatarId] = useState(profile.avatarId || "anime-gojo");
+  const [avatarTab, setAvatarTab] = useState<AvatarCategory>(() => {
+    const found = PRESET_AVATARS.find((p) => p.id === profile.avatarId);
+    return found?.category ?? "anime";
+  });
   const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(
     profile.avatarDataUrl || null
   );
@@ -257,22 +262,49 @@ export function ProfileModal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-6 gap-2">
-                {PRESET_AVATARS.map((av) => (
+              <div className="flex gap-1 rounded-lg border border-line bg-canvas p-1">
+                {(
+                  [
+                    { id: "anime", label: "Аниме" },
+                    { id: "tv", label: "Сериалы" },
+                    { id: "symbol", label: "Символы" },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setAvatarTab(tab.id)}
+                    className={`flex-1 rounded-md py-1.5 text-[11px] font-semibold transition-colors ${
+                      avatarTab === tab.id
+                        ? "bg-accent text-accent-ink"
+                        : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid max-h-44 grid-cols-5 gap-2 overflow-y-auto pr-1 sm:grid-cols-6">
+                {PRESET_AVATARS.filter((av) => av.category === avatarTab).map((av) => (
                   <button
                     key={av.id}
                     type="button"
+                    title={av.label}
                     onClick={() => {
                       setAvatarId(av.id);
                       setAvatarDataUrl(null);
                     }}
-                    className={`flex justify-center rounded-full p-0.5 transition-transform ${
+                    className={`flex flex-col items-center gap-1 rounded-lg p-1 transition-all ${
                       !avatarDataUrl && avatarId === av.id
-                        ? "scale-105 ring-2 ring-accent"
-                        : "opacity-75 hover:opacity-100"
+                        ? "bg-accent/15 ring-2 ring-accent"
+                        : "opacity-80 hover:bg-elevated hover:opacity-100"
                     }`}
                   >
                     <UserAvatar avatarId={av.id} size="sm" />
+                    <span className="max-w-full truncate text-[9px] text-muted">
+                      {av.label}
+                    </span>
                   </button>
                 ))}
               </div>

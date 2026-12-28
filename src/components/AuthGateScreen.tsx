@@ -20,7 +20,7 @@ import {
   registerWithEmail,
   requestPasswordReset,
 } from "../cloud/cloudService";
-import { PRESET_AVATARS, UserAvatar } from "../cloud/avatars";
+import { PRESET_AVATARS, UserAvatar, type AvatarCategory } from "../cloud/avatars";
 import {
   isCloudConfigured,
 } from "../cloud/firebase";
@@ -47,7 +47,8 @@ export function AuthGateScreen({
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [avatarId, setAvatarId] = useState("akari-moon");
+  const [avatarId, setAvatarId] = useState("anime-gojo");
+  const [avatarTab, setAvatarTab] = useState<AvatarCategory>("anime");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -423,19 +424,44 @@ export function AuthGateScreen({
               </div>
 
               <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-muted">
-                  Аватарка профиля
-                </label>
-                <div className="grid grid-cols-6 gap-2">
-                  {PRESET_AVATARS.map((av) => (
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-medium text-muted">
+                    Аватарка профиля
+                  </label>
+                  <div className="flex gap-1">
+                    {(
+                      [
+                        { id: "anime", label: "Аниме" },
+                        { id: "tv", label: "Сериалы" },
+                        { id: "symbol", label: "Символы" },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setAvatarTab(tab.id)}
+                        className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                          avatarTab === tab.id
+                            ? "bg-accent text-accent-ink"
+                            : "bg-canvas text-muted hover:text-ink"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid max-h-32 grid-cols-6 gap-2 overflow-y-auto pr-0.5">
+                  {PRESET_AVATARS.filter((av) => av.category === avatarTab).map((av) => (
                     <button
                       key={av.id}
                       type="button"
+                      title={av.label}
                       onClick={() => setAvatarId(av.id)}
                       className={`flex justify-center rounded-full p-0.5 transition-transform ${
                         avatarId === av.id
                           ? "scale-105 ring-2 ring-accent"
-                          : "opacity-75 hover:opacity-100"
+                          : "opacity-80 hover:opacity-100"
                       }`}
                     >
                       <UserAvatar avatarId={av.id} size="sm" />

@@ -27,12 +27,29 @@ android {
     }
     signingConfigs {
         create("akariRelease") {
-            val ks = file(System.getProperty("user.home") + "/.local/share/akari-android-release.jks")
-            if (ks.exists()) {
+            val signingFile = file(System.getProperty("user.home") + "/.config/akari/signing.properties")
+            val signingProps = Properties().apply {
+                if (signingFile.exists()) {
+                    signingFile.inputStream().use { load(it) }
+                }
+            }
+            val ksPath = System.getenv("AKARI_KEYSTORE_PATH")
+                ?: signingProps.getProperty("storeFile")
+                ?: (System.getProperty("user.home") + "/.local/share/akari-android-release.jks")
+            val ksPass = System.getenv("AKARI_KEYSTORE_PASS")
+                ?: signingProps.getProperty("storePassword")
+            val kAlias = System.getenv("AKARI_KEY_ALIAS")
+                ?: signingProps.getProperty("keyAlias")
+                ?: "akari"
+            val kPass = System.getenv("AKARI_KEY_PASS")
+                ?: signingProps.getProperty("keyPassword")
+                ?: ksPass
+            val ks = file(ksPath)
+            if (ks.exists() && !ksPass.isNullOrBlank()) {
                 storeFile = ks
-                storePassword = "akari-release-pass"
-                keyAlias = "akari"
-                keyPassword = "akari-release-pass"
+                storePassword = ksPass
+                keyAlias = kAlias
+                keyPassword = kPass
             }
         }
     }
