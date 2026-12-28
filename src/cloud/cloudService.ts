@@ -25,6 +25,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -207,9 +208,15 @@ export async function ensureUserProfile(
       usernameLower
     ).slice(0, 40);
 
+    const rawPref = preferredUsername?.trim() || "";
+    const safeUsername =
+      rawPref && rawPref.toLowerCase() === usernameLower
+        ? rawPref
+        : usernameLower;
+
     profile = {
       uid: user.uid,
-      username: displayName === usernameLower ? usernameLower : preferredUsername?.trim() || usernameLower,
+      username: safeUsername,
       usernameLower,
       displayName,
       avatarId: creatorVerified ? "crown-gold" : avatarId,
@@ -529,7 +536,20 @@ export async function pushMangaProgressToCloud(
 ): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
-  await setDoc(doc(handle.db, "users", uid, "sync_manga", p.mangaId), p, {
+  const mangaId = String(p.mangaId || "").trim().slice(0, 128);
+  const chapterId = String(p.chapterId || "").trim().slice(0, 128);
+  if (!mangaId || !chapterId) return;
+  const normalized = {
+    mangaId,
+    title: (p.title || "Manga").slice(0, 200),
+    coverUrl: p.coverUrl || null,
+    chapterId,
+    chapterNumber: String(p.chapterNumber || "1").slice(0, 40),
+    pageIndex: Math.max(0, Math.min(10000, Math.round(p.pageIndex || 0))),
+    totalPages: Math.max(0, Math.min(10000, Math.round(p.totalPages || 0))),
+    updatedAt: toEpochMs(p.updatedAt),
+  };
+  await setDoc(doc(handle.db, "users", uid, "sync_manga", mangaId), normalized, {
     merge: true,
   }).catch(() => {});
 }
@@ -780,9 +800,19 @@ export async function leaveWatchRoom(
 ): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
-  await deleteDoc(doc(handle.db, "rooms", roomId, "members", uid)).catch(() => {});
-  await updateDoc(doc(handle.db, "rooms", roomId), {
-    memberCount: increment(-1),
+  const memberRef = doc(handle.db, "rooms", roomId, "members", uid);
+  const roomRef = doc(handle.db, "rooms", roomId);
+  await runTransaction(handle.db, async (tx) => {
+    const memberSnap = await tx.get(memberRef);
+    const roomSnap = await tx.get(roomRef);
+    if (!memberSnap.exists()) return;
+    tx.delete(memberRef);
+    if (roomSnap.exists()) {
+      const cur = Number(roomSnap.data()?.memberCount ?? 0);
+      if (cur > 0) {
+        tx.update(roomRef, { memberCount: cur - 1 });
+      }
+    }
   }).catch(() => {});
 }
 
@@ -871,11 +901,23 @@ export async function hostUpdateRoom(
 export async function hostKickMember(roomId: string, targetUid: string): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
-  await updateDoc(doc(handle.db, "rooms", roomId), {
-    kickedUids: arrayUnion(targetUid),
-    memberCount: increment(-1),
+  const roomRef = doc(handle.db, "rooms", roomId);
+  const memberRef = doc(handle.db, "rooms", roomId, "members", targetUid);
+  await runTransaction(handle.db, async (tx) => {
+    const roomSnap = await tx.get(roomRef);
+    const memberSnap = await tx.get(memberRef);
+    if (!roomSnap.exists()) return;
+    const data = roomSnap.data();
+    const curCount = Number(data?.memberCount ?? 0);
+    const nextCount = memberSnap.exists() && curCount > 0 ? curCount - 1 : curCount;
+    tx.update(roomRef, {
+      kickedUids: arrayUnion(targetUid),
+      memberCount: nextCount,
+    });
+    if (memberSnap.exists()) {
+      tx.delete(memberRef);
+    }
   });
-  await deleteDoc(doc(handle.db, "rooms", roomId, "members", targetUid)).catch(() => {});
 }
 
 export async function hostToggleMuteMember(
@@ -991,10 +1033,22 @@ export async function toggleReviewLike(
 ): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
-  const already = review.likedBy?.includes(uid);
-  await updateDoc(doc(handle.db, "reviews", review.id), {
-    likedBy: already ? arrayRemove(uid) : arrayUnion(uid),
-    likes: increment(already ? -1 : 1),
+  const ref = doc(handle.db, "reviews", review.id);
+  await runTransaction(handle.db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) return;
+    const raw = snap.data() as AkariReview;
+    const list = Array.isArray(raw.likedBy) ? raw.likedBy.slice() : [];
+    const idx = list.indexOf(uid);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    } else {
+      list.push(uid);
+    }
+    tx.update(ref, {
+      likedBy: list,
+      likes: list.length,
+    });
   });
 }
 

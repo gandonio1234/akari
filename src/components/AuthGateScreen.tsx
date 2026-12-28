@@ -3,6 +3,8 @@ import {
   AlertCircle,
   CheckCircle2,
   Cloud,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   LogIn,
@@ -44,6 +46,7 @@ export function AuthGateScreen({
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [avatarId, setAvatarId] = useState("akari-moon");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -204,7 +207,7 @@ export function AuthGateScreen({
         </div>
 
         {/* Auth Card */}
-        <div className="rounded-xl border border-line bg-surface p-5 shadow-2xl sm:p-6">
+        <div className="rounded-xl border border-line bg-surface p-5 shadow-lg sm:p-6">
           {/* Tabs */}
           {mode !== "reset" && (
             <div className="mb-5 grid grid-cols-2 gap-1 rounded-lg border border-line bg-canvas p-1">
@@ -299,14 +302,24 @@ export function AuthGateScreen({
                     Забыл пароль?
                   </button>
                 </div>
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••"
-                  className="w-full rounded-lg border border-line bg-canvas px-3 py-2.5 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••"
+                    className="w-full rounded-lg border border-line bg-canvas px-3 py-2.5 pr-10 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? "Скрыть пароль" : "Показать пароль"}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                  >
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
               </div>
 
               <button
@@ -388,15 +401,25 @@ export function AuthGateScreen({
                 <label className="mb-1 block text-[11px] font-medium text-muted">
                   Пароль (от 6 символов)
                 </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Минимум 6 символов"
-                  className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Минимум 6 символов"
+                    className="w-full rounded-lg border border-line bg-canvas px-3 py-2 pr-10 text-sm text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? "Скрыть пароль" : "Показать пароль"}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                  >
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
               </div>
 
               <div>
@@ -428,6 +451,23 @@ export function AuthGateScreen({
               >
                 {busy ? <Loader2 size={16} className="animate-spin" /> : <UserPlus size={16} />}
                 <span>Создать аккаунт</span>
+              </button>
+
+              <div className="relative py-0.5 text-center">
+                <div className="absolute inset-x-0 top-1/2 h-px bg-line" />
+                <span className="relative bg-surface px-2.5 text-[11px] text-muted">
+                  или
+                </span>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy || !cloudReady}
+                onClick={() => void handleGoogleLogin()}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
+              >
+                <Mail size={15} className="text-accent" />
+                <span>Регистрация через Google (выбор аккаунта)</span>
               </button>
             </form>
           )}
