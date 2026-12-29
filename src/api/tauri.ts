@@ -394,3 +394,20 @@ export async function getAppIcon(): Promise<AppIconId> {
 export async function setAppIconNative(iconId: AppIconId): Promise<AppIconId> {
   return invoke<AppIconId>("set_app_icon", { iconId });
 }
+
+// --- Desktop System-Browser Google Sign-In ---
+
+export interface DesktopGoogleAuthResult {
+  idToken: string;
+  email: string | null;
+}
+
+export async function startGoogleBrowserSignIn(
+  mode: "login" | "register"
+): Promise<DesktopGoogleAuthResult> {
+  return invoke<DesktopGoogleAuthResult>("start_google_browser_sign_in", { mode });
+}
+
+export async function cancelGoogleBrowserSignIn(): Promise<void> {
+  return invoke<void>("cancel_google_browser_sign_in");
+}

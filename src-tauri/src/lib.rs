@@ -3,6 +3,7 @@ pub mod cache;
 pub mod discord_rpc;
 pub mod dns;
 pub mod models;
+pub mod oauth;
 pub mod offline;
 pub mod player;
 pub mod providers;
@@ -23,6 +24,9 @@ use crate::models::{
     MangaDetail, MangaProgress, MangaSummary, PlayEpisodeRequest, PlayerKind, PlayerLaunchResult,
     SearchSuggestion, StreamKind, StreamResult, TrackedEpisodeAlert, UserListItem, VoiceoverInfo,
     WatchProgress,
+};
+use crate::oauth::{
+    start_google_browser_auth, DesktopGoogleAuthResult, DesktopOAuthState,
 };
 use crate::offline::OfflineManager;
 use crate::player::{MpvCommand, PlayerManager};
@@ -49,6 +53,7 @@ pub struct AppState {
     pub offline: Arc<OfflineManager>,
     pub updater: Arc<UpdaterService>,
     pub discord: Arc<DiscordRpcService>,
+    pub oauth: Arc<DesktopOAuthState>,
     pub data_dir: std::path::PathBuf,
     pub proxy_port: u16,
 }
@@ -749,6 +754,34 @@ async fn clear_discord_presence(state: State<'_, AppState>) -> Result<DiscordRpc
         .map_err(|e| e.to_string())
 }
 
+// ================= DESKTOP SYSTEM-BROWSER GOOGLE OAUTH =================
+
+#[tauri::command]
+async fn start_google_browser_sign_in(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    mode: Option<String>,
+) -> Result<DesktopGoogleAuthResult, String> {
+    let oauth = Arc::clone(&state.oauth);
+    let m = mode.unwrap_or_else(|| "login".into());
+    let res = start_google_browser_auth(&m, &oauth).await;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = window;
+    }
+    res
+}
+
+#[tauri::command]
+fn cancel_google_browser_sign_in(state: State<'_, AppState>) {
+    state.oauth.cancel_active();
+}
+
 // ================= CUSTOM APP ICON SWITCHER =================
 
 #[tauri::command]
@@ -837,6 +870,7 @@ pub fn run() {
 
             let updater = Arc::new(UpdaterService::new(http.clone(), &data_dir, &cache_dir));
             let discord = Arc::new(DiscordRpcService::new(&data_dir));
+            let oauth = Arc::new(DesktopOAuthState::default());
             let catalog = CatalogService::new(http.clone(), Arc::clone(&cache));
             let manga = MangaDexService::new(http.clone(), Arc::clone(&cache), proxy_port);
             let cinema = CinemaService::new(
@@ -885,6 +919,7 @@ pub fn run() {
                 offline,
                 updater,
                 discord,
+                oauth,
                 data_dir,
                 proxy_port,
             });
@@ -946,6 +981,8 @@ pub fn run() {
             clear_discord_presence,
             get_app_icon,
             set_app_icon,
+            start_google_browser_sign_in,
+            cancel_google_browser_sign_in,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Akari");

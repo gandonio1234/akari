@@ -54,7 +54,7 @@ export function UpdateModal({
   onNotify,
   onHistoryRestored,
 }: UpdateModalProps) {
-  const [version, setVersion] = useState<string>("5.2.1");
+  const [version, setVersion] = useState<string>("5.2.2");
   const [info, setInfo] = useState<UpdateInfo | null>(initialInfo);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [checking, setChecking] = useState(false);

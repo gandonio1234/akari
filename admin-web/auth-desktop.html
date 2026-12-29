@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Akari — Выбор аккаунта Google</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #0b0d14;
+        color: #f3f4f8;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        padding: 20px;
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        background: #131622;
+        border: 1px solid #262b40;
+        border-radius: 16px;
+        padding: 28px 24px;
+        text-align: center;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+      }
+      .logo {
+        width: 56px;
+        height: 56px;
+        border-radius: 14px;
+        margin: 0 auto 14px;
+        display: block;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        font-weight: 700;
+      }
+      p {
+        margin: 0 0 18px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #a6aec4;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        width: 100%;
+        padding: 12px 16px;
+        border-radius: 10px;
+        border: none;
+        background: #eeac48;
+        color: #14120c;
+        font-weight: 700;
+        font-size: 14px;
+        cursor: pointer;
+        transition: opacity 0.15s;
+      }
+      .btn:hover {
+        opacity: 0.92;
+      }
+      .btn-sec {
+        margin-top: 10px;
+        background: #1d2233;
+        color: #cfd5e6;
+        border: 1px solid #2d344c;
+        font-weight: 600;
+      }
+      .err {
+        margin-bottom: 14px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: rgba(244, 63, 94, 0.12);
+        border: 1px solid rgba(244, 63, 94, 0.45);
+        color: #fda4af;
+        font-size: 12px;
+        text-align: left;
+      }
+      .spinner {
+        width: 28px;
+        height: 28px;
+        border: 3px solid rgba(238, 172, 72, 0.25);
+        border-top-color: #eeac48;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+        margin: 8px auto 16px;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .hide {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <img class="logo" src="/avatars/icon-classic.png" alt="Akari" />
+      <h1 id="title">Вход в Akari через Google</h1>
+      <div id="spinner" class="spinner"></div>
+      <p id="status">Открываем список ваших Google-аккаунтов...</p>
+      <div id="errBox" class="err hide"></div>
+      <button id="pickBtn" class="btn hide" type="button">Выбрать аккаунт Google</button>
+      <button id="cancelBtn" class="btn btn-sec hide" type="button">Отменить и вернуться в Akari</button>
+    </main>
+
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+      import {
+        getAuth,
+        GoogleAuthProvider,
+        signInWithRedirect,
+        signInWithPopup,
+        getRedirectResult,
+        signOut,
+      } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+
+      // First-party authDomain on akari-anime-cloud.web.app avoids third-party cookie blocks
+      const firebaseConfig = {
+        apiKey: "AIzaSyByd80PkzkYx1bX4mKTdNhMsiXI6mf_pF8",
+        authDomain: "akari-anime-cloud.web.app",
+        projectId: "akari-anime-cloud",
+        storageBucket: "akari-anime-cloud.firebasestorage.app",
+        messagingSenderId: "308813042225",
+        appId: "1:308813042225:web:2663b1caafddbede4a3b10",
+      };
+
+      const STORAGE_KEY = "akari_desktop_oauth_ctx_v1";
+      const statusEl = document.getElementById("status");
+      const titleEl = document.getElementById("title");
+      const errBox = document.getElementById("errBox");
+      const spinner = document.getElementById("spinner");
+      const pickBtn = document.getElementById("pickBtn");
+      const cancelBtn = document.getElementById("cancelBtn");
+
+      function showError(msg) {
+        spinner.classList.add("hide");
+        errBox.textContent = msg;
+        errBox.classList.remove("hide");
+        pickBtn.classList.remove("hide");
+        cancelBtn.classList.remove("hide");
+      }
+
+      function validateCtx(portRaw, stateRaw, modeRaw) {
+        const port = Number.parseInt(String(portRaw || ""), 10);
+        const state = String(stateRaw || "").trim();
+        const mode = modeRaw === "register" ? "register" : "login";
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+        if (!/^[a-f0-9]{32,64}$/.test(state)) return null;
+        return { port, state, mode };
+      }
+
+      function loadCtx() {
+        const qs = new URLSearchParams(window.location.search);
+        const fromUrl = validateCtx(qs.get("port"), qs.get("state"), qs.get("mode"));
+        if (fromUrl) {
+          sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...fromUrl, started: false }));
+          return { ...fromUrl, started: false };
+        }
+        try {
+          const raw = sessionStorage.getItem(STORAGE_KEY);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          const valid = validateCtx(parsed.port, parsed.state, parsed.mode);
+          if (!valid) return null;
+          return { ...valid, started: Boolean(parsed.started) };
+        } catch {
+          return null;
+        }
+      }
+
+      function postBackToAkari(ctx, fields) {
+        sessionStorage.removeItem(STORAGE_KEY);
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = `http://127.0.0.1:${ctx.port}/callback`;
+        for (const [k, v] of Object.entries({ state: ctx.state, ...fields })) {
+          const inp = document.createElement("input");
+          inp.type = "hidden";
+          inp.name = k;
+          inp.value = String(v ?? "");
+          form.appendChild(inp);
+        }
+        document.body.appendChild(form);
+        form.submit();
+      }
+
+      const ctx = loadCtx();
+      if (!ctx) {
+        showError("Неверные параметры запуска. Закройте эту вкладку и нажмите «Войти через Google» внутри приложения Akari.");
+        pickBtn.classList.add("hide");
+        cancelBtn.classList.add("hide");
+      } else {
+        if (ctx.mode === "register") {
+          titleEl.textContent = "Регистрация в Akari через Google";
+        }
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const provider = new GoogleAuthProvider();
+        provider.addScope("email");
+        provider.addScope("profile");
+        provider.setCustomParameters({ prompt: "select_account" });
+
+        async function completeFromResult(result) {
+          const cred = GoogleAuthProvider.credentialFromResult(result);
+          const idToken = cred?.idToken || "";
+          const email = result?.user?.email || "";
+          await signOut(auth).catch(() => {});
+          if (!idToken) {
+            showError("Google не вернул токен входа. Нажмите кнопку ниже и выберите аккаунт ещё раз.");
+            return;
+          }
+          statusEl.textContent = "Аккаунт выбран! Возвращаем вас в Akari...";
+          postBackToAkari(ctx, { id_token: idToken, email });
+        }
+
+        pickBtn.addEventListener("click", async () => {
+          errBox.classList.add("hide");
+          spinner.classList.remove("hide");
+          pickBtn.classList.add("hide");
+          statusEl.textContent = "Открываем выбор аккаунта Google...";
+          try {
+            // Popup works cleanly on user gesture and shows all signed-in accounts
+            const res = await signInWithPopup(auth, provider);
+            await completeFromResult(res);
+          } catch (popupErr) {
+            // Fallback to full-page redirect if popup blocked
+            try {
+              sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...ctx, started: true }));
+              await signInWithRedirect(auth, provider);
+            } catch (redirErr) {
+              showError(`Не удалось открыть Google: ${redirErr?.message || popupErr?.message || "неизвестная ошибка"}`);
+            }
+          }
+        });
+
+        cancelBtn.addEventListener("click", () => {
+          postBackToAkari(ctx, { error: "cancelled" });
+        });
+
+        (async () => {
+          try {
+            const redirectRes = await getRedirectResult(auth);
+            if (redirectRes && redirectRes.user) {
+              await completeFromResult(redirectRes);
+              return;
+            }
+          } catch (e) {
+            showError(`Вход через Google отменён или не завершён: ${e?.message || e}`);
+            return;
+          }
+
+          if (!ctx.started) {
+            // Clean URL params before redirect so port/state aren't left in address bar
+            try {
+              window.history.replaceState({}, "", "/auth-desktop.html");
+            } catch {}
+            sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...ctx, started: true }));
+            statusEl.textContent = "Переходим к выбору вашего аккаунта Google...";
+            try {
+              await signInWithRedirect(auth, provider);
+            } catch (e) {
+              showError(`Нажмите кнопку ниже, чтобы выбрать аккаунт Google. (${e?.message || ""})`);
+            }
+          } else {
+            // User returned without completing redirect — offer one-click retry or cancel
+            spinner.classList.add("hide");
+            statusEl.textContent = "Выберите аккаунт Google, под которым хотите войти в Akari:";
+            pickBtn.classList.remove("hide");
+            cancelBtn.classList.remove("hide");
+          }
+        })();
+      }
+    </script>
+  </body>
+</html>

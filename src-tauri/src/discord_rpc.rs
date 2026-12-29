@@ -13,6 +13,10 @@ const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
 #[cfg(not(target_os = "android"))]
 const OP_CLOSE: u32 = 2;
+#[cfg(not(target_os = "android"))]
+const OP_PING: u32 = 3;
+#[cfg(not(target_os = "android"))]
+const OP_PONG: u32 = 4;
 
 pub const DEFAULT_AVATAR_BASE: &str = "https://akari-anime-cloud.web.app/avatars";
 
@@ -257,12 +261,6 @@ impl DiscordRpcService {
             st.has_client_id = is_valid_client_id(&next.client_id);
         });
 
-        // Immediately apply custom status when in custom mode
-        if next.mode == "custom" {
-            let payload = self.build_custom_payload(&next);
-            let _ = self.apply_presence(payload);
-        }
-
         Ok(next)
     }
 
@@ -403,8 +401,8 @@ impl DiscordRpcService {
             let mut send_result: Result<String, String> = Err("not connected".into());
             if let Some(ref mut active) = *guard {
                 if active.client_id == cfg.client_id {
-                    match send_and_read_frame(&mut active.stream, OP_FRAME, &frame) {
-                        Ok(_) => {
+                    match send_activity_frame(&mut active.stream, &frame) {
+                        Ok(()) => {
                             send_result = Ok(active.socket_path.clone());
                         }
                         Err(_) => {
@@ -418,8 +416,8 @@ impl DiscordRpcService {
 
             if send_result.is_err() {
                 match connect_and_handshake(&cfg.client_id) {
-                    Ok(mut fresh) => match send_and_read_frame(&mut fresh.stream, OP_FRAME, &frame) {
-                        Ok(_) => {
+                    Ok(mut fresh) => match send_activity_frame(&mut fresh.stream, &frame) {
+                        Ok(()) => {
                             let sp = fresh.socket_path.clone();
                             *guard = Some(fresh);
                             send_result = Ok(sp);
@@ -511,18 +509,71 @@ pub fn send_ipc_frame<W: Write>(writer: &mut W, opcode: u32, payload: &Value) ->
     writer.flush().map_err(|e| e.to_string())
 }
 
-pub fn read_ipc_frame<R: Read>(reader: &mut R) -> Result<(u32, Value), String> {
+#[derive(Debug)]
+enum IpcReadError {
+    Timeout,
+    Closed(String),
+    Io(String),
+}
+
+impl std::fmt::Display for IpcReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IpcReadError::Timeout => {
+                write!(f, "Discord не ответил вовремя (проверьте, что Discord открыт и выполнен вход)")
+            }
+            IpcReadError::Closed(m) | IpcReadError::Io(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+fn read_exact_retry<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<(), IpcReadError> {
+    let mut offset = 0;
+    while offset < buf.len() {
+        match reader.read(&mut buf[offset..]) {
+            Ok(0) => {
+                return Err(IpcReadError::Closed(
+                    "Discord закрыл IPC-соединение (проверьте Application ID)".into(),
+                ));
+            }
+            Ok(n) => offset += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(IpcReadError::Timeout);
+            }
+            Err(e) => return Err(IpcReadError::Io(e.to_string())),
+        }
+    }
+    Ok(())
+}
+
+fn read_ipc_frame_typed<R: Read>(reader: &mut R) -> Result<(u32, Value), IpcReadError> {
     let mut header = [0u8; 8];
-    reader.read_exact(&mut header).map_err(|e| e.to_string())?;
+    read_exact_retry(reader, &mut header)?;
     let opcode = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
     let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
     if len > 1_048_576 {
-        return Err("Discord IPC frame too large".into());
+        return Err(IpcReadError::Io("Discord IPC frame too large".into()));
     }
     let mut body = vec![0u8; len];
-    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
-    let val: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    if len > 0 {
+        read_exact_retry(reader, &mut body)?;
+    }
+    let val: Value = if body.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&body).map_err(|e| IpcReadError::Io(e.to_string()))?
+    };
     Ok((opcode, val))
+}
+
+pub fn read_ipc_frame<R: Read>(reader: &mut R) -> Result<(u32, Value), String> {
+    read_ipc_frame_typed(reader).map_err(|e| e.to_string())
 }
 
 #[cfg(not(target_os = "android"))]
@@ -530,24 +581,54 @@ fn send_and_read_frame<S: Read + Write>(
     stream: &mut S,
     opcode: u32,
     payload: &Value,
-) -> Result<Value, String> {
-    send_ipc_frame(stream, opcode, payload)?;
-    let (resp_op, resp_val) = read_ipc_frame(stream)?;
-    if resp_op == OP_CLOSE {
-        let msg = resp_val
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Discord закрыл соединение (проверьте Application ID)");
-        return Err(msg.to_string());
+) -> Result<Value, IpcReadError> {
+    send_ipc_frame(stream, opcode, payload).map_err(IpcReadError::Io)?;
+    let expected_nonce = payload.get("nonce").and_then(|v| v.as_str());
+
+    for _ in 0..6 {
+        let (resp_op, resp_val) = read_ipc_frame_typed(stream)?;
+        if resp_op == OP_PING {
+            let _ = send_ipc_frame(stream, OP_PONG, &resp_val);
+            continue;
+        }
+        if resp_op == OP_CLOSE {
+            let msg = resp_val
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Discord закрыл соединение (проверьте Application ID)");
+            return Err(IpcReadError::Closed(msg.to_string()));
+        }
+        if resp_val.get("evt").and_then(|v| v.as_str()) == Some("ERROR") {
+            let msg = resp_val
+                .pointer("/data/message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Discord отклонил статус");
+            return Err(IpcReadError::Closed(msg.to_string()));
+        }
+        if let Some(want) = expected_nonce {
+            if let Some(got) = resp_val.get("nonce").and_then(|v| v.as_str()) {
+                if got != want {
+                    continue;
+                }
+            }
+        }
+        return Ok(resp_val);
     }
-    if resp_val.get("evt").and_then(|v| v.as_str()) == Some("ERROR") {
-        let msg = resp_val
-            .pointer("/data/message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Discord отклонил статус");
-        return Err(msg.to_string());
+    Err(IpcReadError::Timeout)
+}
+
+/// Sends `SET_ACTIVITY` over an already handshaked Discord IPC stream.
+/// Official Discord replies with a matching `nonce` frame; third-party bridges
+/// (such as Vesktop's arRPC) sometimes apply the activity silently without sending
+/// an ack frame — so a pure read timeout after a clean write is treated as accepted
+/// instead of throwing raw Linux `os error 11` (EAGAIN / WouldBlock).
+#[cfg(not(target_os = "android"))]
+fn send_activity_frame<S: Read + Write>(stream: &mut S, payload: &Value) -> Result<(), String> {
+    match send_and_read_frame(stream, OP_FRAME, payload) {
+        Ok(_) => Ok(()),
+        Err(IpcReadError::Timeout) => Ok(()),
+        Err(e) => Err(e.to_string()),
     }
-    Ok(resp_val)
 }
 
 pub fn build_set_activity_frame(pid: u32, input: &DiscordPresenceInput) -> Value {
@@ -635,25 +716,50 @@ pub fn build_clear_activity_frame(pid: u32) -> Value {
 #[cfg(all(unix, not(target_os = "android")))]
 fn candidate_unix_sockets() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut base_roots: Vec<PathBuf> = Vec::new();
     for var in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
         if let Ok(val) = std::env::var(var) {
             if !val.trim().is_empty() {
                 let p = PathBuf::from(&val);
-                if !dirs.contains(&p) {
-                    dirs.push(p.clone());
+                if !base_roots.contains(&p) {
+                    base_roots.push(p);
                 }
-                for sub in [
-                    "app/com.discordapp.Discord",
-                    "app/com.discordapp.DiscordCanary",
-                    "app/com.discordapp.DiscordPTB",
-                    "app/dev.vencord.Vesktop",
-                    "snap.discord",
-                ] {
-                    let sp = p.join(sub);
-                    if !dirs.contains(&sp) {
-                        dirs.push(sp);
+            }
+        }
+    }
+    // Fallback to /run/user/<uid> if XDG_RUNTIME_DIR was stripped by launcher/desktop entry
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:") {
+                if let Some(uid) = rest.split_whitespace().next() {
+                    let run_user = PathBuf::from(format!("/run/user/{uid}"));
+                    if run_user.exists() && !base_roots.contains(&run_user) {
+                        base_roots.push(run_user);
                     }
                 }
+                break;
+            }
+        }
+    }
+
+    for p in base_roots {
+        if !dirs.contains(&p) {
+            dirs.push(p.clone());
+        }
+        for sub in [
+            "app/com.discordapp.Discord",
+            "app/com.discordapp.DiscordCanary",
+            "app/com.discordapp.DiscordPTB",
+            "app/dev.vencord.Vesktop",
+            "app/org.equicord.Equibop",
+            "app/io.github.spacingbat3.webcord",
+            "app/dev.dorion.Dorion",
+            "app/xyz.armcord.ArmCord",
+            "snap.discord",
+        ] {
+            let sp = p.join(sub);
+            if !dirs.contains(&sp) {
+                dirs.push(sp);
             }
         }
     }
@@ -686,16 +792,20 @@ fn connect_and_handshake(client_id: &str) -> Result<ActiveConn, String> {
         }
         match UnixStream::connect(&path) {
             Ok(mut stream) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(5000)));
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(3000)));
                 let handshake = json!({ "v": 1, "client_id": client_id });
                 match send_and_read_frame(&mut stream, OP_HANDSHAKE, &handshake) {
                     Ok(_) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(2500)));
                         return Ok(ActiveConn {
                             stream,
                             client_id: client_id.to_string(),
                             socket_path: path.to_string_lossy().into_owned(),
                         });
+                    }
+                    Err(IpcReadError::Timeout) => {
+                        last_err = "Discord не ответил на подключение за 5 сек. Убедитесь, что Discord полностью загрузился, выполнен вход в аккаунт и включён показ игровой активности (Настройки → Игровая активность).".into();
                     }
                     Err(e) => {
                         last_err = format!("Discord отклонил подключение: {e}");
@@ -828,7 +938,61 @@ mod tests {
                 button_url: None,
             },
         );
-        send_and_read_frame(&mut client, OP_FRAME, &act_frame).expect("activity ok");
+        send_activity_frame(&mut client, &act_frame).expect("activity ok");
+        server.join().expect("server thread");
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    #[cfg(all(unix, not(target_os = "android")))]
+    #[test]
+    fn handles_ping_and_silent_arrpc_activity_without_os_error_11() {
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::time::Duration;
+        let sock = std::env::temp_dir().join(format!("akari-mock-arrpc-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).expect("bind mock arrpc");
+
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let (_op0, _hs) = read_ipc_frame(&mut conn).expect("read hs");
+            // Send OP_PING before READY to verify automatic OP_PONG handling
+            send_ipc_frame(&mut conn, OP_PING, &json!({"ping": 1})).unwrap();
+            let (pong_op, _) = read_ipc_frame(&mut conn).expect("read pong");
+            assert_eq!(pong_op, OP_PONG);
+            send_ipc_frame(&mut conn, OP_FRAME, &json!({"cmd":"DISPATCH","evt":"READY"})).unwrap();
+
+            // Read SET_ACTIVITY and intentionally do NOT reply (like Vesktop arRPC)
+            let (_op1, _act) = read_ipc_frame(&mut conn).expect("read act");
+            std::thread::sleep(Duration::from_millis(250));
+        });
+
+        let mut client = UnixStream::connect(&sock).expect("connect");
+        client.set_read_timeout(Some(Duration::from_millis(120))).unwrap();
+        let hs_res = send_and_read_frame(
+            &mut client,
+            OP_HANDSHAKE,
+            &json!({"v": 1, "client_id": "1234567890123456789"}),
+        )
+        .expect("handshake survives ping");
+        assert_eq!(hs_res["evt"], "READY");
+
+        let act_frame = build_set_activity_frame(
+            1234,
+            &DiscordPresenceInput {
+                details: "Создатель Akari".into(),
+                state: Some("Канеки Кен".into()),
+                large_image: None,
+                large_text: None,
+                small_image: None,
+                small_text: None,
+                activity_type: Some(0),
+                start_timestamp: None,
+                button_label: None,
+                button_url: None,
+            },
+        );
+        // Must succeed cleanly without os error 11!
+        send_activity_frame(&mut client, &act_frame).expect("silent arrpc activity ok");
         server.join().expect("server thread");
         let _ = std::fs::remove_file(&sock);
     }

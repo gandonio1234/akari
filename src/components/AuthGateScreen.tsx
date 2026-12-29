@@ -15,6 +15,10 @@ import {
   X,
 } from "lucide-react";
 import {
+  cancelGoogleBrowserSignIn,
+  startGoogleBrowserSignIn,
+} from "../api/tauri";
+import {
   loginWithEmailOrUsername,
   loginWithGoogleIdToken,
   loginWithGooglePopup,
@@ -55,6 +59,7 @@ export function AuthGateScreen({
   const [avatarId, setAvatarId] = useState("anime-gojo");
   const [avatarTab, setAvatarTab] = useState<AvatarCategory>("anime");
   const [busy, setBusy] = useState(false);
+  const [browserAuthWaiting, setBrowserAuthWaiting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -115,10 +120,37 @@ export function AuthGateScreen({
     }
   }
 
-  async function handleGoogleLogin() {
+  async function handleGoogleLogin(intent: "login" | "register" = "login") {
     setError(null);
     setNotice(null);
     setBusy(true);
+
+    const googleOpts = {
+      intent,
+      username: intent === "register" && username.trim() ? username.trim() : undefined,
+      displayName: intent === "register" && displayName.trim() ? displayName.trim() : undefined,
+      avatarId: intent === "register" ? avatarId : undefined,
+    };
+
+    const handleGoogleError = (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith("ALREADY_REGISTERED_GOOGLE:")) {
+        const mail = msg.slice("ALREADY_REGISTERED_GOOGLE:".length).trim();
+        setMode("login");
+        if (mail) setIdentifier(mail);
+        setError(
+          mail
+            ? `Почта ${mail} уже зарегистрирована — повторная регистрация запрещена. Войдите во вкладке «Вход».`
+            : "Эта почта уже зарегистрирована — повторная регистрация запрещена. Войдите во вкладке «Вход»."
+        );
+        return;
+      }
+      setError(
+        msg.includes("popup") || msg.includes("disallowed")
+          ? "Если встроенное окно Google заблокировано системой, используйте вход через браузер или почту/пароль."
+          : msg
+      );
+    };
 
     const androidBridge =
       typeof window !== "undefined"
@@ -131,8 +163,7 @@ export function AuthGateScreen({
           ).AkariAndroid
         : undefined;
 
-    // On Android, use native Credential Manager bottom sheet (lists all Google accounts
-    // already on the device — zero black popup screen, zero browser redirect!).
+    // 1) Android: native Credential Manager bottom sheet listing all Google accounts on the phone
     if (androidBridge?.signInWithGoogle) {
       try {
         const idToken = await new Promise<string>((resolve, reject) => {
@@ -151,26 +182,47 @@ export function AuthGateScreen({
           };
           androidBridge.signInWithGoogle?.(GOOGLE_WEB_CLIENT_ID);
         });
-        const profile = await loginWithGoogleIdToken(idToken, appVersion);
+        const profile = await loginWithGoogleIdToken(idToken, appVersion, googleOpts);
         onAuthenticated(profile);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        handleGoogleError(err);
       } finally {
         setBusy(false);
       }
       return;
     }
 
+    // 2) Desktop (Linux / Windows / macOS Tauri): open user's REAL system browser
+    //    so all already-signed-in Google accounts appear in Google's account picker!
+    const isTauriRuntime =
+      typeof window !== "undefined" &&
+      Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+
+    if (isTauriRuntime) {
+      setBrowserAuthWaiting(true);
+      setNotice("Открыт ваш браузер — выберите нужную почту Google для входа в Akari.");
+      try {
+        const authRes = await startGoogleBrowserSignIn(intent);
+        setBrowserAuthWaiting(false);
+        setNotice(null);
+        const profile = await loginWithGoogleIdToken(authRes.idToken, appVersion, googleOpts);
+        onAuthenticated(profile);
+      } catch (err) {
+        setBrowserAuthWaiting(false);
+        setNotice(null);
+        handleGoogleError(err);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    // 3) Plain web fallback
     try {
-      const profile = await loginWithGooglePopup(appVersion);
+      const profile = await loginWithGooglePopup(appVersion, googleOpts);
       onAuthenticated(profile);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(
-        msg.includes("popup") || msg.includes("disallowed")
-          ? "Если встроенное окно Google заблокировано системой, используйте вход по почте/нику и паролю."
-          : msg
-      );
+      handleGoogleError(err);
     } finally {
       setBusy(false);
     }
@@ -280,9 +332,24 @@ export function AuthGateScreen({
           )}
 
           {notice && (
-            <div className="mb-4 flex items-start gap-2 rounded-lg border border-accent/50 bg-accent/10 p-3 text-xs text-ink">
-              <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-accent" />
-              <span>{notice}</span>
+            <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-accent/50 bg-accent/10 p-3 text-xs text-ink">
+              <div className="flex items-start gap-2">
+                {browserAuthWaiting ? (
+                  <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin text-accent" />
+                ) : (
+                  <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-accent" />
+                )}
+                <span>{notice}</span>
+              </div>
+              {browserAuthWaiting && (
+                <button
+                  type="button"
+                  onClick={() => void cancelGoogleBrowserSignIn()}
+                  className="shrink-0 rounded border border-line bg-canvas px-2 py-1 text-[11px] font-medium text-muted hover:border-rosewarn/60 hover:text-rosewarn"
+                >
+                  Отмена
+                </button>
+              )}
             </div>
           )}
 
@@ -357,11 +424,11 @@ export function AuthGateScreen({
               <button
                 type="button"
                 disabled={busy || !cloudReady}
-                onClick={() => void handleGoogleLogin()}
+                onClick={() => void handleGoogleLogin("login")}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
               >
                 <Mail size={15} className="text-accent" />
-                <span>Войти через Google (выбор аккаунта)</span>
+                <span>Войти через Google (выбор почты в браузере)</span>
               </button>
             </form>
           )}
@@ -504,11 +571,11 @@ export function AuthGateScreen({
               <button
                 type="button"
                 disabled={busy || !cloudReady}
-                onClick={() => void handleGoogleLogin()}
+                onClick={() => void handleGoogleLogin("register")}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
               >
                 <Mail size={15} className="text-accent" />
-                <span>Регистрация через Google (выбор аккаунта)</span>
+                <span>Регистрация через Google (выбор почты в браузере)</span>
               </button>
             </form>
           )}

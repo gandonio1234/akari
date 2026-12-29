@@ -1,25 +1,25 @@
 {
-  "version": "5.2.1",
-  "tag": "v5.2.1",
-  "releaseName": "Akari v5.2.1 — Быстрый запуск на Linux, чистый интерфейс, Discord Статус и Иконки",
-  "publishedAt": "2026-12-29T18:00:00Z",
-  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.2.1",
-  "changelog": "• Исправлен долгий/бесконечный запуск на Linux (WebKitGTK IndexedDB/DMA-BUF): теперь приложение открывается за ~1 секунду.\n• Починен мобильный хедер — строка поиска снова широкая, второстепенные пункты убраны в аккуратное меню ⋮.\n• Убрана дублирующая кнопка гостевого входа на экране авторизации.\n• Исправлена прокрутка окна Discord Rich Presence — кнопки «Применить в Discord» и «Очистить статус» закреплены внизу.\n• Заменены системные белые выпадающие списки закладок на тёмные кастомные (WebKitGTK/Linux), добавлен быстрый переключатель 6 иконок приложения в меню тем.\n• Плюс все новинки v5.2: автообновление без лимитов, гостевой режим, «Списки» + импорт Shikimori/AniList, колокольчик онгоингов, друзья по @нику и приглашения в комнаты.",
+  "version": "5.2.2",
+  "tag": "v5.2.2",
+  "releaseName": "Akari v5.2.2 — Вход через Google в браузере, защита 1 почта = 1 аккаунт и фикс Discord RPC",
+  "publishedAt": "2026-12-29T21:25:00Z",
+  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.2.2",
+  "changelog": "• Исправлена ошибка Discord Rich Presence (os error 11 / Ресурс временно недоступен) на Linux и Vesktop/arRPC: увеличены таймауты IPC, добавлена обработка OP_PING/OP_PONG, убран двойной SET_ACTIVITY и расширен поиск сокетов.\n• Вход через Google на ПК (Windows и Linux) теперь открывает ваш настоящий системный браузер со списком всех ваших почт — выбираете аккаунт в один клик и возвращаетесь в Akari.\n• Жёсткая защита «1 почта = 1 аккаунт»: повторная регистрация на ту же почту (включая псевдонимы Gmail с точками и +тегами) блокируется на уровне Firebase Auth и серверного реестра emailRegistry в Firestore Rules.\n• Вкладка «Регистрация» через Google не создаёт дубликатов и перенаправляет уже зарегистрированных пользователей во «Вход».",
   "assets": {
     "android": {
       "name": "Akari-Android.apk",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.1/Akari-Android.apk",
-      "size": 21619973
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.2/Akari-Android.apk",
+      "size": 21633985
     },
     "windows": {
       "name": "Akari-Windows-x64.exe",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.1/Akari-Windows-x64.exe",
-      "size": 20887552
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.2/Akari-Windows-x64.exe",
+      "size": 21065216
     },
     "linux": {
       "name": "akari-linux-x86_64",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.1/akari-linux-x86_64",
-      "size": 17069160
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.2/akari-linux-x86_64",
+      "size": 17191016
     }
   }
 }
