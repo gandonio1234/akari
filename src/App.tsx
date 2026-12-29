@@ -3,6 +3,8 @@ import { MotionConfig } from "framer-motion";
 import {
   AlertCircle,
   ArrowDownToLine,
+  Bell,
+  Bookmark,
   BookOpen,
   CheckCircle2,
   ChevronLeft,
@@ -10,10 +12,12 @@ import {
   Clapperboard,
   Compass,
   Crown,
+  Gamepad2,
   Globe,
   HardDrive,
   Home,
   Loader2,
+  LogIn,
   LogOut,
   Megaphone,
   Palette,
@@ -27,34 +31,56 @@ import {
 } from "lucide-react";
 import {
   checkForUpdate,
+  checkTrackedUpdates,
   clearApiCache,
   fetchCatalog,
   fetchHomeShowcase,
+  getAppIcon,
   getAppVersion,
+  getDiscordRpcConfig,
   launchEpisodePlayer,
+  loadUserLists,
   loadWatchProgress,
+  markTrackedEpisodeSeen,
+  removeUserListItem,
   removeWatchProgress,
   saveWatchProgress,
+  setAppIconNative,
+  setDiscordPresence,
   toggleWindowFullscreen,
+  upsertUserListItem,
 } from "./api/tauri";
 import { UserAvatar } from "./cloud/avatars";
 import {
+  dismissRoomInvite,
   ensureUserProfile,
   loadCloudPreferences,
   logoutCloud,
   mergeProgressWithCloud,
+  mergeUserListsWithCloud,
+  pushUserListToCloud,
+  removeUserListFromCloud,
   saveCloudPreferences,
   subscribeAnnouncement,
   subscribeAuth,
   subscribeCloudProgress,
+  subscribeFriends,
+  subscribeRoomInvites,
   touchUserSession,
 } from "./cloud/cloudService";
-import type { AkariAnnouncement, AkariUserProfile } from "./cloud/types";
+import type {
+  AkariAnnouncement,
+  AkariFriend,
+  AkariRoomInvite,
+  AkariUserProfile,
+} from "./cloud/types";
 import { AnimeCard } from "./components/AnimeCard";
 import { AnimePage } from "./components/AnimePage";
 import { AuthGateScreen } from "./components/AuthGateScreen";
+import { DiscordRpcModal } from "./components/DiscordRpcModal";
 import { FilterPanel } from "./components/FilterPanel";
 import { HomeView } from "./components/HomeView";
+import { ListsView } from "./components/ListsView";
 import { OfflineQueueView } from "./components/OfflineQueueView";
 import { ProfileModal } from "./components/ProfileModal";
 import { SearchBar } from "./components/SearchBar";
@@ -69,11 +95,15 @@ import {
   type ThemeId,
 } from "./i18n/translations";
 import type {
+  AppIconId,
   CatalogFilter,
   CatalogResponse,
+  DiscordRpcConfig,
   HomeShowcase,
   StreamResult,
+  TrackedEpisodeAlert,
   UpdateInfo,
+  UserListItem,
   WatchProgress,
   WatchQueueItem,
 } from "./types/anime";
@@ -101,6 +131,7 @@ const ModerationView = lazy(() =>
 type NavTab =
   | "home"
   | "catalog"
+  | "lists"
   | "rooms"
   | "manga"
   | "cinema"
@@ -174,12 +205,31 @@ export function App() {
   } | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState<boolean>(false);
   const [updateOpen, setUpdateOpen] = useState<boolean>(false);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(false);
   const [profileOpen, setProfileOpen] = useState<boolean>(false);
+  const [discordOpen, setDiscordOpen] = useState<boolean>(false);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
+  // v5.2.0: Guest Mode, Lists, Ongoing Bell, Friends/Invites, Custom App Icon, Discord RPC
+  const [guestMode, setGuestMode] = useState<boolean>(
+    () => localStorage.getItem("akari_guest_mode") === "1"
+  );
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [userLists, setUserLists] = useState<UserListItem[]>([]);
+  const [trackedAlerts, setTrackedAlerts] = useState<TrackedEpisodeAlert[]>([]);
+  const [bellOpen, setBellOpen] = useState<boolean>(false);
+  const [checkingBell, setCheckingBell] = useState<boolean>(false);
+  const [friends, setFriends] = useState<AkariFriend[]>([]);
+  const [roomInvites, setRoomInvites] = useState<AkariRoomInvite[]>([]);
+  const [pendingJoinRoomId, setPendingJoinRoomId] = useState<string | null>(null);
+  const [appIcon, setAppIcon] = useState<AppIconId>(
+    () => (localStorage.getItem("akari_app_icon") as AppIconId) || "classic"
+  );
+  const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig | null>(null);
+
   // Cloud Auth, Profile, Sync & Announcement
-  const [appVersion, setAppVersion] = useState<string>("5.1.1");
+  const [appVersion, setAppVersion] = useState<string>("5.2.0");
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
   const [authEmailVerified, setAuthEmailVerified] = useState<boolean>(false);
@@ -230,6 +280,7 @@ export function App() {
       ) {
         setThemeMenuOpen(false);
         setLangMenuOpen(false);
+        setBellOpen(false);
       }
     }
     document.addEventListener("mousedown", onOutside);
@@ -255,9 +306,123 @@ export function App() {
       .catch(() => {});
   }, []);
 
+  const refreshLists = useCallback(() => {
+    void loadUserLists()
+      .then(setUserLists)
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     void getAppVersion().then(setAppVersion).catch(() => {});
-  }, []);
+    void getAppIcon()
+      .then((ic) => {
+        setAppIcon(ic);
+        localStorage.setItem("akari_app_icon", ic);
+      })
+      .catch(() => {});
+    void getDiscordRpcConfig()
+      .then((cfg) => {
+        setDiscordConfig(cfg);
+        if (cfg.enabled) {
+          void setDiscordPresence({
+            details: cfg.mode === "custom" ? cfg.details : "Akari · Главная",
+            state: cfg.mode === "custom" ? cfg.state : "Выбирает аниме",
+            activityType: cfg.activityType,
+          }).catch(() => {});
+        }
+      })
+      .catch(() => {});
+    refreshLists();
+  }, [refreshLists]);
+
+  const handlePresenceHint = useCallback(
+    (hint: {
+      details: string;
+      state?: string;
+      largeImage?: string | null;
+      activityType?: number;
+    }) => {
+      if (!discordConfig?.enabled) return;
+      void setDiscordPresence({
+        details: hint.details,
+        state: hint.state ?? null,
+        largeImage: hint.largeImage ?? null,
+        activityType: hint.activityType ?? discordConfig.activityType,
+      }).catch(() => {});
+    },
+    [discordConfig?.enabled, discordConfig?.activityType]
+  );
+
+  const handleSelectAppIcon = useCallback(
+    async (iconId: AppIconId) => {
+      setAppIcon(iconId);
+      localStorage.setItem("akari_app_icon", iconId);
+      try {
+        await setAppIconNative(iconId);
+      } catch {
+        // ignore on non-tauri web preview
+      }
+      const bridge = (
+        window as unknown as {
+          AkariAndroid?: { setAppIcon?: (id: string) => boolean };
+        }
+      ).AkariAndroid;
+      if (bridge?.setAppIcon) {
+        bridge.setAppIcon(iconId);
+      }
+      notify("Иконка Akari обновлена!");
+    },
+    [notify]
+  );
+
+  const handleUpsertListItem = useCallback(
+    async (item: UserListItem) => {
+      await upsertUserListItem(item);
+      setUserLists((prev) => {
+        const rest = prev.filter((x) => x.anilistId !== item.anilistId);
+        return [item, ...rest];
+      });
+      if (userProfile) {
+        void pushUserListToCloud(userProfile.uid, item);
+      }
+    },
+    [userProfile]
+  );
+
+  const handleRemoveListItem = useCallback(
+    async (anilistId: number) => {
+      await removeUserListItem(anilistId);
+      setUserLists((prev) => prev.filter((x) => x.anilistId !== anilistId));
+      if (userProfile) {
+        void removeUserListFromCloud(userProfile.uid, anilistId);
+      }
+      notify("Убрано из списка");
+    },
+    [userProfile, notify]
+  );
+
+  const runCheckTrackedEpisodes = useCallback(async () => {
+    if (offlineMode) return;
+    setCheckingBell(true);
+    try {
+      const alerts = await checkTrackedUpdates();
+      setTrackedAlerts(alerts);
+    } catch {
+      // silent background check
+    } finally {
+      setCheckingBell(false);
+    }
+  }, [offlineMode]);
+
+  useEffect(() => {
+    if (offlineMode) return;
+    const t0 = window.setTimeout(() => void runCheckTrackedEpisodes(), 6000);
+    const id = window.setInterval(() => void runCheckTrackedEpisodes(), 30 * 60 * 1000);
+    return () => {
+      window.clearTimeout(t0);
+      window.clearInterval(id);
+    };
+  }, [offlineMode, runCheckTrackedEpisodes]);
 
   // Global F11 native OS fullscreen toggle for desktop (Windows & Linux)
   useEffect(() => {
@@ -271,10 +436,15 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Subscribe Firebase Auth & live profile; merge local SQLite progress <-> cloud on sign-in!
+  // Subscribe Firebase Auth & live profile; merge local SQLite progress + lists <-> cloud on sign-in!
   useEffect(() => {
     let progressUnsub: (() => void) | null = null;
-    let annUnsub: (() => void) | null = null;
+    let friendsUnsub: (() => void) | null = null;
+    let invitesUnsub: (() => void) | null = null;
+    const annUnsub = subscribeAnnouncement((a) => {
+      setAnnouncement(a);
+      setAnnDismissed(false);
+    });
     const unsub = subscribeAuth((user, profile) => {
       setAuthReady(true);
       setAuthUserEmail(user?.email ?? null);
@@ -283,18 +453,29 @@ export function App() {
         progressUnsub();
         progressUnsub = null;
       }
-      if (annUnsub) {
-        annUnsub();
-        annUnsub = null;
+      if (friendsUnsub) {
+        friendsUnsub();
+        friendsUnsub = null;
+      }
+      if (invitesUnsub) {
+        invitesUnsub();
+        invitesUnsub = null;
       }
       if (user && profile) {
         setUserProfile(profile);
+        setAuthModalOpen(false);
         void touchUserSession(user, profile, appVersion);
         void loadWatchProgress()
           .then((localItems) =>
             mergeProgressWithCloud(user.uid, localItems, saveWatchProgress)
           )
           .then(setWatchHistory)
+          .catch(() => {});
+        void loadUserLists()
+          .then((localLists) =>
+            mergeUserListsWithCloud(user.uid, localLists, upsertUserListItem)
+          )
+          .then(setUserLists)
           .catch(() => {});
         void loadCloudPreferences(user.uid).then((prefs) => {
           if (prefs?.theme) setTheme(prefs.theme as ThemeId);
@@ -305,22 +486,24 @@ export function App() {
             setWatchHistory(cloudItems);
           }
         });
-        annUnsub = subscribeAnnouncement((a) => {
-          setAnnouncement(a);
-          setAnnDismissed(false);
-        });
+        friendsUnsub = subscribeFriends(user.uid, setFriends);
+        invitesUnsub = subscribeRoomInvites(user.uid, setRoomInvites);
       } else if (user && !profile) {
         void ensureUserProfile(user, appVersion)
           .then(setUserProfile)
           .catch(() => {});
       } else {
         setUserProfile(null);
+        setFriends([]);
+        setRoomInvites([]);
       }
     });
     return () => {
       unsub();
+      annUnsub();
       if (progressUnsub) progressUnsub();
-      if (annUnsub) annUnsub();
+      if (friendsUnsub) friendsUnsub();
+      if (invitesUnsub) invitesUnsub();
     };
   }, [appVersion]);
 
@@ -497,6 +680,14 @@ export function App() {
         setProfileOpen(false);
         return true;
       }
+      if (discordOpen) {
+        setDiscordOpen(false);
+        return true;
+      }
+      if (authModalOpen) {
+        setAuthModalOpen(false);
+        return true;
+      }
       if (updateOpen) {
         setUpdateOpen(false);
         return true;
@@ -505,9 +696,10 @@ export function App() {
         setSourcesOpen(false);
         return true;
       }
-      if (themeMenuOpen || langMenuOpen) {
+      if (themeMenuOpen || langMenuOpen || bellOpen) {
         setThemeMenuOpen(false);
         setLangMenuOpen(false);
+        setBellOpen(false);
         return true;
       }
       if (filtersOpen && window.innerWidth < 768) {
@@ -530,10 +722,13 @@ export function App() {
   }, [
     standaloneStream,
     profileOpen,
+    discordOpen,
+    authModalOpen,
     updateOpen,
     sourcesOpen,
     themeMenuOpen,
     langMenuOpen,
+    bellOpen,
     filtersOpen,
     selectedAnime,
     activeTab,
@@ -595,6 +790,12 @@ export function App() {
   const navItems: { id: NavTab; label: string; icon: typeof Home; badge?: number }[] = [
     { id: "home", label: t.navHome, icon: Home },
     { id: "catalog", label: t.navCatalog, icon: Compass },
+    {
+      id: "lists",
+      label: "Списки",
+      icon: Bookmark,
+      badge: userLists.length > 0 ? userLists.length : undefined,
+    },
     { id: "rooms", label: "Вместе", icon: Users },
     { id: "manga", label: t.navManga, icon: BookOpen },
     { id: "cinema", label: t.navCinema, icon: Clapperboard },
@@ -608,6 +809,8 @@ export function App() {
     ...(isStaff ? [{ id: "moderation" as NavTab, label: "Модерация", icon: Shield }] : []),
   ];
 
+  const brandIconSrc = `/icons/icon-${appIcon}.svg`;
+
   if (!authReady) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-canvas text-ink">
@@ -616,18 +819,26 @@ export function App() {
     );
   }
 
-  if (!userProfile) {
+  if (!userProfile && !guestMode) {
     return (
       <MotionConfig reducedMotion="user">
         <AuthGateScreen
           appVersion={appVersion}
-          onAuthenticated={(prof) => setUserProfile(prof)}
+          onAuthenticated={(prof) => {
+            setUserProfile(prof);
+            setGuestMode(false);
+            localStorage.removeItem("akari_guest_mode");
+          }}
+          onContinueAsGuest={() => {
+            localStorage.setItem("akari_guest_mode", "1");
+            setGuestMode(true);
+          }}
         />
       </MotionConfig>
     );
   }
 
-  if (userProfile.banned) {
+  if (userProfile?.banned) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-canvas p-6 text-center text-ink">
         <AlertCircle size={36} className="text-rosewarn" />
@@ -663,7 +874,7 @@ export function App() {
             }}
             className="mb-5 flex items-center justify-start gap-2.5 px-1"
           >
-            <img src="/akari-icon.svg" alt="Akari" className="h-8 w-8 shrink-0" />
+            <img src={brandIconSrc} alt="Akari" className="h-8 w-8 shrink-0 rounded-lg" />
             <span className="text-lg font-bold tracking-tight text-ink">
               Akari
             </span>
@@ -701,7 +912,20 @@ export function App() {
             })}
           </div>
 
-          {/* Bottom Update + Online/Offline switch */}
+          {/* Bottom Discord Studio + Update + Online/Offline switch */}
+          <button
+            type="button"
+            onClick={() => setDiscordOpen(true)}
+            className={`mt-2 flex items-center justify-start gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+              discordConfig?.enabled
+                ? "border-accent/50 bg-accent/10 text-accent"
+                : "border-line bg-canvas/60 text-muted hover:border-accent/50 hover:text-ink"
+            }`}
+          >
+            <Gamepad2 size={15} className="shrink-0" />
+            <span className="truncate">Discord Статус</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setUpdateOpen(true)}
@@ -758,7 +982,7 @@ export function App() {
                 aria-label="Akari Home"
                 className="shrink-0 md:hidden"
               >
-                <img src="/akari-icon.svg" alt="Akari" className="h-7 w-7" />
+                <img src={brandIconSrc} alt="Akari" className="h-7 w-7 rounded-md" />
               </button>
               {selectedAnime === null && activeTab === "catalog" && (
                 <button
@@ -824,8 +1048,110 @@ export function App() {
               )}
             </div>
 
-            {/* Right Controls: Admin (staff) + Update + Refresh + Theme + Lang + Profile Avatar */}
+            {/* Right Controls: Lists(mobile) + Bell + Discord + Update + Refresh + Theme + Lang + Profile/Login */}
             <div ref={headerMenusRef} className="relative flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedAnime(null);
+                  setActiveTab("lists");
+                }}
+                title="Мои списки и закладки"
+                aria-label="Списки"
+                className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors md:hidden ${
+                  activeTab === "lists" && selectedAnime === null
+                    ? "border-accent bg-accent/20 text-accent"
+                    : "border-line bg-surface text-muted hover:border-accent/60 hover:text-ink"
+                }`}
+              >
+                <Bookmark size={14} />
+              </button>
+
+              {/* Ongoing New Episode Bell */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBellOpen((v) => !v);
+                    setThemeMenuOpen(false);
+                    setLangMenuOpen(false);
+                  }}
+                  title="Новые серии онгоингов"
+                  aria-label="Уведомления о сериях"
+                  className={`relative inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors ${
+                    trackedAlerts.length > 0
+                      ? "border-accent/60 bg-accent/15 text-accent"
+                      : "border-line bg-surface text-muted hover:border-accent/60 hover:text-ink"
+                  }`}
+                >
+                  <Bell size={14} />
+                  {trackedAlerts.length > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold tabular-nums text-accent-ink">
+                      {trackedAlerts.length}
+                    </span>
+                  )}
+                </button>
+
+                {bellOpen && (
+                  <div className="absolute right-0 top-full z-50 mt-1.5 w-72 rounded-xl border border-line bg-surface p-2.5 shadow-2xl sm:w-80">
+                    <div className="mb-2 flex items-center justify-between border-b border-line pb-2">
+                      <span className="text-xs font-bold text-ink">Новые серии</span>
+                      <button
+                        type="button"
+                        disabled={checkingBell || offlineMode}
+                        onClick={() => void runCheckTrackedEpisodes()}
+                        className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline disabled:opacity-40"
+                      >
+                        <RefreshCw size={11} className={checkingBell ? "animate-spin" : ""} />
+                        <span>Проверить</span>
+                      </button>
+                    </div>
+                    {trackedAlerts.length === 0 ? (
+                      <p className="py-4 text-center text-[11px] text-muted">
+                        Новых серий пока нет. Добавьте онгоинги в «Смотрю» и нажмите колокольчик на странице аниме.
+                      </p>
+                    ) : (
+                      <div className="max-h-64 space-y-1.5 overflow-y-auto">
+                        {trackedAlerts.map((al) => (
+                          <button
+                            key={al.anilistId}
+                            type="button"
+                            onClick={() => {
+                              setBellOpen(false);
+                              void markTrackedEpisodeSeen(
+                                al.anilistId,
+                                al.latestReleasedEpisode
+                              ).then(refreshLists);
+                              setTrackedAlerts((prev) =>
+                                prev.filter((x) => x.anilistId !== al.anilistId)
+                              );
+                              setSelectedAnime({ id: al.anilistId, autoWatch: true });
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-lg border border-line bg-canvas/70 p-2 text-left transition-colors hover:border-accent"
+                          >
+                            {al.coverImage && (
+                              <img
+                                src={al.coverImage}
+                                alt=""
+                                className="h-11 w-8 shrink-0 rounded object-cover"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-semibold text-ink">
+                                {al.titleRussian || al.titleRomaji}
+                              </p>
+                              <p className="text-[11px] text-accent">
+                                Вышла серия {al.latestReleasedEpisode}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {isStaff && (
                 <button
                   type="button"
@@ -957,21 +1283,101 @@ export function App() {
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setProfileOpen(true)}
-                title={`${userProfile.displayName} (@${userProfile.username})`}
-                className="rounded-full transition-transform hover:scale-105"
-              >
-                <UserAvatar
-                  avatarId={userProfile.avatarId}
-                  avatarDataUrl={userProfile.avatarDataUrl}
-                  displayName={userProfile.displayName}
-                  size="sm"
-                />
-              </button>
+              {userProfile ? (
+                <button
+                  type="button"
+                  onClick={() => setProfileOpen(true)}
+                  title={`${userProfile.displayName} (@${userProfile.username})`}
+                  className="rounded-full transition-transform hover:scale-105"
+                >
+                  <UserAvatar
+                    avatarId={userProfile.avatarId}
+                    avatarDataUrl={userProfile.avatarDataUrl}
+                    displayName={userProfile.displayName}
+                    size="sm"
+                  />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+                >
+                  <LogIn size={13} />
+                  <span>Войти</span>
+                </button>
+              )}
             </div>
           </header>
+
+          {/* Auto-Updater Available Banner (non-blocking, 1-click jump to install) */}
+          {availableUpdate?.hasUpdate && !updateBannerDismissed && (
+            <div className="flex items-center justify-between gap-2 border-b border-accent/40 bg-accent/15 px-3.5 py-2 text-xs text-ink sm:px-5">
+              <div className="flex min-w-0 items-center gap-2">
+                <ArrowDownToLine size={14} className="shrink-0 text-accent" />
+                <span className="truncate font-semibold">
+                  Вышла новая версия Akari v{availableUpdate.latestVersion}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUpdateOpen(true)}
+                  className="rounded-md bg-accent px-2.5 py-1 text-[11px] font-bold text-accent-ink hover:bg-accent-strong"
+                >
+                  Обновить
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUpdateBannerDismissed(true)}
+                  aria-label="Скрыть уведомление об обновлении"
+                  className="text-muted hover:text-ink"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Live Room Invite Toast Banner (1-click join friend's room/stream!) */}
+          {roomInvites.length > 0 && userProfile && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs text-ink sm:px-5">
+              <div className="flex min-w-0 items-center gap-2">
+                <UserAvatar avatarId={roomInvites[0].fromAvatarId} size="xs" />
+                <span className="truncate">
+                  <strong>{roomInvites[0].fromName}</strong> зовёт в{" "}
+                  {roomInvites[0].kind === "stream" ? "стрим" : "комнату"} «
+                  {roomInvites[0].roomTitle}»
+                  {roomInvites[0].animeTitle ? ` (${roomInvites[0].animeTitle})` : ""}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const inv = roomInvites[0];
+                    void dismissRoomInvite(userProfile.uid, inv.id);
+                    setSelectedAnime(null);
+                    setPendingJoinRoomId(inv.roomId);
+                    setActiveTab("rooms");
+                  }}
+                  className="rounded-md bg-accent px-3 py-1 text-[11px] font-bold text-accent-ink hover:bg-accent-strong"
+                >
+                  Войти
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void dismissRoomInvite(userProfile.uid, roomInvites[0].id)
+                  }
+                  aria-label="Отклонить приглашение"
+                  className="text-muted hover:text-ink"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Creator Global Announcement Banner */}
           {announcement?.active && announcement.text && !annDismissed && (
@@ -1000,7 +1406,19 @@ export function App() {
               offlineMode={offlineMode}
               autoWatch={selectedAnime.autoWatch}
               profile={userProfile}
+              listItem={
+                userLists.find((x) => x.anilistId === selectedAnime.id) ?? null
+              }
+              onUpsertListItem={handleUpsertListItem}
+              onRemoveListItem={handleRemoveListItem}
+              onRequestAuth={() => setAuthModalOpen(true)}
+              onPresenceHint={handlePresenceHint}
               onStartWatchParty={(payload) => {
+                if (!userProfile) {
+                  setAuthModalOpen(true);
+                  notify("Войдите в аккаунт, чтобы создать комнату с другом.");
+                  return;
+                }
                 setPendingPartyAnime(payload);
                 setSelectedAnime(null);
                 setActiveTab("rooms");
@@ -1013,6 +1431,23 @@ export function App() {
                   `${t.addToQueue}: ${item.anime.titleRussian || item.anime.titleRomaji} (${t.epShort} ${item.episode})`,
                   "info"
                 );
+              }}
+              onNotify={notify}
+            />
+          ) : activeTab === "lists" ? (
+            <ListsView
+              items={userLists}
+              lang={lang}
+              onSelectAnime={(id) => setSelectedAnime({ id })}
+              onUpsertItem={handleUpsertListItem}
+              onRemoveItem={handleRemoveListItem}
+              onImported={async (importedItems) => {
+                refreshLists();
+                if (userProfile) {
+                  for (const it of importedItems.slice(0, 80)) {
+                    void pushUserListToCloud(userProfile.uid, it);
+                  }
+                }
               }}
               onNotify={notify}
             />
@@ -1053,22 +1488,47 @@ export function App() {
               onRetry={() => void loadShowcase(true, false)}
             />
           ) : activeTab === "rooms" ? (
-            <Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center p-16 text-muted">
-                  <Loader2 size={24} className="animate-spin text-accent" />
-                </div>
-              }
-            >
-              <WatchTogetherView
-                profile={userProfile}
-                emailVerified={authEmailVerified}
-                initialRoomAnime={pendingPartyAnime}
-                onClearInitialAnime={() => setPendingPartyAnime(null)}
-                onNotify={notify}
-              />
-            </Suspense>
-          ) : activeTab === "moderation" && isStaff ? (
+            userProfile ? (
+              <Suspense
+                fallback={
+                  <div className="flex flex-1 items-center justify-center p-16 text-muted">
+                    <Loader2 size={24} className="animate-spin text-accent" />
+                  </div>
+                }
+              >
+                <WatchTogetherView
+                  profile={userProfile}
+                  emailVerified={authEmailVerified}
+                  friends={friends}
+                  pendingJoinRoomId={pendingJoinRoomId}
+                  onClearPendingJoin={() => setPendingJoinRoomId(null)}
+                  onPresenceHint={handlePresenceHint}
+                  initialRoomAnime={pendingPartyAnime}
+                  onClearInitialAnime={() => setPendingPartyAnime(null)}
+                  onNotify={notify}
+                />
+              </Suspense>
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+                <Users size={36} className="text-accent" />
+                <h2 className="text-lg font-bold text-ink">
+                  Совместный просмотр и друзья
+                </h2>
+                <p className="max-w-sm text-xs text-muted">
+                  Войдите в аккаунт Akari, чтобы создавать комнаты, стримы, добавлять друзей и
+                  общаться голосом.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+                >
+                  <LogIn size={14} />
+                  <span>Войти или зарегистрироваться</span>
+                </button>
+              </div>
+            )
+          ) : activeTab === "moderation" && isStaff && userProfile ? (
             <Suspense
               fallback={
                 <div className="flex flex-1 items-center justify-center p-16 text-muted">
@@ -1327,10 +1787,37 @@ export function App() {
             userEmail={authUserEmail}
             emailVerified={authEmailVerified}
             appVersion={appVersion}
+            appIcon={appIcon}
+            onSelectAppIcon={(id) => void handleSelectAppIcon(id)}
+            onOpenDiscordStudio={() => setDiscordOpen(true)}
             onClose={() => setProfileOpen(false)}
             onUpdated={setUserProfile}
             onNotify={notify}
           />
+        )}
+
+        {discordOpen && (
+          <DiscordRpcModal
+            isCreator={userProfile?.role === "creator"}
+            onClose={() => setDiscordOpen(false)}
+            onConfigSaved={(cfg) => setDiscordConfig(cfg)}
+            onNotify={notify}
+          />
+        )}
+
+        {authModalOpen && !userProfile && (
+          <div className="fixed inset-0 z-50 overflow-y-auto bg-canvas/95">
+            <AuthGateScreen
+              appVersion={appVersion}
+              onClose={() => setAuthModalOpen(false)}
+              onAuthenticated={(prof) => {
+                setUserProfile(prof);
+                setAuthModalOpen(false);
+                setGuestMode(false);
+                localStorage.removeItem("akari_guest_mode");
+              }}
+            />
+          </div>
         )}
 
         {updateOpen && (
@@ -1339,7 +1826,10 @@ export function App() {
             onClose={() => setUpdateOpen(false)}
             onUpdateFound={setAvailableUpdate}
             onNotify={notify}
-            onHistoryRestored={refreshHistory}
+            onHistoryRestored={() => {
+              refreshHistory();
+              refreshLists();
+            }}
           />
         )}
 

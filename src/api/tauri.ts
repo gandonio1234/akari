@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AnimeDetail,
   AnimeLookup,
+  AppIconId,
   CatalogFilter,
   CatalogResponse,
   CharacterSummary,
@@ -10,9 +11,13 @@ import type {
   CinemaStreamOption,
   CinemaSummary,
   CustomSourceConfig,
+  DiscordPresenceInput,
+  DiscordRpcConfig,
+  DiscordRpcStatus,
   DownloadTask,
   EnqueueDownloadRequest,
   EpisodeProgress,
+  ExternalImportResult,
   HomeShowcase,
   LocalMediaItem,
   MangaDetail,
@@ -23,10 +28,12 @@ import type {
   PlayerKind,
   PlayerLaunchResult,
   SearchSuggestion,
+  TrackedEpisodeAlert,
   UpdateDownloadResult,
   UpdateInfo,
   UpdateProgress,
   UpdaterConfig,
+  UserListItem,
   VoiceoverInfo,
   WatchProgress,
 } from "../types/anime";
@@ -317,4 +324,73 @@ export async function exportUserBackup(extraJson?: string): Promise<string> {
 
 export async function importUserBackup(jsonContent: string): Promise<number> {
   return invoke<number>("import_user_backup", { jsonContent });
+}
+
+// --- Bookmarks / Lists / Ongoing Tracker ---
+
+export async function loadUserLists(status?: string | null): Promise<UserListItem[]> {
+  return invoke<UserListItem[]>("get_user_lists", { status: status ?? null });
+}
+
+export async function upsertUserListItem(item: UserListItem): Promise<void> {
+  return invoke<void>("upsert_user_list", { item });
+}
+
+export async function removeUserListItem(anilistId: number): Promise<void> {
+  return invoke<void>("remove_user_list", { anilistId });
+}
+
+export async function markTrackedEpisodeSeen(anilistId: number, episode: number): Promise<void> {
+  return invoke<void>("mark_tracked_episode_seen", { anilistId, episode });
+}
+
+export async function importExternalList(
+  source: "shikimori" | "anilist",
+  username: string
+): Promise<ExternalImportResult> {
+  return invoke<ExternalImportResult>("import_external_list", { source, username });
+}
+
+export async function checkTrackedUpdates(): Promise<TrackedEpisodeAlert[]> {
+  return invoke<TrackedEpisodeAlert[]>("check_tracked_updates");
+}
+
+// --- Discord Rich Presence Studio ---
+
+export async function getDiscordRpcConfig(): Promise<DiscordRpcConfig> {
+  return invoke<DiscordRpcConfig>("get_discord_rpc_config");
+}
+
+export async function saveDiscordRpcConfig(
+  config: DiscordRpcConfig
+): Promise<DiscordRpcConfig> {
+  return invoke<DiscordRpcConfig>("save_discord_rpc_config", { config });
+}
+
+export async function getDiscordRpcStatus(): Promise<DiscordRpcStatus> {
+  return invoke<DiscordRpcStatus>("get_discord_rpc_status");
+}
+
+export async function setDiscordPresence(
+  input: DiscordPresenceInput
+): Promise<DiscordRpcStatus> {
+  return invoke<DiscordRpcStatus>("set_discord_presence", { input });
+}
+
+export async function applyDiscordCustomNow(): Promise<DiscordRpcStatus> {
+  return invoke<DiscordRpcStatus>("apply_discord_custom_now");
+}
+
+export async function clearDiscordPresence(): Promise<DiscordRpcStatus> {
+  return invoke<DiscordRpcStatus>("clear_discord_presence");
+}
+
+// --- Custom App Icon ---
+
+export async function getAppIcon(): Promise<AppIconId> {
+  return invoke<AppIconId>("get_app_icon");
+}
+
+export async function setAppIconNative(iconId: AppIconId): Promise<AppIconId> {
+  return invoke<AppIconId>("set_app_icon", { iconId });
 }

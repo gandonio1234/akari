@@ -9,7 +9,8 @@ use crate::api::jikan::JikanClient;
 use crate::api::shikimori::{ShikimoriClient, ShikimoriLocalized};
 use crate::cache::{SqliteCache, DEFAULT_TTL_SECS};
 use crate::models::{
-    AnimeDetail, CatalogFilter, CatalogResponse, CharacterSummary, HomeShowcase, SearchSuggestion,
+    AnimeDetail, CatalogFilter, CatalogResponse, CharacterSummary, ExternalImportResult,
+    HomeShowcase, SearchSuggestion, TrackedEpisodeAlert, UserListItem,
 };
 use futures_util::future::join_all;
 use reqwest::Client;
@@ -284,5 +285,139 @@ impl CatalogService {
         let fetched = self.shikimori.fetch_russian_info(mal_id).await?;
         let _ = self.cache.set(&key, &fetched, DEFAULT_TTL_SECS * 7);
         Some(fetched)
+    }
+
+    pub async fn import_external_list(
+        &self,
+        source: &str,
+        username: &str,
+    ) -> Result<ExternalImportResult, String> {
+        let clean_user = username.trim();
+        if clean_user.is_empty() {
+            return Err("Введите имя пользователя.".into());
+        }
+
+        let items: Vec<UserListItem> = match source {
+            "anilist" => self
+                .anilist
+                .fetch_user_anime_list(clean_user)
+                .await
+                .map_err(|e| format!("Не удалось загрузить список AniList: {e}"))?,
+            "shikimori" => {
+                let rates = self.shikimori.fetch_user_anime_rates(clean_user).await?;
+                if rates.is_empty() {
+                    return Ok(ExternalImportResult {
+                        source: "shikimori".into(),
+                        username: clean_user.into(),
+                        imported: 0,
+                        total_found: 0,
+                        items: Vec::new(),
+                    });
+                }
+                let mal_ids: Vec<i64> = rates.iter().map(|r| r.mal_id).collect();
+                let resolved = self
+                    .anilist
+                    .resolve_mal_ids_to_anilist(&mal_ids)
+                    .await
+                    .map_err(|e| format!("Не удалось сопоставить тайтлы Shikimori с AniList: {e}"))?;
+                let now = SqliteCache::now_epoch();
+                rates
+                    .into_iter()
+                    .filter_map(|r| {
+                        let (anilist_id, romaji, cover, total_eps, avg_score, releasing) =
+                            resolved.get(&r.mal_id)?.clone();
+                        Some(UserListItem {
+                            anilist_id,
+                            mal_id: Some(r.mal_id),
+                            title_romaji: romaji,
+                            title_russian: r.russian_title,
+                            cover_image: cover,
+                            status: r.status.clone(),
+                            favorite: false,
+                            track_episodes: r.status == "watching" && releasing,
+                            last_known_episode: r.episodes_watched.max(0),
+                            total_episodes: total_eps,
+                            average_score: avg_score,
+                            updated_at: now,
+                        })
+                    })
+                    .collect()
+            }
+            _ => return Err("Поддерживаются только источники «shikimori» и «anilist».".into()),
+        };
+
+        let total_found = items.len();
+        let mut imported = 0usize;
+        for item in &items {
+            if self.cache.upsert_user_list_item(item).is_ok() {
+                imported += 1;
+            }
+        }
+
+        Ok(ExternalImportResult {
+            source: source.to_string(),
+            username: clean_user.to_string(),
+            imported,
+            total_found,
+            items,
+        })
+    }
+
+    pub async fn check_tracked_updates(&self) -> Result<Vec<TrackedEpisodeAlert>, String> {
+        let all = self.cache.list_user_lists(None).map_err(|e| e.to_string())?;
+        let tracked: Vec<UserListItem> = all
+            .into_iter()
+            .filter(|it| it.track_episodes || it.status == "watching")
+            .take(40)
+            .collect();
+        if tracked.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let ids: Vec<i64> = tracked.iter().map(|it| it.anilist_id).collect();
+        let cache_key = SqliteCache::make_key("tracked_airing_v1", &ids).ok();
+        let status_map = if let Some(ref k) = cache_key {
+            if let Ok(Some(cached)) = self.cache.get(k) {
+                cached
+            } else {
+                let fetched = self
+                    .anilist
+                    .fetch_airing_status_batch(&ids)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let _ = self.cache.set(k, &fetched, 10 * 60);
+                fetched
+            }
+        } else {
+            self.anilist
+                .fetch_airing_status_batch(&ids)
+                .await
+                .map_err(|e| e.to_string())?
+        };
+
+        let mut alerts = Vec::new();
+        for item in tracked {
+            let Some((total_eps, next_ep, next_at, status)) = status_map.get(&item.anilist_id) else {
+                continue;
+            };
+            let latest_released = match (next_ep, total_eps, status.as_deref()) {
+                (Some(n), _, _) if *n > 1 => n - 1,
+                (None, Some(tot), Some("FINISHED")) => *tot,
+                _ => continue,
+            };
+            if latest_released > item.last_known_episode {
+                alerts.push(TrackedEpisodeAlert {
+                    anilist_id: item.anilist_id,
+                    title_romaji: item.title_romaji,
+                    title_russian: item.title_russian,
+                    cover_image: item.cover_image,
+                    latest_released_episode: latest_released,
+                    last_known_episode: item.last_known_episode,
+                    next_episode: *next_ep,
+                    next_airing_at: *next_at,
+                });
+            }
+        }
+        Ok(alerts)
     }
 }

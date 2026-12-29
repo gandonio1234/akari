@@ -1,5 +1,6 @@
 pub mod api;
 pub mod cache;
+pub mod discord_rpc;
 pub mod dns;
 pub mod models;
 pub mod offline;
@@ -12,12 +13,16 @@ use crate::api::cinema::CinemaService;
 use crate::api::mangadex::MangaDexService;
 use crate::api::CatalogService;
 use crate::cache::SqliteCache;
+use crate::discord_rpc::{
+    DiscordPresenceInput, DiscordRpcConfig, DiscordRpcService, DiscordRpcStatus,
+};
 use crate::models::{
     AnimeDetail, AnimeLookup, CatalogFilter, CatalogResponse, CharacterSummary, CinemaAddonConfig,
     CinemaDetail, CinemaStreamOption, CinemaSummary, CustomSourceConfig, DownloadTask,
-    EnqueueDownloadRequest, EpisodeProgress, HomeShowcase, LocalMediaItem, MangaDetail,
-    MangaProgress, MangaSummary, PlayEpisodeRequest, PlayerKind, PlayerLaunchResult,
-    SearchSuggestion, StreamKind, StreamResult, VoiceoverInfo, WatchProgress,
+    EnqueueDownloadRequest, EpisodeProgress, ExternalImportResult, HomeShowcase, LocalMediaItem,
+    MangaDetail, MangaProgress, MangaSummary, PlayEpisodeRequest, PlayerKind, PlayerLaunchResult,
+    SearchSuggestion, StreamKind, StreamResult, TrackedEpisodeAlert, UserListItem, VoiceoverInfo,
+    WatchProgress,
 };
 use crate::offline::OfflineManager;
 use crate::player::{MpvCommand, PlayerManager};
@@ -43,8 +48,32 @@ pub struct AppState {
     pub player: PlayerManager,
     pub offline: Arc<OfflineManager>,
     pub updater: Arc<UpdaterService>,
+    pub discord: Arc<DiscordRpcService>,
     pub data_dir: std::path::PathBuf,
     pub proxy_port: u16,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn embedded_app_icon_bytes(icon_id: &str) -> &'static [u8] {
+    match icon_id {
+        "kaneki" => include_bytes!("../icons/variants/icon-kaneki.png"),
+        "gojo" => include_bytes!("../icons/variants/icon-gojo.png"),
+        "emerald" => include_bytes!("../icons/variants/icon-emerald.png"),
+        "sakura" => include_bytes!("../icons/variants/icon-sakura.png"),
+        "obsidian" => include_bytes!("../icons/variants/icon-obsidian.png"),
+        _ => include_bytes!("../icons/variants/icon-classic.png"),
+    }
+}
+
+fn normalize_icon_id(icon_id: &str) -> &'static str {
+    match icon_id.trim().to_lowercase().as_str() {
+        "kaneki" => "kaneki",
+        "gojo" => "gojo",
+        "emerald" => "emerald",
+        "sakura" => "sakura",
+        "obsidian" => "obsidian",
+        _ => "classic",
+    }
 }
 
 #[tauri::command]
@@ -607,6 +636,151 @@ async fn import_user_backup(
         .map_err(|e| e.to_string())
 }
 
+// ================= BOOKMARKS / LISTS / ONGOING TRACKER =================
+
+#[tauri::command]
+async fn get_user_lists(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<Vec<UserListItem>, String> {
+    state
+        .cache
+        .list_user_lists(status.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn upsert_user_list(
+    state: State<'_, AppState>,
+    item: UserListItem,
+) -> Result<(), String> {
+    state
+        .cache
+        .upsert_user_list_item(&item)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn remove_user_list(
+    state: State<'_, AppState>,
+    anilist_id: i64,
+) -> Result<(), String> {
+    state
+        .cache
+        .remove_user_list_item(anilist_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn mark_tracked_episode_seen(
+    state: State<'_, AppState>,
+    anilist_id: i64,
+    episode: i32,
+) -> Result<(), String> {
+    state
+        .cache
+        .mark_tracked_episode_seen(anilist_id, episode)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_external_list(
+    state: State<'_, AppState>,
+    source: String,
+    username: String,
+) -> Result<ExternalImportResult, String> {
+    state.catalog.import_external_list(&source, &username).await
+}
+
+#[tauri::command]
+async fn check_tracked_updates(
+    state: State<'_, AppState>,
+) -> Result<Vec<TrackedEpisodeAlert>, String> {
+    state.catalog.check_tracked_updates().await
+}
+
+// ================= DISCORD RICH PRESENCE STUDIO =================
+
+#[tauri::command]
+async fn get_discord_rpc_config(state: State<'_, AppState>) -> Result<DiscordRpcConfig, String> {
+    Ok(state.discord.get_config())
+}
+
+#[tauri::command]
+async fn save_discord_rpc_config(
+    state: State<'_, AppState>,
+    config: DiscordRpcConfig,
+) -> Result<DiscordRpcConfig, String> {
+    let discord = Arc::clone(&state.discord);
+    tauri::async_runtime::spawn_blocking(move || discord.save_config(config))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_discord_rpc_status(state: State<'_, AppState>) -> Result<DiscordRpcStatus, String> {
+    Ok(state.discord.get_status())
+}
+
+#[tauri::command]
+async fn set_discord_presence(
+    state: State<'_, AppState>,
+    input: DiscordPresenceInput,
+) -> Result<DiscordRpcStatus, String> {
+    let discord = Arc::clone(&state.discord);
+    tauri::async_runtime::spawn_blocking(move || discord.set_presence(input))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn apply_discord_custom_now(state: State<'_, AppState>) -> Result<DiscordRpcStatus, String> {
+    let discord = Arc::clone(&state.discord);
+    tauri::async_runtime::spawn_blocking(move || discord.apply_custom_now())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clear_discord_presence(state: State<'_, AppState>) -> Result<DiscordRpcStatus, String> {
+    let discord = Arc::clone(&state.discord);
+    tauri::async_runtime::spawn_blocking(move || discord.clear_presence())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ================= CUSTOM APP ICON SWITCHER =================
+
+#[tauri::command]
+fn get_app_icon(state: State<'_, AppState>) -> Result<String, String> {
+    let p = state.data_dir.join("app_icon.txt");
+    let raw = std::fs::read_to_string(p).unwrap_or_else(|_| "classic".into());
+    Ok(normalize_icon_id(&raw).to_string())
+}
+
+#[tauri::command]
+fn set_app_icon(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    icon_id: String,
+) -> Result<String, String> {
+    let norm = normalize_icon_id(&icon_id);
+    let _ = std::fs::create_dir_all(&state.data_dir);
+    let _ = std::fs::write(state.data_dir.join("app_icon.txt"), norm);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let bytes = embedded_app_icon_bytes(norm);
+        if let Ok(img) = tauri::image::Image::from_bytes(bytes) {
+            let _ = window.set_icon(img);
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = window;
+    }
+    Ok(norm.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -621,6 +795,8 @@ pub fn run() {
             _ => tauri::webview::PermissionResponse::Default,
         })
         .setup(|app| {
+            crate::updater::cleanup_old_windows_binary();
+
             let cache_dir = app
                 .path()
                 .app_cache_dir()
@@ -660,6 +836,7 @@ pub fn run() {
                 .expect("failed to start local media proxy");
 
             let updater = Arc::new(UpdaterService::new(http.clone(), &data_dir, &cache_dir));
+            let discord = Arc::new(DiscordRpcService::new(&data_dir));
             let catalog = CatalogService::new(http.clone(), Arc::clone(&cache));
             let manga = MangaDexService::new(http.clone(), Arc::clone(&cache), proxy_port);
             let cinema = CinemaService::new(
@@ -681,6 +858,23 @@ pub fn run() {
                 proxy_port,
             );
 
+            // Restore user's chosen custom window/taskbar icon on desktop
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                if let Ok(saved_icon) = std::fs::read_to_string(data_dir.join("app_icon.txt")) {
+                    let norm = normalize_icon_id(&saved_icon);
+                    if norm != "classic" {
+                        if let Some(win) = app.get_webview_window("main") {
+                            if let Ok(img) =
+                                tauri::image::Image::from_bytes(embedded_app_icon_bytes(norm))
+                            {
+                                let _ = win.set_icon(img);
+                            }
+                        }
+                    }
+                }
+            }
+
             app.manage(AppState {
                 catalog,
                 manga,
@@ -690,6 +884,7 @@ pub fn run() {
                 player,
                 offline,
                 updater,
+                discord,
                 data_dir,
                 proxy_port,
             });
@@ -737,6 +932,20 @@ pub fn run() {
             toggle_window_fullscreen,
             export_user_backup,
             import_user_backup,
+            get_user_lists,
+            upsert_user_list,
+            remove_user_list,
+            mark_tracked_episode_seen,
+            import_external_list,
+            check_tracked_updates,
+            get_discord_rpc_config,
+            save_discord_rpc_config,
+            get_discord_rpc_status,
+            set_discord_presence,
+            apply_discord_custom_now,
+            clear_discord_presence,
+            get_app_icon,
+            set_app_icon,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Akari");

@@ -3,8 +3,12 @@ import { motion } from "framer-motion";
 import {
   AlertCircle,
   ArrowLeft,
+  Bell,
+  BellOff,
+  Bookmark,
   Check,
   Download,
+  Heart,
   Layers,
   ListPlus,
   Loader2,
@@ -42,6 +46,8 @@ import {
   type EpisodeProgress,
   type PlayerKind,
   type StreamResult,
+  type UserListItem,
+  type UserListStatus,
   type VoiceoverInfo,
   type WatchQueueItem,
 } from "../types/anime";
@@ -59,6 +65,16 @@ interface AnimePageProps {
   offlineMode: boolean;
   autoWatch?: boolean;
   profile?: AkariUserProfile | null;
+  listItem?: UserListItem | null;
+  onUpsertListItem?: (item: UserListItem) => Promise<void>;
+  onRemoveListItem?: (anilistId: number) => Promise<void>;
+  onRequestAuth?: () => void;
+  onPresenceHint?: (hint: {
+    details: string;
+    state?: string;
+    largeImage?: string | null;
+    activityType?: number;
+  }) => void;
   onStartWatchParty?: (payload: {
     anilistId: number;
     malId: number | null;
@@ -92,6 +108,11 @@ export function AnimePage({
   offlineMode,
   autoWatch = false,
   profile,
+  listItem,
+  onUpsertListItem,
+  onRemoveListItem,
+  onRequestAuth,
+  onPresenceHint,
   onStartWatchParty,
   onBack,
   onNavigateAnime,
@@ -143,6 +164,23 @@ export function AnimePage({
     }, 60);
     return () => window.clearTimeout(id);
   }, [activeStream]);
+
+  function makeBaseListItem(status: UserListStatus): UserListItem {
+    return {
+      anilistId: detail!.id,
+      malId: detail!.idMal,
+      titleRomaji: detail!.title.romaji,
+      titleRussian: detail!.title.russian,
+      coverImage: detail!.coverImage,
+      status,
+      favorite: listItem?.favorite ?? false,
+      trackEpisodes: listItem?.trackEpisodes ?? (detail!.status === "RELEASING" && status === "watching"),
+      lastKnownEpisode: Math.max(listItem?.lastKnownEpisode ?? 0, Math.floor(selectedEpisode || 0)),
+      totalEpisodes: detail!.episodes,
+      averageScore: detail!.averageScore,
+      updatedAt: Math.floor(Date.now() / 1000),
+    };
+  }
 
   const isMobile =
     typeof navigator !== "undefined" &&
@@ -312,6 +350,27 @@ export function AnimePage({
       voiceovers[0],
     [voiceovers, filteredVoiceovers, selectedVoId]
   );
+
+  // Update Discord Rich Presence hint when viewing or watching an anime
+  useEffect(() => {
+    if (!detail || !onPresenceHint) return;
+    const title = pickDisplayTitle(detail.title, lang);
+    if (activeStream) {
+      onPresenceHint({
+        details: title,
+        state: `Серия ${selectedEpisode} · ${activeVoiceover?.name || "Akari"}`,
+        largeImage: detail.coverImage,
+        activityType: 3,
+      });
+    } else {
+      onPresenceHint({
+        details: title,
+        state: "Выбирает серию в Akari",
+        largeImage: detail.coverImage,
+        activityType: 3,
+      });
+    }
+  }, [detail?.id, activeStream?.url, selectedEpisode, activeVoiceover?.name, lang, onPresenceHint]);
 
   const activeEpisodeObj = useMemo(
     () =>
@@ -671,6 +730,88 @@ export function AnimePage({
                       : `${t.watchNow} · ${t.epShort} ${selectedEpisode}`}
                   </span>
                 </button>
+
+                {/* Bookmarks / Status + Favorite + Ongoing Tracker */}
+                {onUpsertListItem && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <div className="relative inline-flex items-center">
+                      <Bookmark
+                        size={13}
+                        className={`pointer-events-none absolute left-2.5 ${
+                          listItem ? "fill-accent text-accent" : "text-muted"
+                        }`}
+                      />
+                      <select
+                        aria-label="Статус в списке"
+                        value={listItem?.status ?? ""}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (!val) {
+                            void onRemoveListItem?.(detail.id);
+                          } else {
+                            void onUpsertListItem(makeBaseListItem(val as UserListStatus));
+                          }
+                        }}
+                        className={`rounded-lg border py-2.5 pl-7 pr-3 text-xs font-semibold transition-colors focus:border-accent focus:outline-none ${
+                          listItem
+                            ? "border-accent/60 bg-accent/15 text-accent"
+                            : "border-line bg-surface text-ink hover:border-accent"
+                        }`}
+                      >
+                        <option value="">В список</option>
+                        <option value="watching">Смотрю</option>
+                        <option value="planned">В планах</option>
+                        <option value="completed">Просмотрено</option>
+                        <option value="dropped">Брошено</option>
+                      </select>
+                    </div>
+
+                    <button
+                      type="button"
+                      title={listItem?.favorite ? "Убрать из избранного" : "Добавить в избранное"}
+                      onClick={() =>
+                        void onUpsertListItem({
+                          ...makeBaseListItem(listItem?.status ?? "watching"),
+                          favorite: !listItem?.favorite,
+                        })
+                      }
+                      className={`inline-flex items-center justify-center rounded-lg border p-2.5 transition-colors ${
+                        listItem?.favorite
+                          ? "border-rosewarn/60 bg-rosewarn/15 text-rosewarn"
+                          : "border-line bg-surface text-muted hover:border-accent hover:text-ink"
+                      }`}
+                    >
+                      <Heart
+                        size={14}
+                        className={listItem?.favorite ? "fill-current" : ""}
+                      />
+                    </button>
+
+                    {(detail.status === "RELEASING" || listItem?.trackEpisodes) && (
+                      <button
+                        type="button"
+                        title={
+                          listItem?.trackEpisodes
+                            ? "Отписаться от уведомлений о новых сериях"
+                            : "Уведомлять о выходе новых серий"
+                        }
+                        onClick={() =>
+                          void onUpsertListItem({
+                            ...makeBaseListItem(listItem?.status ?? "watching"),
+                            trackEpisodes: !listItem?.trackEpisodes,
+                          })
+                        }
+                        className={`inline-flex items-center justify-center rounded-lg border p-2.5 transition-colors ${
+                          listItem?.trackEpisodes
+                            ? "border-accent/60 bg-accent/15 text-accent"
+                            : "border-line bg-surface text-muted hover:border-accent hover:text-ink"
+                        }`}
+                      >
+                        {listItem?.trackEpisodes ? <Bell size={14} /> : <BellOff size={14} />}
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {activeVoiceover && (
                   <>
@@ -1353,17 +1494,16 @@ export function AnimePage({
           )}
         </section>
 
-        {/* Community Reviews with Spoiler Blur */}
-        {profile && (
-          <ReviewsSection
-            targetType="anime"
-            targetId={String(detail.id)}
-            targetTitle={displayTitle}
-            targetCover={detail.coverImage}
-            profile={profile}
-            onNotify={onNotify}
-          />
-        )}
+        {/* Community Reviews with Spoiler Blur (readable by Guests too!) */}
+        <ReviewsSection
+          targetType="anime"
+          targetId={String(detail.id)}
+          targetTitle={displayTitle}
+          targetCover={detail.coverImage}
+          profile={profile ?? null}
+          onRequestAuth={onRequestAuth}
+          onNotify={onNotify}
+        />
       </div>
     </motion.div>
   );

@@ -12,6 +12,7 @@ import {
   Settings2,
   ShieldCheck,
   UserPlus,
+  X,
 } from "lucide-react";
 import {
   loginWithEmailOrUsername,
@@ -34,11 +35,15 @@ import type { AkariUserProfile } from "../cloud/types";
 interface AuthGateScreenProps {
   appVersion: string;
   onAuthenticated: (profile: AkariUserProfile) => void;
+  onContinueAsGuest?: () => void;
+  onClose?: () => void;
 }
 
 export function AuthGateScreen({
   appVersion,
   onAuthenticated,
+  onContinueAsGuest,
+  onClose,
 }: AuthGateScreenProps) {
   const [mode, setMode] = useState<"login" | "register" | "reset">("login");
   const [identifier, setIdentifier] = useState("");
@@ -197,7 +202,17 @@ export function AuthGateScreen({
 
   return (
     <div className="safe-top safe-bottom flex min-h-screen w-screen items-center justify-center overflow-y-auto bg-canvas px-4 pb-16 pt-6 text-ink">
-      <div className="w-full max-w-md space-y-5">
+      <div className="relative w-full max-w-md space-y-5">
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрыть окно входа"
+            className="absolute right-0 top-0 rounded-lg border border-line bg-surface p-2 text-muted hover:border-accent hover:text-ink"
+          >
+            <X size={16} />
+          </button>
+        )}
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center">
           <img src="/akari-icon.svg" alt="Akari" className="mb-3 h-14 w-14" />
@@ -530,6 +545,22 @@ export function AuthGateScreen({
               </div>
             </form>
           )}
+
+          {onContinueAsGuest && (
+            <div className="mt-4 border-t border-line pt-3.5">
+              <button
+                type="button"
+                onClick={onContinueAsGuest}
+                className="flex w-full items-center justify-center rounded-lg border border-line bg-canvas py-2 text-xs font-medium text-muted transition-colors hover:border-accent/60 hover:text-ink"
+              >
+                Продолжить без аккаунта (Гость)
+              </button>
+              <p className="mt-1.5 text-center text-[10px] text-muted">
+                Аниме, манга, кино и закладки работают сразу. Войти можно позже для
+                облачной синхронизации и комнат с друзьями.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Security Note + Optional Firebase Config Override */}
@@ -574,6 +605,22 @@ export function AuthGateScreen({
               >
                 Подключить облако
               </button>
+            </div>
+          )}
+
+          {onContinueAsGuest && (
+            <div className="mt-4 border-t border-line pt-3.5">
+              <button
+                type="button"
+                onClick={onContinueAsGuest}
+                className="flex w-full items-center justify-center rounded-lg border border-line bg-canvas py-2 text-xs font-medium text-muted transition-colors hover:border-accent/60 hover:text-ink"
+              >
+                Продолжить без аккаунта (Гость)
+              </button>
+              <p className="mt-1.5 text-center text-[10px] text-muted">
+                Аниме, манга, кино и закладки работают сразу. Войти можно позже для
+                облачной синхронизации и комнат с друзьями.
+              </p>
             </div>
           )}
         </div>

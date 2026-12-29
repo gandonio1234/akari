@@ -54,7 +54,7 @@ export function UpdateModal({
   onNotify,
   onHistoryRestored,
 }: UpdateModalProps) {
-  const [version, setVersion] = useState<string>("4.6.0");
+  const [version, setVersion] = useState<string>("5.2.0");
   const [info, setInfo] = useState<UpdateInfo | null>(initialInfo);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [checking, setChecking] = useState(false);
@@ -87,6 +87,20 @@ export function UpdateModal({
     void getUpdaterConfig()
       .then((cfg) => setConfig(cfg))
       .catch(() => {});
+    const w = window as unknown as {
+      __akariInstallError?: (msg: string) => void;
+    };
+    w.__akariInstallError = (msg: string) => {
+      setErrorMsg(msg);
+      onNotify(msg, "error");
+    };
+    if (!initialInfo) {
+      void handleCheck();
+    }
+    return () => {
+      delete w.__akariInstallError;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -337,7 +351,7 @@ export function UpdateModal({
                   </button>
                 )}
                 {(result.action === "linux_replaced" ||
-                  result.action === "windows_swap") && (
+                  result.action === "windows_replaced") && (
                   <button
                     type="button"
                     onClick={() => void restartApp()}

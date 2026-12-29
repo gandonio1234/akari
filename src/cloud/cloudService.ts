@@ -30,13 +30,15 @@ import {
   where,
   type Unsubscribe,
 } from "firebase/firestore";
-import type { MangaProgress, WatchProgress } from "../types/anime";
+import type { MangaProgress, UserListItem, WatchProgress } from "../types/anime";
 import { detectPlatform, getCloudHandle, getOrCreateDeviceId } from "./firebase";
 import { CREATOR_UID } from "./firebaseConfig";
 import type {
   AkariAnnouncement,
+  AkariFriend,
   AkariInstallRecord,
   AkariReview,
+  AkariRoomInvite,
   AkariUserProfile,
   RoomMember,
   RoomMessage,
@@ -1331,4 +1333,241 @@ export async function saveAnnouncement(ann: AkariAnnouncement): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
   await setDoc(doc(handle.db, "meta", "announcement"), ann);
+}
+
+// ================= BOOKMARKS / LISTS CLOUD SYNC (v5.2.0) =================
+
+export async function pushUserListToCloud(
+  uid: string,
+  item: UserListItem
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  const anilistId = Math.round(item.anilistId);
+  if (!Number.isFinite(anilistId) || anilistId < 1) return;
+  // Strictly matches the 11 allowed keys in firestore.rules (isValidSyncListItem)
+  const docPayload = {
+    anilistId,
+    status: (["watching", "planned", "completed", "dropped"].includes(item.status)
+      ? item.status
+      : "planned"),
+    favorite: Boolean(item.favorite),
+    trackEpisodes: Boolean(item.trackEpisodes),
+    lastKnownEpisode: Math.max(0, Math.min(10000, Math.round(item.lastKnownEpisode || 0))),
+    titleRomaji: (item.titleRomaji || "Anime").slice(0, 200),
+    titleRussian: item.titleRussian ? item.titleRussian.slice(0, 200) : null,
+    coverImage: item.coverImage && /^https?:\/\//i.test(item.coverImage) ? item.coverImage.slice(0, 2048) : null,
+    averageScore:
+      item.averageScore != null && Number.isFinite(item.averageScore)
+        ? Math.max(0, Math.min(100, Math.round(item.averageScore)))
+        : null,
+    totalEpisodes:
+      item.totalEpisodes != null && Number.isFinite(item.totalEpisodes)
+        ? Math.max(0, Math.min(10000, Math.round(item.totalEpisodes)))
+        : null,
+    updatedAt: toEpochMs(item.updatedAt),
+  };
+  await setDoc(
+    doc(handle.db, "users", uid, "sync_lists", String(anilistId)),
+    docPayload,
+    { merge: true }
+  ).catch(() => {});
+}
+
+export async function removeUserListFromCloud(
+  uid: string,
+  anilistId: number
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "users", uid, "sync_lists", String(Math.round(anilistId)))).catch(
+    () => {}
+  );
+}
+
+export async function mergeUserListsWithCloud(
+  uid: string,
+  localItems: UserListItem[],
+  saveLocalFn: (item: UserListItem) => Promise<void>
+): Promise<UserListItem[]> {
+  const handle = getCloudHandle();
+  if (!handle) return localItems;
+
+  const snap = await getDocs(collection(handle.db, "users", uid, "sync_lists")).catch(() => null);
+  if (!snap) return localItems;
+
+  const merged = new Map<number, UserListItem>();
+  for (const item of localItems) {
+    merged.set(item.anilistId, item);
+  }
+
+  for (const d of snap.docs) {
+    const raw = d.data() as UserListItem;
+    const cloud: UserListItem = {
+      ...raw,
+      malId: null,
+      updatedAt: toEpochSec(raw.updatedAt),
+    };
+    const local = merged.get(cloud.anilistId);
+    if (!local || toEpochMs(cloud.updatedAt) > toEpochMs(local.updatedAt)) {
+      merged.set(cloud.anilistId, cloud);
+      await saveLocalFn(cloud).catch(() => {});
+    }
+  }
+
+  for (const item of localItems) {
+    const cloudDoc = snap.docs.find((d) => Number(d.id) === item.anilistId);
+    const cloudData = cloudDoc?.data() as UserListItem | undefined;
+    if (!cloudData || toEpochMs(item.updatedAt) > toEpochMs(cloudData.updatedAt)) {
+      await pushUserListToCloud(uid, item);
+    }
+  }
+
+  return Array.from(merged.values()).sort(
+    (a, b) => toEpochMs(b.updatedAt) - toEpochMs(a.updatedAt)
+  );
+}
+
+// ================= FRIENDS & 1-CLICK ROOM INVITES (v5.2.0) =================
+
+export function subscribeFriends(
+  uid: string,
+  onUpdate: (friends: AkariFriend[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "users", uid, "friends"),
+    orderBy("addedAt", "desc"),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(snap.docs.map((d) => d.data() as AkariFriend));
+    },
+    () => onUpdate([])
+  );
+}
+
+export async function addFriendByUsername(
+  myUid: string,
+  rawUsername: string
+): Promise<AkariFriend> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако не подключено.");
+  const clean = normalizeUsername(rawUsername.replace(/^@+/, ""));
+  if (clean.length < 3 || clean.length > 24) {
+    throw new Error("Введите корректный ник друга (от 3 символов, без @).");
+  }
+  const uSnap = await getDoc(doc(handle.db, "usernames", clean));
+  if (!uSnap.exists() || !uSnap.data()?.uid) {
+    throw new Error(`Пользователь @${clean} не найден.`);
+  }
+  const targetUid = String(uSnap.data().uid);
+  if (targetUid === myUid) {
+    throw new Error("Нельзя добавить самого себя в друзья.");
+  }
+  const profSnap = await getDoc(doc(handle.db, "users", targetUid));
+  if (!profSnap.exists()) {
+    throw new Error(`Профиль @${clean} ещё не создан.`);
+  }
+  const prof = profSnap.data() as AkariUserProfile;
+  const friend: AkariFriend = {
+    uid: targetUid,
+    username: (prof.username || clean).slice(0, 24),
+    displayName: (prof.displayName || prof.username || clean).slice(0, 40),
+    avatarId: (prof.avatarId || "anime-gojo").slice(0, 64),
+    avatarDataUrl: prof.avatarDataUrl ?? null,
+    role: prof.role || "user",
+    addedAt: Date.now(),
+  };
+  await setDoc(doc(handle.db, "users", myUid, "friends", targetUid), friend);
+  return friend;
+}
+
+export async function removeFriend(myUid: string, friendUid: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "users", myUid, "friends", friendUid));
+}
+
+export async function fetchFriendsOnlineMap(
+  uids: string[]
+): Promise<Record<string, { online: boolean; lastSeenAt: number }>> {
+  const handle = getCloudHandle();
+  if (!handle || uids.length === 0) return {};
+  const now = Date.now();
+  const entries = await Promise.all(
+    uids.slice(0, 40).map(async (uid) => {
+      try {
+        const snap = await getDoc(doc(handle.db, "users", uid));
+        const seen = Number(snap.data()?.lastSeenAt || 0);
+        return [uid, { online: now - seen < 12 * 60_000, lastSeenAt: seen }] as const;
+      } catch {
+        return [uid, { online: false, lastSeenAt: 0 }] as const;
+      }
+    })
+  );
+  return Object.fromEntries(entries);
+}
+
+export async function sendRoomInvite(
+  targetUid: string,
+  room: WatchRoom,
+  sender: AkariUserProfile
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако не подключено.");
+  if (targetUid === sender.uid) return;
+  // Strictly matches the 9 allowed/required fields in firestore.rules (isValidRoomInvite)
+  await setDoc(doc(handle.db, "users", targetUid, "room_invites", room.id), {
+    roomId: room.id,
+    roomCode: room.code,
+    roomTitle: (room.title || "Комната").slice(0, 80),
+    animeTitle: (room.animeTitle || room.animeRomaji || "").slice(0, 200),
+    kind: room.kind === "stream" ? "stream" : "room",
+    fromUid: sender.uid,
+    fromName: (sender.displayName || sender.username || "Друг").slice(0, 40),
+    fromAvatarId: (sender.avatarId || "anime-gojo").slice(0, 64),
+    createdAt: Date.now(),
+  });
+}
+
+export function subscribeRoomInvites(
+  myUid: string,
+  onUpdate: (invites: AkariRoomInvite[]) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "users", myUid, "room_invites"),
+    orderBy("createdAt", "desc"),
+    limit(10)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+      const fresh = snap.docs
+        .map((d) => ({ ...(d.data() as Omit<AkariRoomInvite, "id">), id: d.id }))
+        .filter((inv) => inv.createdAt >= cutoff);
+      onUpdate(fresh);
+    },
+    () => onUpdate([])
+  );
+}
+
+export async function dismissRoomInvite(myUid: string, inviteId: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "users", myUid, "room_invites", inviteId)).catch(() => {});
+}
+
+export async function getRoomById(roomId: string): Promise<WatchRoom | null> {
+  const handle = getCloudHandle();
+  if (!handle) return null;
+  const snap = await getDoc(doc(handle.db, "rooms", roomId));
+  if (!snap.exists() || snap.data()?.status !== "active") return null;
+  return { ...(snap.data() as WatchRoom), id: snap.id };
 }

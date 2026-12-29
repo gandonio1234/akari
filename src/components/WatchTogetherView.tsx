@@ -29,6 +29,7 @@ import {
   SkipForward,
   Unlock,
   UserMinus,
+  UserPlus,
   Users,
   Volume2,
   VolumeX,
@@ -41,18 +42,23 @@ import {
 } from "../api/tauri";
 import { RoleBadge, UserAvatar } from "../cloud/avatars";
 import {
+  addFriendByUsername,
   closeAndDeleteStream,
   createWatchRoom,
-  STREAM_MIN_ACCOUNT_AGE_DAYS,
-  streamEligibility,
+  fetchFriendsOnlineMap,
   findRoomByCode,
+  getRoomById,
   hostKickMember,
   hostToggleMuteMember,
   hostUpdateRoom,
   joinWatchRoom,
   leaveWatchRoom,
   pingRoomMember,
+  removeFriend,
+  sendRoomInvite,
   sendRoomMessage,
+  STREAM_MIN_ACCOUNT_AGE_DAYS,
+  streamEligibility,
   subscribePublicRooms,
   subscribeRoom,
   subscribeRoomMembers,
@@ -61,6 +67,7 @@ import {
   updateRoomPlayback,
 } from "../cloud/cloudService";
 import type {
+  AkariFriend,
   AkariUserProfile,
   RoomMember,
   RoomMessage,
@@ -79,6 +86,15 @@ const REACTIONS = ["🔥", "😂", "❤️", "🤯", "👏", "😭"];
 interface WatchTogetherViewProps {
   profile: AkariUserProfile;
   emailVerified?: boolean;
+  friends?: AkariFriend[];
+  pendingJoinRoomId?: string | null;
+  onClearPendingJoin?: () => void;
+  onPresenceHint?: (hint: {
+    details: string;
+    state?: string;
+    largeImage?: string | null;
+    activityType?: number;
+  }) => void;
   initialRoomAnime?: {
     anilistId: number;
     malId: number | null;
@@ -105,11 +121,22 @@ interface FloatingEmoji {
 export function WatchTogetherView({
   profile,
   emailVerified = false,
+  friends = [],
+  pendingJoinRoomId,
+  onClearPendingJoin,
+  onPresenceHint,
   initialRoomAnime,
   onClearInitialAnime,
   onNotify,
 }: WatchTogetherViewProps) {
-  const [lobbyTab, setLobbyTab] = useState<"rooms" | "streams">("rooms");
+  const [lobbyTab, setLobbyTab] = useState<"rooms" | "streams" | "friends">("rooms");
+  const [friendUsername, setFriendUsername] = useState("");
+  const [addingFriend, setAddingFriend] = useState(false);
+  const [friendsOnline, setFriendsOnline] = useState<
+    Record<string, { online: boolean; lastSeenAt: number }>
+  >({});
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [invitedUids, setInvitedUids] = useState<Record<string, boolean>>({});
   const [createKind, setCreateKind] = useState<"room" | "stream">("room");
   const streamGate = streamEligibility(profile, emailVerified);
   const [publicRooms, setPublicRooms] = useState<WatchRoom[]>([]);
@@ -487,6 +514,73 @@ export function WatchTogetherView({
     return () => window.clearInterval(id);
   }, [activeRoomId, profile.uid]);
 
+  // Refresh friends online status when opening Friends tab or Invite menu
+  useEffect(() => {
+    if (friends.length === 0) return;
+    if (lobbyTab !== "friends" && !inviteOpen) return;
+    void fetchFriendsOnlineMap(friends.map((f) => f.uid)).then(setFriendsOnline);
+  }, [friends, lobbyTab, inviteOpen]);
+
+  // Auto-join a room when the user clicked "Войти" on a live Room Invite banner!
+  useEffect(() => {
+    if (!pendingJoinRoomId) return;
+    let cancelled = false;
+    void getRoomById(pendingJoinRoomId)
+      .then((found) => {
+        if (cancelled) return;
+        onClearPendingJoin?.();
+        if (!found) {
+          onNotify("Эта комната уже закрыта.", "error");
+          return;
+        }
+        void handleJoinRoom(found);
+      })
+      .catch(() => {
+        onClearPendingJoin?.();
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingJoinRoomId]);
+
+  // Update Discord Rich Presence when inside a Watch Room or Stream
+  useEffect(() => {
+    if (!room || !onPresenceHint) return;
+    onPresenceHint({
+      details: `${room.kind === "stream" ? "Стрим" : "Комната"}: ${room.animeTitle}`,
+      state: `Серия ${room.episode} · ${members.length || room.memberCount} зрит. · Код ${room.code}`,
+      largeImage: room.animeCover,
+      activityType: 3,
+    });
+  }, [room?.id, room?.animeTitle, room?.episode, room?.kind, members.length, onPresenceHint]);
+
+  async function handleAddFriend(e: React.FormEvent) {
+    e.preventDefault();
+    if (!friendUsername.trim()) return;
+    setAddingFriend(true);
+    try {
+      const added = await addFriendByUsername(profile.uid, friendUsername);
+      setFriendUsername("");
+      onNotify(`@${added.username} добавлен в друзья!`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setAddingFriend(false);
+    }
+  }
+
+  async function handleSendInvite(friend: AkariFriend) {
+    if (!room) return;
+    try {
+      await sendRoomInvite(friend.uid, room, profile);
+      setInvitedUids((prev) => ({ ...prev, [friend.uid]: true }));
+      onNotify(`Приглашение отправлено ${friend.displayName}`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    }
+  }
+
   async function handleCreateRoom(e: React.FormEvent) {
     e.preventDefault();
     if (!pickedAnime) {
@@ -729,7 +823,16 @@ export function WatchTogetherView({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="relative flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setInviteOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-elevated px-2.5 py-1 text-xs font-semibold text-ink hover:border-accent hover:text-accent"
+              title="Позвать друга в комнату"
+            >
+              <UserPlus size={12} />
+              <span className="hidden sm:inline">Позвать</span>
+            </button>
             <button
               type="button"
               onClick={handleCopyCode}
@@ -742,6 +845,71 @@ export function WatchTogetherView({
               <Users size={12} />
               <span className="tabular-nums">{members.length || room.memberCount}</span>
             </span>
+
+            {inviteOpen && (
+              <div className="absolute right-0 top-full z-40 mt-2 w-72 rounded-xl border border-line bg-surface p-3 shadow-2xl">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-bold text-ink">Позвать друзей</span>
+                  <button
+                    type="button"
+                    onClick={() => setInviteOpen(false)}
+                    className="rounded p-0.5 text-muted hover:text-ink"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                {friends.length === 0 ? (
+                  <p className="py-3 text-center text-[11px] text-muted">
+                    Список друзей пуст — добавьте друга по @нику во вкладке «Друзья» или отправьте код {room.code}.
+                  </p>
+                ) : (
+                  <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                    {friends.map((f) => {
+                      const online = friendsOnline[f.uid]?.online;
+                      const sent = invitedUids[f.uid];
+                      return (
+                        <div
+                          key={f.uid}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-line bg-canvas/70 px-2.5 py-1.5"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="relative shrink-0">
+                              <UserAvatar
+                                avatarId={f.avatarId}
+                                avatarDataUrl={f.avatarDataUrl}
+                                displayName={f.displayName}
+                                size="xs"
+                              />
+                              {online && (
+                                <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border border-canvas bg-emerald-400" />
+                              )}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-ink">
+                                {f.displayName}
+                              </p>
+                              <p className="truncate text-[10px] text-muted">@{f.username}</p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={sent}
+                            onClick={() => void handleSendInvite(f)}
+                            className={`shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                              sent
+                                ? "bg-emerald-500/15 text-emerald-400"
+                                : "bg-accent text-accent-ink hover:bg-accent-strong"
+                            }`}
+                          >
+                            {sent ? "Позвали" : "Позвать"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1469,7 +1637,7 @@ export function WatchTogetherView({
         <section className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs font-semibold">
-              {(["rooms", "streams"] as const).map((k) => (
+              {(["rooms", "streams", "friends"] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
@@ -1478,16 +1646,110 @@ export function WatchTogetherView({
                     lobbyTab === k ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"
                   }`}
                 >
-                  {k === "rooms" ? "Комнаты" : "Стримы"}
+                  {k === "rooms"
+                    ? "Комнаты"
+                    : k === "streams"
+                      ? "Стримы"
+                      : `Друзья (${friends.length})`}
                 </button>
               ))}
             </div>
-            <span className="rounded bg-elevated px-2 py-0.5 text-xs tabular-nums text-muted">
-              {shownRooms.length}
-            </span>
+            {lobbyTab !== "friends" && (
+              <span className="rounded bg-elevated px-2 py-0.5 text-xs tabular-nums text-muted">
+                {shownRooms.length}
+              </span>
+            )}
           </div>
 
-          {shownRooms.length === 0 ? (
+          {lobbyTab === "friends" ? (
+            <div className="space-y-4">
+              <form
+                onSubmit={(e) => void handleAddFriend(e)}
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface p-3.5"
+              >
+                <input
+                  type="text"
+                  value={friendUsername}
+                  onChange={(e) => setFriendUsername(e.target.value)}
+                  placeholder="Ник друга в Akari (например: @tanjiro_ua)"
+                  className="min-w-[200px] flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={addingFriend || !friendUsername.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong disabled:opacity-50"
+                >
+                  {addingFriend ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <UserPlus size={14} />
+                  )}
+                  <span>Добавить друга</span>
+                </button>
+              </form>
+
+              {friends.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-line bg-surface/50 px-5 py-12 text-center">
+                  <p className="text-sm font-medium text-ink">Пока нет друзей в списке</p>
+                  <p className="mt-1 text-xs text-muted">
+                    Добавьте друга по @нику — потом можно звать в любую комнату или стрим в один клик.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {friends.map((f) => {
+                    const online = friendsOnline[f.uid]?.online;
+                    return (
+                      <div
+                        key={f.uid}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface p-3.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span className="relative shrink-0">
+                            <UserAvatar
+                              avatarId={f.avatarId}
+                              avatarDataUrl={f.avatarDataUrl}
+                              displayName={f.displayName}
+                              size="md"
+                            />
+                            <span
+                              title={online ? "В сети" : "Не в сети"}
+                              className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-surface ${
+                                online ? "bg-emerald-400" : "bg-zinc-600"
+                              }`}
+                            />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate text-sm font-semibold text-ink">
+                                {f.displayName}
+                              </p>
+                              <RoleBadge role={f.role} compact />
+                            </div>
+                            <p className="truncate text-xs text-muted">
+                              @{f.username} · {online ? "В сети" : "Офлайн"}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          title="Удалить из друзей"
+                          onClick={() =>
+                            void removeFriend(profile.uid, f.uid).then(() =>
+                              onNotify(`@${f.username} удалён из друзей`)
+                            )
+                          }
+                          className="rounded-md p-1.5 text-muted hover:bg-elevated hover:text-rosewarn"
+                        >
+                          <UserMinus size={15} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : shownRooms.length === 0 ? (
             <div className="rounded-xl border border-dashed border-line bg-surface/50 px-5 py-12 text-center">
               <p className="text-sm font-medium text-ink">
                 {lobbyTab === "rooms" ? "Открытых комнат пока нет" : "Сейчас никто не стримит"}

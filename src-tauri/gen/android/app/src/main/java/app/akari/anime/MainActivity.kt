@@ -1,8 +1,10 @@
 package app.akari.anime
 
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -31,6 +33,16 @@ import java.io.File
 
 class MainActivity : TauriActivity() {
   private var akariWebView: WebView? = null
+  private var pendingApkPath: String? = null
+
+  private val iconAliases = mapOf(
+    "classic" to ".IconClassic",
+    "kaneki" to ".IconKaneki",
+    "gojo" to ".IconGojo",
+    "emerald" to ".IconEmerald",
+    "sakura" to ".IconSakura",
+    "obsidian" to ".IconObsidian",
+  )
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -52,6 +64,64 @@ class MainActivity : TauriActivity() {
         }
       }
     })
+  }
+
+  override fun onResume() {
+    super.onResume()
+    // Automatically resume APK installation right after the user grants "Install unknown apps"!
+    val path = pendingApkPath
+    if (path != null) {
+      val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+      if (canInstall) {
+        pendingApkPath = null
+        launchApkInstallerUi(File(path))
+      }
+    }
+  }
+
+  private fun notifyWebInstallError(msg: String) {
+    val wv = akariWebView ?: return
+    val quoted = JSONObject.quote(msg)
+    runOnUiThread {
+      wv.evaluateJavascript(
+        "if(window.__akariInstallError){window.__akariInstallError($quoted);}",
+        null
+      )
+    }
+  }
+
+  private fun launchApkInstallerUi(file: File) {
+    runOnUiThread {
+      try {
+        if (!file.exists()) {
+          notifyWebInstallError("Файл APK не найден на устройстве.")
+          return@runOnUiThread
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+          pendingApkPath = file.absolutePath
+          val permIntent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:$packageName")
+          )
+          startActivity(permIntent)
+          notifyWebInstallError("Разрешите установку для Akari — после возврата установщик откроется автоматически.")
+          return@runOnUiThread
+        }
+        val apkUri = FileProvider.getUriForFile(
+          this@MainActivity,
+          "$packageName.fileprovider",
+          file
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+          setDataAndType(apkUri, "application/vnd.android.package-archive")
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(installIntent)
+      } catch (e: Throwable) {
+        notifyWebInstallError("Не удалось открыть установщик APK: ${e.localizedMessage ?: e.javaClass.simpleName}")
+      }
+    }
   }
 
   @SuppressLint("SetJavaScriptEnabled")
@@ -113,6 +183,33 @@ class MainActivity : TauriActivity() {
     }
 
     @JavascriptInterface
+    fun setAppIcon(iconId: String): Boolean {
+      return try {
+        val targetKey = if (iconAliases.containsKey(iconId)) iconId else "classic"
+        val pm = applicationContext.packageManager
+        // Enable target alias first so Android launcher always sees an active entry
+        val targetName = iconAliases[targetKey]!!
+        pm.setComponentEnabledSetting(
+          ComponentName(applicationContext, "$packageName$targetName"),
+          PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+          PackageManager.DONT_KILL_APP
+        )
+        for ((key, alias) in iconAliases) {
+          if (key != targetKey) {
+            pm.setComponentEnabledSetting(
+              ComponentName(applicationContext, "$packageName$alias"),
+              PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+              PackageManager.DONT_KILL_APP
+            )
+          }
+        }
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+    @JavascriptInterface
     fun signInWithGoogle(webClientId: String) {
       lifecycleScope.launch {
         try {
@@ -169,34 +266,10 @@ class MainActivity : TauriActivity() {
 
     @JavascriptInterface
     fun installApk(filePath: String): Boolean {
-      return try {
-        val file = File(filePath)
-        if (!file.exists()) return false
-        runOnUiThread {
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-            val permIntent = Intent(
-              Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-              Uri.parse("package:$packageName")
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(permIntent)
-            return@runOnUiThread
-          }
-          val apkUri = FileProvider.getUriForFile(
-            this@MainActivity,
-            "$packageName.fileprovider",
-            file
-          )
-          val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-          }
-          startActivity(installIntent)
-        }
-        true
-      } catch (_: Throwable) {
-        false
-      }
+      val file = File(filePath)
+      if (!file.exists()) return false
+      launchApkInstallerUi(file)
+      return true
     }
   }
 }

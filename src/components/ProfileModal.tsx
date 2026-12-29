@@ -1,13 +1,16 @@
 import { useRef, useState } from "react";
 import {
   CheckCircle2,
+  Gamepad2,
   Loader2,
   LogOut,
   MailCheck,
   Save,
+  Sparkles,
   Upload,
   X,
 } from "lucide-react";
+import { APP_ICONS, type AppIconId } from "../types/anime";
 import {
   PRESET_AVATARS,
   RoleBadge,
@@ -29,6 +32,9 @@ interface ProfileModalProps {
   userEmail: string | null;
   emailVerified: boolean;
   appVersion: string;
+  appIcon: AppIconId;
+  onSelectAppIcon: (iconId: AppIconId) => void;
+  onOpenDiscordStudio: () => void;
   onClose: () => void;
   onUpdated: (profile: AkariUserProfile) => void;
   onNotify: (msg: string, kind?: "info" | "error") => void;
@@ -39,6 +45,9 @@ export function ProfileModal({
   userEmail,
   emailVerified,
   appVersion,
+  appIcon,
+  onSelectAppIcon,
+  onOpenDiscordStudio,
   onClose,
   onUpdated,
   onNotify,
@@ -309,6 +318,52 @@ export function ProfileModal({
                 ))}
               </div>
             </div>
+
+            {/* Custom App Icon Switcher (Desktop taskbar + Android launcher + in-app logo) */}
+            <div className="space-y-2 border-t border-line pt-3">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted">
+                  <Sparkles size={12} className="text-accent" />
+                  <span>Иконка приложения Akari</span>
+                </span>
+                <span className="text-[10px] text-muted">ПК и Android</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                {APP_ICONS.map((ic) => (
+                  <button
+                    key={ic.id}
+                    type="button"
+                    onClick={() => onSelectAppIcon(ic.id)}
+                    className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-colors ${
+                      appIcon === ic.id
+                        ? "border-accent bg-accent/15"
+                        : "border-line bg-canvas/70 opacity-80 hover:border-accent/50 hover:opacity-100"
+                    }`}
+                  >
+                    <img src={ic.src} alt={ic.label} className="h-8 w-8 rounded-md" />
+                    <span className="max-w-full truncate text-[9px] text-ink">
+                      {ic.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Shortcut to Discord Rich Presence Studio */}
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenDiscordStudio();
+              }}
+              className="flex w-full items-center justify-between rounded-lg border border-line bg-canvas px-3 py-2.5 text-xs font-medium text-ink transition-colors hover:border-accent"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Gamepad2 size={15} className="text-accent" />
+                <span>Discord Статус (Канеки / Свой статус)</span>
+              </span>
+              <span className="text-[11px] text-accent">Настроить</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-2 border-t border-line pt-3">

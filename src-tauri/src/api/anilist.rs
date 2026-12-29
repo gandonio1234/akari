@@ -2,6 +2,7 @@ use crate::models::{
     has_ecchi_or_adult_genre, is_blocked_for_age, sanitize_description, score_to_stars,
     AnimeDetail, AnimeRelation, AnimeSummary, AnimeTitle, CatalogFilter, CatalogResponse,
     CharacterSummary, GenreChampion, HomeShowcase, NextAiringEpisode, SearchSuggestion,
+    UserListItem,
 };
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
@@ -720,6 +721,209 @@ impl AniListClient {
             .media
             .map(|m| map_characters(m.characters))
             .unwrap_or_default())
+    }
+
+    pub async fn fetch_user_anime_list(&self, username: &str) -> Result<Vec<UserListItem>, ApiError> {
+        const QUERY: &str = r#"
+        query ($userName: String) {
+          MediaListCollection(userName: $userName, type: ANIME) {
+            lists {
+              status
+              entries {
+                progress
+                status
+                updatedAt
+                media {
+                  id
+                  idMal
+                  episodes
+                  averageScore
+                  status
+                  isAdult
+                  title { romaji native english }
+                  coverImage { large medium }
+                }
+              }
+            }
+          }
+        }
+        "#;
+
+        let data = self
+            .post_graphql(QUERY, json!({ "userName": username.trim() }))
+            .await?;
+
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        let lists = data
+            .pointer("/MediaListCollection/lists")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        for list in lists {
+            let entries = list
+                .get("entries")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for entry in entries {
+                let Some(media) = entry.get("media") else { continue };
+                let Some(anilist_id) = media.get("id").and_then(|v| v.as_i64()) else { continue };
+                if !seen.insert(anilist_id) {
+                    continue;
+                }
+                let raw_status = entry
+                    .get("status")
+                    .or_else(|| list.get("status"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("PLANNING");
+                let status = match raw_status {
+                    "CURRENT" | "REPEATING" => "watching",
+                    "PLANNING" => "planned",
+                    "COMPLETED" => "completed",
+                    "DROPPED" | "PAUSED" => "dropped",
+                    _ => "planned",
+                }
+                .to_string();
+                let is_releasing = media.get("status").and_then(|v| v.as_str()) == Some("RELEASING");
+                let progress = entry.get("progress").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let title_romaji = media
+                    .pointer("/title/romaji")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Anime")
+                    .to_string();
+                let cover_image = media
+                    .pointer("/coverImage/large")
+                    .or_else(|| media.pointer("/coverImage/medium"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let updated_at = entry
+                    .get("updatedAt")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or_else(crate::cache::SqliteCache::now_epoch);
+
+                items.push(UserListItem {
+                    anilist_id,
+                    mal_id: media.get("idMal").and_then(|v| v.as_i64()),
+                    title_romaji,
+                    title_russian: None,
+                    cover_image,
+                    status: status.clone(),
+                    favorite: false,
+                    track_episodes: status == "watching" && is_releasing,
+                    last_known_episode: progress.max(0),
+                    total_episodes: media.get("episodes").and_then(|v| v.as_i64()).map(|n| n as i32),
+                    average_score: media.get("averageScore").and_then(|v| v.as_i64()).map(|n| n as i32),
+                    updated_at,
+                });
+            }
+        }
+        Ok(items)
+    }
+
+    /// Resolves a batch of MAL IDs to AniList metadata (used for Shikimori import).
+    pub async fn resolve_mal_ids_to_anilist(
+        &self,
+        mal_ids: &[i64],
+    ) -> Result<HashMap<i64, (i64, String, Option<String>, Option<i32>, Option<i32>, bool)>, ApiError>
+    {
+        const QUERY: &str = r#"
+        query ($malIds: [Int]) {
+          Page(page: 1, perPage: 50) {
+            media(idMal_in: $malIds, type: ANIME) {
+              id
+              idMal
+              episodes
+              averageScore
+              status
+              title { romaji }
+              coverImage { large medium }
+            }
+          }
+        }
+        "#;
+
+        let mut out = HashMap::new();
+        for chunk in mal_ids.chunks(50) {
+            let Ok(data) = self.post_graphql(QUERY, json!({ "malIds": chunk })).await else {
+                continue;
+            };
+            let arr = data
+                .pointer("/Page/media")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for m in arr {
+                let (Some(id), Some(id_mal)) = (
+                    m.get("id").and_then(|v| v.as_i64()),
+                    m.get("idMal").and_then(|v| v.as_i64()),
+                ) else {
+                    continue;
+                };
+                let romaji = m
+                    .pointer("/title/romaji")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Anime")
+                    .to_string();
+                let cover = m
+                    .pointer("/coverImage/large")
+                    .or_else(|| m.pointer("/coverImage/medium"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let eps = m.get("episodes").and_then(|v| v.as_i64()).map(|n| n as i32);
+                let score = m.get("averageScore").and_then(|v| v.as_i64()).map(|n| n as i32);
+                let releasing = m.get("status").and_then(|v| v.as_str()) == Some("RELEASING");
+                out.insert(id_mal, (id, romaji, cover, eps, score, releasing));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Batched ongoing episode check for tracked user_lists titles.
+    pub async fn fetch_airing_status_batch(
+        &self,
+        ids: &[i64],
+    ) -> Result<HashMap<i64, (Option<i32>, Option<i32>, Option<i64>, Option<String>)>, ApiError> {
+        const QUERY: &str = r#"
+        query ($ids: [Int]) {
+          Page(page: 1, perPage: 50) {
+            media(id_in: $ids, type: ANIME) {
+              id
+              episodes
+              status
+              nextAiringEpisode {
+                episode
+                airingAt
+              }
+            }
+          }
+        }
+        "#;
+
+        let mut out = HashMap::new();
+        for chunk in ids.chunks(50) {
+            let data = self.post_graphql(QUERY, json!({ "ids": chunk })).await?;
+            let arr = data
+                .pointer("/Page/media")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for m in arr {
+                let Some(id) = m.get("id").and_then(|v| v.as_i64()) else { continue };
+                let total_eps = m.get("episodes").and_then(|v| v.as_i64()).map(|n| n as i32);
+                let next_ep = m
+                    .pointer("/nextAiringEpisode/episode")
+                    .and_then(|v| v.as_i64())
+                    .map(|n| n as i32);
+                let next_at = m
+                    .pointer("/nextAiringEpisode/airingAt")
+                    .and_then(|v| v.as_i64());
+                let status = m.get("status").and_then(|v| v.as_str()).map(|s| s.to_string());
+                out.insert(id, (total_eps, next_ep, next_at, status));
+            }
+        }
+        Ok(out)
     }
 }
 

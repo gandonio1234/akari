@@ -358,6 +358,55 @@ pub struct EpisodeProgress {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UserListItem {
+    pub anilist_id: i64,
+    #[serde(default)]
+    pub mal_id: Option<i64>,
+    pub title_romaji: String,
+    #[serde(default)]
+    pub title_russian: Option<String>,
+    #[serde(default)]
+    pub cover_image: Option<String>,
+    /// "watching" | "planned" | "completed" | "dropped"
+    pub status: String,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub track_episodes: bool,
+    #[serde(default)]
+    pub last_known_episode: i32,
+    #[serde(default)]
+    pub total_episodes: Option<i32>,
+    #[serde(default)]
+    pub average_score: Option<i32>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackedEpisodeAlert {
+    pub anilist_id: i64,
+    pub title_romaji: String,
+    pub title_russian: Option<String>,
+    pub cover_image: Option<String>,
+    pub latest_released_episode: i32,
+    pub last_known_episode: i32,
+    pub next_episode: Option<i32>,
+    pub next_airing_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalImportResult {
+    pub source: String,
+    pub username: String,
+    pub imported: usize,
+    pub total_found: usize,
+    pub items: Vec<UserListItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DownloadTask {
     pub id: i64,
     pub anilist_id: i64,

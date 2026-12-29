@@ -1,4 +1,4 @@
-use crate::models::{DownloadTask, EpisodeProgress, MangaProgress, WatchProgress};
+use crate::models::{DownloadTask, EpisodeProgress, MangaProgress, UserListItem, WatchProgress};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
@@ -111,7 +111,23 @@ impl SqliteCache {
                 file_size_bytes INTEGER NOT NULL DEFAULT 0,
                 error_msg       TEXT,
                 created_at      INTEGER NOT NULL
-            );",
+            );
+
+            CREATE TABLE IF NOT EXISTS user_lists (
+                anilist_id         INTEGER PRIMARY KEY,
+                mal_id             INTEGER,
+                title_romaji       TEXT NOT NULL,
+                title_russian      TEXT,
+                cover_image        TEXT,
+                status             TEXT NOT NULL DEFAULT 'planned',
+                favorite           INTEGER NOT NULL DEFAULT 0,
+                track_episodes     INTEGER NOT NULL DEFAULT 0,
+                last_known_episode INTEGER NOT NULL DEFAULT 0,
+                total_episodes     INTEGER,
+                average_score      INTEGER,
+                updated_at         INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_user_lists_status ON user_lists(status, updated_at DESC);",
         )?;
         Ok(())
     }
@@ -535,6 +551,122 @@ impl SqliteCache {
         Ok(path)
     }
 
+    // --- User Bookmarks & Watch Lists (Watching / Planned / Completed / Dropped + Favorites + Ongoing Tracker) ---
+
+    pub fn upsert_user_list_item(&self, item: &UserListItem) -> Result<(), CacheError> {
+        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        let now = if item.updated_at > 0 {
+            item.updated_at
+        } else {
+            Self::now_epoch()
+        };
+        let status = match item.status.as_str() {
+            "watching" | "planned" | "completed" | "dropped" => item.status.as_str(),
+            _ => "planned",
+        };
+        conn.execute(
+            "INSERT INTO user_lists (
+                anilist_id, mal_id, title_romaji, title_russian, cover_image,
+                status, favorite, track_episodes, last_known_episode,
+                total_episodes, average_score, updated_at
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+             ON CONFLICT(anilist_id) DO UPDATE SET
+                mal_id = COALESCE(excluded.mal_id, user_lists.mal_id),
+                title_romaji = excluded.title_romaji,
+                title_russian = COALESCE(excluded.title_russian, user_lists.title_russian),
+                cover_image = COALESCE(excluded.cover_image, user_lists.cover_image),
+                status = excluded.status,
+                favorite = excluded.favorite,
+                track_episodes = excluded.track_episodes,
+                last_known_episode = MAX(user_lists.last_known_episode, excluded.last_known_episode),
+                total_episodes = COALESCE(excluded.total_episodes, user_lists.total_episodes),
+                average_score = COALESCE(excluded.average_score, user_lists.average_score),
+                updated_at = excluded.updated_at",
+            params![
+                item.anilist_id,
+                item.mal_id,
+                item.title_romaji,
+                item.title_russian,
+                item.cover_image,
+                status,
+                if item.favorite { 1_i64 } else { 0_i64 },
+                if item.track_episodes { 1_i64 } else { 0_i64 },
+                item.last_known_episode.max(0),
+                item.total_episodes,
+                item.average_score,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_user_lists(&self, status: Option<&str>) -> Result<Vec<UserListItem>, CacheError> {
+        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        let (sql, filter): (&str, Option<&str>) = match status {
+            Some("favorite") => (
+                "SELECT anilist_id, mal_id, title_romaji, title_russian, cover_image,
+                        status, favorite, track_episodes, last_known_episode,
+                        total_episodes, average_score, updated_at
+                 FROM user_lists WHERE favorite = 1 ORDER BY updated_at DESC LIMIT 500",
+                None,
+            ),
+            Some(s @ ("watching" | "planned" | "completed" | "dropped")) => (
+                "SELECT anilist_id, mal_id, title_romaji, title_russian, cover_image,
+                        status, favorite, track_episodes, last_known_episode,
+                        total_episodes, average_score, updated_at
+                 FROM user_lists WHERE status = ?1 ORDER BY updated_at DESC LIMIT 500",
+                Some(s),
+            ),
+            _ => (
+                "SELECT anilist_id, mal_id, title_romaji, title_russian, cover_image,
+                        status, favorite, track_episodes, last_known_episode,
+                        total_episodes, average_score, updated_at
+                 FROM user_lists ORDER BY updated_at DESC LIMIT 500",
+                None,
+            ),
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<UserListItem> {
+            Ok(UserListItem {
+                anilist_id: r.get(0)?,
+                mal_id: r.get(1)?,
+                title_romaji: r.get(2)?,
+                title_russian: r.get(3)?,
+                cover_image: r.get(4)?,
+                status: r.get(5)?,
+                favorite: r.get::<_, i64>(6)? != 0,
+                track_episodes: r.get::<_, i64>(7)? != 0,
+                last_known_episode: r.get(8)?,
+                total_episodes: r.get(9)?,
+                average_score: r.get(10)?,
+                updated_at: r.get(11)?,
+            })
+        };
+        let rows = match filter {
+            Some(f) => stmt.query_map(params![f], map_row)?.filter_map(Result::ok).collect(),
+            None => stmt.query_map([], map_row)?.filter_map(Result::ok).collect(),
+        };
+        Ok(rows)
+    }
+
+    pub fn remove_user_list_item(&self, anilist_id: i64) -> Result<(), CacheError> {
+        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        conn.execute(
+            "DELETE FROM user_lists WHERE anilist_id = ?1",
+            params![anilist_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_tracked_episode_seen(&self, anilist_id: i64, episode: i32) -> Result<(), CacheError> {
+        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE user_lists SET last_known_episode = MAX(last_known_episode, ?2), updated_at = ?3 WHERE anilist_id = ?1",
+            params![anilist_id, episode.max(0), Self::now_epoch()],
+        )?;
+        Ok(())
+    }
+
     // --- Non-Destructive Legacy DB Migration & User Data Backup ---
 
     /// Safely copies user tables (`watch_progress`, `episode_progress`, `manga_progress`, `download_queue`)
@@ -776,6 +908,7 @@ impl SqliteCache {
     pub fn export_user_backup(&self) -> Result<serde_json::Value, CacheError> {
         let watch = self.list_watch_progress(500)?;
         let manga = self.list_manga_progress(500)?;
+        let lists = self.list_user_lists(None)?;
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
         let mut stmt = conn.prepare(
             "SELECT anilist_id, episode, position_sec, duration_sec, completed,
@@ -800,12 +933,13 @@ impl SqliteCache {
             .collect();
 
         Ok(serde_json::json!({
-            "schema": "akari-backup-v1",
+            "schema": "akari-backup-v2",
             "exportedAt": Self::now_epoch(),
             "appVersion": env!("CARGO_PKG_VERSION"),
             "watchProgress": watch,
             "episodeProgress": episodes,
             "mangaProgress": manga,
+            "userLists": lists,
         }))
     }
 
@@ -914,6 +1048,47 @@ impl SqliteCache {
             }
         }
 
+        if let Some(arr) = payload.get("userLists").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(item) = serde_json::from_value::<UserListItem>(v.clone()) {
+                    let status = match item.status.as_str() {
+                        "watching" | "planned" | "completed" | "dropped" => item.status.as_str(),
+                        _ => "planned",
+                    };
+                    let changed = conn
+                        .execute(
+                            "INSERT INTO user_lists (
+                                anilist_id, mal_id, title_romaji, title_russian, cover_image,
+                                status, favorite, track_episodes, last_known_episode,
+                                total_episodes, average_score, updated_at
+                             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+                             ON CONFLICT(anilist_id) DO UPDATE SET
+                                status = CASE WHEN excluded.updated_at >= user_lists.updated_at THEN excluded.status ELSE user_lists.status END,
+                                favorite = CASE WHEN excluded.updated_at >= user_lists.updated_at THEN excluded.favorite ELSE user_lists.favorite END,
+                                track_episodes = CASE WHEN excluded.updated_at >= user_lists.updated_at THEN excluded.track_episodes ELSE user_lists.track_episodes END,
+                                last_known_episode = MAX(user_lists.last_known_episode, excluded.last_known_episode),
+                                updated_at = MAX(user_lists.updated_at, excluded.updated_at)",
+                            params![
+                                item.anilist_id,
+                                item.mal_id,
+                                item.title_romaji,
+                                item.title_russian,
+                                item.cover_image,
+                                status,
+                                if item.favorite { 1_i64 } else { 0_i64 },
+                                if item.track_episodes { 1_i64 } else { 0_i64 },
+                                item.last_known_episode.max(0),
+                                item.total_episodes,
+                                item.average_score,
+                                item.updated_at
+                            ],
+                        )
+                        .unwrap_or(0);
+                    restored += changed;
+                }
+            }
+        }
+
         Ok(restored)
     }
 }
@@ -984,5 +1159,39 @@ mod tests {
         assert_eq!(eps[0].episode, 3.0);
         assert!((eps[0].position_sec - 742.5).abs() < 0.01);
         assert!(!eps[0].completed);
+    }
+
+    #[test]
+    fn persists_user_lists_and_backup_roundtrip() {
+        let cache = SqliteCache::open_in_memory().expect("in-memory sqlite");
+        cache
+            .upsert_user_list_item(&UserListItem {
+                anilist_id: 20605,
+                mal_id: Some(22319),
+                title_romaji: "Tokyo Ghoul".into(),
+                title_russian: Some("Токийский гуль".into()),
+                cover_image: None,
+                status: "watching".into(),
+                favorite: true,
+                track_episodes: true,
+                last_known_episode: 5,
+                total_episodes: Some(12),
+                average_score: Some(78),
+                updated_at: 200,
+            })
+            .unwrap();
+
+        let all = cache.list_user_lists(None).unwrap();
+        assert_eq!(all.len(), 1);
+        assert!(all[0].favorite);
+        assert_eq!(all[0].status, "watching");
+
+        let backup = cache.export_user_backup().unwrap();
+        let cache2 = SqliteCache::open_in_memory().expect("in-memory sqlite 2");
+        let restored = cache2.import_user_backup(&backup).unwrap();
+        assert!(restored >= 1);
+        let restored_list = cache2.list_user_lists(Some("watching")).unwrap();
+        assert_eq!(restored_list.len(), 1);
+        assert_eq!(restored_list[0].anilist_id, 20605);
     }
 }

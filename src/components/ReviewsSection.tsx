@@ -25,7 +25,8 @@ interface ReviewsSectionProps {
   targetId: string;
   targetTitle: string;
   targetCover: string | null;
-  profile: AkariUserProfile;
+  profile: AkariUserProfile | null;
+  onRequestAuth?: () => void;
   onNotify: (msg: string, kind?: "info" | "error") => void;
 }
 
@@ -35,6 +36,7 @@ export function ReviewsSection({
   targetTitle,
   targetCover,
   profile,
+  onRequestAuth,
   onNotify,
 }: ReviewsSectionProps) {
   const [reviews, setReviews] = useState<AkariReview[]>([]);
@@ -44,7 +46,7 @@ export function ReviewsSection({
   const [submitting, setSubmitting] = useState(false);
   const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
 
-  const isMod = profile.role === "creator" || profile.role === "moderator";
+  const isMod = profile?.role === "creator" || profile?.role === "moderator";
 
   useEffect(() => {
     const unsub = subscribeTargetReviews(targetType, targetId, setReviews);
@@ -53,6 +55,10 @@ export function ReviewsSection({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!profile) {
+      onRequestAuth?.();
+      return;
+    }
     if (text.trim().length < 3) {
       onNotify("Напишите хотя бы пару слов.", "error");
       return;
@@ -105,6 +111,7 @@ export function ReviewsSection({
       </div>
 
       {/* Write review form */}
+      {profile ? (
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-2.5 rounded-lg border border-line bg-canvas/70 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1">
@@ -163,6 +170,20 @@ export function ReviewsSection({
           </button>
         </div>
       </form>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-canvas/60 px-3.5 py-2.5 text-xs text-muted">
+          <span>Войдите в аккаунт, чтобы оставлять отзывы и ставить лайки.</span>
+          {onRequestAuth && (
+            <button
+              type="button"
+              onClick={onRequestAuth}
+              className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+            >
+              Войти
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Reviews list */}
       {reviews.length === 0 ? (
@@ -172,8 +193,8 @@ export function ReviewsSection({
       ) : (
         <div className="space-y-2.5">
           {reviews.map((rev) => {
-            const isOwner = rev.uid === profile.uid;
-            const liked = rev.likedBy?.includes(profile.uid);
+            const isOwner = Boolean(profile && rev.uid === profile.uid);
+            const liked = Boolean(profile && rev.likedBy?.includes(profile.uid));
             const spoilerHidden = rev.hasSpoiler && !revealedSpoilers[rev.id];
             return (
               <article
@@ -283,7 +304,13 @@ export function ReviewsSection({
                 <div className="mt-2 flex items-center gap-3">
                   <button
                     type="button"
-                    onClick={() => void toggleReviewLike(rev, profile.uid)}
+                    onClick={() => {
+                      if (!profile) {
+                        onRequestAuth?.();
+                        return;
+                      }
+                      void toggleReviewLike(rev, profile.uid);
+                    }}
                     className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors ${
                       liked
                         ? "bg-accent/20 font-semibold text-accent"

@@ -142,3 +142,26 @@ export interface SyncPreferences {
   favorites: number[];
   updatedAt: number;
 }
+
+export interface AkariFriend {
+  uid: string;
+  username: string;
+  displayName: string;
+  avatarId: string;
+  avatarDataUrl?: string | null;
+  role?: UserRole;
+  addedAt: number;
+}
+
+export interface AkariRoomInvite {
+  id: string;
+  roomId: string;
+  roomCode: string;
+  roomTitle: string;
+  animeTitle: string;
+  kind: "room" | "stream";
+  fromUid: string;
+  fromName: string;
+  fromAvatarId: string;
+  createdAt: number;
+}

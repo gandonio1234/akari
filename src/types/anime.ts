@@ -430,9 +430,97 @@ export interface UpdateProgress {
 export interface UpdateDownloadResult {
   path: string;
   platform: string;
-  action: "android_install" | "windows_swap" | "linux_replaced" | "saved" | string;
+  action: "android_install" | "windows_replaced" | "windows_swap" | "linux_replaced" | "saved" | string;
   message: string;
 }
+
+export type UserListStatus = "watching" | "planned" | "completed" | "dropped";
+
+export interface UserListItem {
+  anilistId: number;
+  malId?: number | null;
+  titleRomaji: string;
+  titleRussian: string | null;
+  coverImage: string | null;
+  status: UserListStatus;
+  favorite: boolean;
+  trackEpisodes: boolean;
+  lastKnownEpisode: number;
+  totalEpisodes: number | null;
+  averageScore: number | null;
+  updatedAt: number;
+}
+
+export interface TrackedEpisodeAlert {
+  anilistId: number;
+  titleRomaji: string;
+  titleRussian: string | null;
+  coverImage: string | null;
+  latestReleasedEpisode: number;
+  lastKnownEpisode: number;
+  nextEpisode: number | null;
+  nextAiringAt: number | null;
+}
+
+export interface ExternalImportResult {
+  source: string;
+  username: string;
+  imported: number;
+  totalFound: number;
+  items: UserListItem[];
+}
+
+export interface DiscordRpcConfig {
+  enabled: boolean;
+  mode: "auto" | "custom";
+  clientId: string;
+  activityType: number; // 0 = Playing, 2 = Listening, 3 = Watching
+  details: string;
+  state: string;
+  largeImage: string;
+  largeText: string;
+  smallImage: string;
+  smallText: string;
+  showTimer: boolean;
+  buttonLabel: string;
+  buttonUrl: string;
+}
+
+export interface DiscordPresenceInput {
+  details: string;
+  state?: string | null;
+  largeImage?: string | null;
+  largeText?: string | null;
+  smallImage?: string | null;
+  smallText?: string | null;
+  activityType?: number | null;
+  startTimestamp?: number | null;
+  buttonLabel?: string | null;
+  buttonUrl?: string | null;
+}
+
+export interface DiscordRpcStatus {
+  supported: boolean;
+  enabled: boolean;
+  connected: boolean;
+  hasClientId: boolean;
+  socketPath: string | null;
+  lastError: string | null;
+  activeDetails: string | null;
+  activeState: string | null;
+  lastUpdatedAt: number;
+}
+
+export type AppIconId = "classic" | "kaneki" | "gojo" | "emerald" | "sakura" | "obsidian";
+
+export const APP_ICONS: { id: AppIconId; label: string; src: string; accent: string }[] = [
+  { id: "classic", label: "Akari Gold", src: "/icons/icon-classic.svg", accent: "#EEAC48" },
+  { id: "kaneki", label: "Канеки", src: "/icons/icon-kaneki.svg", accent: "#EF4444" },
+  { id: "gojo", label: "Годжо", src: "/icons/icon-gojo.svg", accent: "#60A5FA" },
+  { id: "emerald", label: "Изумруд", src: "/icons/icon-emerald.svg", accent: "#34D399" },
+  { id: "sakura", label: "Сакура", src: "/icons/icon-sakura.svg", accent: "#F472B6" },
+  { id: "obsidian", label: "Обсидиан", src: "/icons/icon-obsidian.svg", accent: "#E2E8F0" },
+];
 
 export function pickDisplayTitle(
   title: AnimeTitle,

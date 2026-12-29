@@ -1,16 +1,17 @@
 use futures_util::StreamExt;
-use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
+use reqwest::header::{ACCEPT, AUTHORIZATION, LOCATION, USER_AGENT};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use tokio::io::AsyncWriteExt;
-use tracing::info;
-#[cfg(not(any(target_os = "android", target_os = "windows")))]
-use tracing::warn;
+use tracing::{info, warn};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_GITHUB_REPO: &str = "gandonio1234/akari";
+/// Zero-rate-limit CDN manifest on Firebase Hosting — primary fast check for all users!
+pub const DEFAULT_MANIFEST_URL: &str = "https://akari-anime-cloud.web.app/version.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,8 +63,34 @@ pub struct UpdateProgress {
 pub struct UpdateDownloadResult {
     pub path: String,
     pub platform: String,
-    pub action: String, // "android_install" | "windows_swap" | "linux_replaced" | "saved"
+    /// "android_install" | "windows_replaced" | "windows_swap" | "linux_replaced" | "saved"
+    pub action: String,
     pub message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StaticVersionManifest {
+    version: String,
+    #[serde(default)]
+    release_name: Option<String>,
+    #[serde(default)]
+    changelog: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    assets: HashMap<String, StaticManifestAsset>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StaticManifestAsset {
+    name: String,
+    url: String,
+    #[serde(default)]
+    size: u64,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +117,19 @@ pub struct UpdaterService {
     update_dir: PathBuf,
     config: RwLock<UpdaterConfig>,
     progress: Arc<RwLock<UpdateProgress>>,
+}
+
+/// Removes leftover `.old.exe` left by a previous Windows in-place update.
+pub fn cleanup_old_windows_binary() {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(cur_exe) = std::env::current_exe() {
+            let old_exe = cur_exe.with_extension("old.exe");
+            if old_exe.exists() {
+                let _ = std::fs::remove_file(&old_exe);
+            }
+        }
+    }
 }
 
 impl UpdaterService {
@@ -136,7 +176,9 @@ impl UpdaterService {
     pub fn save_config(&self, mut next: UpdaterConfig) -> Result<UpdaterConfig, String> {
         let clean_repo = normalize_repo(&next.repo);
         if clean_repo.is_empty() || !clean_repo.contains('/') {
-            return Err("Укажите репозиторий в формате owner/repo (например: gandonio1234/akari)".into());
+            return Err(
+                "Укажите репозиторий в формате owner/repo (например: gandonio1234/akari)".into(),
+            );
         }
         next.repo = clean_repo;
         next.token = next.token.trim().to_string();
@@ -166,6 +208,10 @@ impl UpdaterService {
         }
     }
 
+    /// 3-tier resilient update check:
+    /// 1) Static CDN manifest on Firebase Hosting (zero rate limits, instant on mobile 4G CGNAT)
+    /// 2) GitHub Releases API (automatically retries without stale token on 401/403)
+    /// 3) GitHub `/releases/latest` HTTP redirect parser (bypasses GitHub API 60/hr IP limit!)
     pub async fn check_for_update(&self) -> Result<UpdateInfo, String> {
         let cfg = self.get_config();
         let platform = Self::current_platform();
@@ -175,74 +221,151 @@ impl UpdaterService {
             ..Default::default()
         });
 
-        let api_url = format!("https://api.github.com/repos/{}/releases/latest", cfg.repo);
-        let mut req = self
-            .http
-            .get(&api_url)
-            .header(USER_AGENT, format!("Akari/{CURRENT_VERSION}"))
-            .header(ACCEPT, "application/vnd.github+json");
-        if !cfg.token.is_empty() {
-            req = req.header(AUTHORIZATION, format!("Bearer {}", cfg.token));
+        // Tier 1: Zero-rate-limit CDN manifest (for default public repo)
+        if cfg.repo.eq_ignore_ascii_case(DEFAULT_GITHUB_REPO) && cfg.token.is_empty() {
+            if let Ok(info) = self.check_via_static_manifest(&cfg, platform).await {
+                self.finish_check_progress(&info);
+                return Ok(info);
+            }
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                let msg = format!("Нет связи с GitHub: {e}");
+        // Tier 2: GitHub API (with automatic tokenless fallback if old saved token is invalid)
+        match self.check_via_github_api(&cfg, platform).await {
+            Ok(info) => {
+                self.finish_check_progress(&info);
+                return Ok(info);
+            }
+            Err(api_err) => {
+                warn!("GitHub API update check failed ({api_err}), trying redirect fallback");
+                // Tier 3: GitHub HTML redirect fallback (never hits API 60/hr rate limit!)
+                if cfg.token.is_empty() {
+                    if let Ok(info) = self.check_via_github_redirect(&cfg, platform).await {
+                        self.finish_check_progress(&info);
+                        return Ok(info);
+                    }
+                }
                 self.set_progress(UpdateProgress {
                     state: "error".into(),
-                    message: Some(msg.clone()),
+                    message: Some(api_err.clone()),
                     ..Default::default()
                 });
-                msg
-            })?;
+                Err(api_err)
+            }
+        }
+    }
+
+    fn finish_check_progress(&self, info: &UpdateInfo) {
+        self.set_progress(UpdateProgress {
+            state: "idle".into(),
+            message: Some(if info.has_update {
+                format!("Доступна версия v{}", info.latest_version)
+            } else {
+                "У вас установлена последняя версия".into()
+            }),
+            ..Default::default()
+        });
+    }
+
+    async fn check_via_static_manifest(
+        &self,
+        cfg: &UpdaterConfig,
+        platform: &str,
+    ) -> Result<UpdateInfo, String> {
+        let resp = self
+            .http
+            .get(DEFAULT_MANIFEST_URL)
+            .header(USER_AGENT, format!("Akari/{CURRENT_VERSION}"))
+            .header("Cache-Control", "no-cache")
+            .timeout(std::time::Duration::from_secs(6))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if !resp.status().is_success() {
+            return Err(format!("Manifest HTTP {}", resp.status().as_u16()));
+        }
+
+        let manifest: StaticVersionManifest = resp.json().await.map_err(|e| e.to_string())?;
+        let latest = normalize_version(&manifest.version);
+        let has_update = is_version_newer(&latest, CURRENT_VERSION);
+        let asset = manifest.assets.get(platform);
+
+        Ok(UpdateInfo {
+            current_version: CURRENT_VERSION.to_string(),
+            latest_version: latest.clone(),
+            has_update,
+            release_name: manifest
+                .release_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("Akari v{latest}")),
+            changelog: manifest.changelog.unwrap_or_default(),
+            published_at: manifest.published_at,
+            asset_name: asset.map(|a| a.name.clone()),
+            asset_url: asset.map(|a| a.url.clone()),
+            asset_size: asset.map(|a| a.size).unwrap_or(0),
+            platform: platform.to_string(),
+            repo: cfg.repo.clone(),
+            html_url: manifest.html_url.or_else(|| {
+                Some(format!(
+                    "https://github.com/{}/releases/tag/v{latest}",
+                    cfg.repo
+                ))
+            }),
+        })
+    }
+
+    async fn check_via_github_api(
+        &self,
+        cfg: &UpdaterConfig,
+        platform: &str,
+    ) -> Result<UpdateInfo, String> {
+        let api_url = format!("https://api.github.com/repos/{}/releases/latest", cfg.repo);
+        let mut use_token = !cfg.token.is_empty();
+
+        let resp = loop {
+            let mut req = self
+                .http
+                .get(&api_url)
+                .header(USER_AGENT, format!("Akari/{CURRENT_VERSION}"))
+                .header(ACCEPT, "application/vnd.github+json");
+            if use_token {
+                req = req.header(AUTHORIZATION, format!("Bearer {}", cfg.token));
+            }
+            let r = req
+                .send()
+                .await
+                .map_err(|e| format!("Нет связи с GitHub: {e}"))?;
+
+            // If an old saved token expired/invalidated on a public repo, retry anonymously!
+            if use_token && (r.status().as_u16() == 401 || r.status().as_u16() == 403) {
+                use_token = false;
+                continue;
+            }
+            break r;
+        };
 
         let status = resp.status();
         if status.as_u16() == 404 {
-            let msg = if cfg.token.is_empty() {
-                format!(
-                    "Репозиторий {} пока не найден или закрытый (для приватного репозитория укажите read-only токен в настройках обновлений).",
-                    cfg.repo
-                )
-            } else {
-                format!("В репозитории {} пока нет опубликованных релизов.", cfg.repo)
-            };
-            self.set_progress(UpdateProgress {
-                state: "idle".into(),
-                message: Some(msg.clone()),
-                ..Default::default()
-            });
-            return Err(msg);
+            return Err(format!("В репозитории {} пока нет опубликованных релизов.", cfg.repo));
         }
         if status.as_u16() == 401 || status.as_u16() == 403 {
-            let msg = "Доступ к GitHub отклонён (проверьте токен доступа для приватного репозитория или лимит запросов).".to_string();
-            self.set_progress(UpdateProgress {
-                state: "error".into(),
-                message: Some(msg.clone()),
-                ..Default::default()
-            });
-            return Err(msg);
+            return Err("Лимит запросов GitHub API исчерпан — попробуйте чуть позже.".into());
         }
         if !status.is_success() {
-            let msg = format!("GitHub вернул HTTP {}", status.as_u16());
-            self.set_progress(UpdateProgress {
-                state: "error".into(),
-                message: Some(msg.clone()),
-                ..Default::default()
-            });
-            return Err(msg);
+            return Err(format!("GitHub вернул HTTP {}", status.as_u16()));
         }
 
-        let release: GhRelease = resp.json().await.map_err(|e| format!("Ошибка ответа GitHub: {e}"))?;
+        let release: GhRelease = resp
+            .json()
+            .await
+            .map_err(|e| format!("Ошибка ответа GitHub: {e}"))?;
         let latest = normalize_version(&release.tag_name);
         let has_update = is_version_newer(&latest, CURRENT_VERSION);
 
         let asset = pick_platform_asset(&release.assets, platform);
         let (asset_name, asset_url, asset_size) = match asset {
             Some(a) => {
-                // For private repos with token, GitHub requires downloading via API `url` + Accept: application/octet-stream
-                let url = if !cfg.token.is_empty() {
+                let url = if use_token {
                     a.url.clone()
                 } else {
                     a.browser_download_url.clone()
@@ -251,16 +374,6 @@ impl UpdaterService {
             }
             None => (None, None, 0),
         };
-
-        self.set_progress(UpdateProgress {
-            state: "idle".into(),
-            message: Some(if has_update {
-                format!("Доступна версия v{latest}")
-            } else {
-                "У вас установлена последняя версия".into()
-            }),
-            ..Default::default()
-        });
 
         Ok(UpdateInfo {
             current_version: CURRENT_VERSION.to_string(),
@@ -276,8 +389,55 @@ impl UpdaterService {
             asset_url,
             asset_size,
             platform: platform.to_string(),
-            repo: cfg.repo,
+            repo: cfg.repo.clone(),
             html_url: release.html_url,
+        })
+    }
+
+    async fn check_via_github_redirect(
+        &self,
+        cfg: &UpdaterConfig,
+        platform: &str,
+    ) -> Result<UpdateInfo, String> {
+        let no_redir = Client::builder()
+            .user_agent(format!("Akari/{CURRENT_VERSION}"))
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let latest_url = format!("https://github.com/{}/releases/latest", cfg.repo);
+        let resp = no_redir.get(&latest_url).send().await.map_err(|e| e.to_string())?;
+        let loc = resp
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| "GitHub redirect Location missing".to_string())?;
+
+        let tag = extract_tag_from_redirect_url(loc)
+            .ok_or_else(|| "Не удалось определить тег релиза из редиректа GitHub".to_string())?;
+        let latest = normalize_version(&tag);
+        let has_update = is_version_newer(&latest, CURRENT_VERSION);
+
+        let asset_name = default_asset_name_for_platform(platform).to_string();
+        let asset_url = format!(
+            "https://github.com/{}/releases/download/{tag}/{asset_name}",
+            cfg.repo
+        );
+
+        Ok(UpdateInfo {
+            current_version: CURRENT_VERSION.to_string(),
+            latest_version: latest.clone(),
+            has_update,
+            release_name: format!("Akari v{latest}"),
+            changelog: "Свежий релиз Akari на GitHub.".into(),
+            published_at: None,
+            asset_name: Some(asset_name),
+            asset_url: Some(asset_url),
+            asset_size: 0,
+            platform: platform.to_string(),
+            repo: cfg.repo.clone(),
+            html_url: Some(loc.to_string()),
         })
     }
 
@@ -302,16 +462,14 @@ impl UpdaterService {
             })
             .collect();
         let file_name = if safe_name.is_empty() {
-            match platform {
-                "android" => "Akari-update.apk".to_string(),
-                "windows" => "Akari-update.exe".to_string(),
-                _ => "akari-update".to_string(),
-            }
+            default_asset_name_for_platform(platform).to_string()
         } else {
             safe_name
         };
 
         let target_path = self.update_dir.join(&file_name);
+        let part_path = self.update_dir.join(format!("{file_name}.part"));
+        let _ = std::fs::remove_file(&part_path);
 
         self.set_progress(UpdateProgress {
             state: "downloading".into(),
@@ -322,35 +480,46 @@ impl UpdaterService {
             downloaded_path: None,
         });
 
-        // Use a client without short 18s total timeout for 20 MB binary downloads
         let dl_client = Client::builder()
             .user_agent(format!("Akari/{CURRENT_VERSION}"))
-            .connect_timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(std::time::Duration::from_secs(12))
             .read_timeout(std::time::Duration::from_secs(60))
             .build()
             .unwrap_or_else(|_| self.http.clone());
 
-        let mut req = dl_client
-            .get(asset_url)
-            .header(USER_AGENT, format!("Akari/{CURRENT_VERSION}"));
-        if !cfg.token.is_empty() {
-            req = req
-                .header(AUTHORIZATION, format!("Bearer {}", cfg.token))
-                .header(ACCEPT, "application/octet-stream");
-        }
+        let is_gh_api_asset = asset_url.contains("api.github.com/");
+        let mut use_token = !cfg.token.is_empty() && is_gh_api_asset;
 
-        let resp = req.send().await.map_err(|e| {
-            let msg = format!("Ошибка загрузки обновления: {e}");
-            self.set_progress(UpdateProgress {
-                state: "error".into(),
-                message: Some(msg.clone()),
-                ..Default::default()
-            });
-            msg
-        })?;
+        let resp = loop {
+            let mut req = dl_client
+                .get(asset_url)
+                .header(USER_AGENT, format!("Akari/{CURRENT_VERSION}"));
+            if use_token {
+                req = req
+                    .header(AUTHORIZATION, format!("Bearer {}", cfg.token))
+                    .header(ACCEPT, "application/octet-stream");
+            }
+            let r = req.send().await.map_err(|e| {
+                let msg = format!("Ошибка загрузки обновления: {e}");
+                self.set_progress(UpdateProgress {
+                    state: "error".into(),
+                    message: Some(msg.clone()),
+                    ..Default::default()
+                });
+                msg
+            })?;
+            if use_token && (r.status().as_u16() == 401 || r.status().as_u16() == 403) {
+                use_token = false;
+                continue;
+            }
+            break r;
+        };
 
         if !resp.status().is_success() {
-            let msg = format!("Сервер вернул HTTP {} при скачивании обновления", resp.status().as_u16());
+            let msg = format!(
+                "Сервер вернул HTTP {} при скачивании обновления",
+                resp.status().as_u16()
+            );
             self.set_progress(UpdateProgress {
                 state: "error".into(),
                 message: Some(msg.clone()),
@@ -360,15 +529,19 @@ impl UpdaterService {
         }
 
         let total = resp.content_length().unwrap_or(expected_size);
-        let mut file = tokio::fs::File::create(&target_path)
+        let mut file = tokio::fs::File::create(&part_path)
             .await
             .map_err(|e| format!("Не удалось создать файл обновления: {e}"))?;
 
         let mut downloaded: u64 = 0;
         let mut last_pct: u8 = 1;
+        let mut magic = [0u8; 4];
+        let mut magic_len = 0usize;
+
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let bytes = chunk.map_err(|e| {
+                let _ = std::fs::remove_file(&part_path);
                 let msg = format!("Соединение прервано: {e}");
                 self.set_progress(UpdateProgress {
                     state: "error".into(),
@@ -377,6 +550,11 @@ impl UpdaterService {
                 });
                 msg
             })?;
+            if magic_len < 4 {
+                let take = (4 - magic_len).min(bytes.len());
+                magic[magic_len..magic_len + take].copy_from_slice(&bytes[..take]);
+                magic_len += take;
+            }
             file.write_all(&bytes)
                 .await
                 .map_err(|e| format!("Ошибка записи на диск: {e}"))?;
@@ -386,7 +564,7 @@ impl UpdaterService {
             } else {
                 50
             };
-            if pct >= last_pct + 2 || downloaded == total {
+            if pct >= last_pct + 2 || (total > 0 && downloaded >= total) {
                 last_pct = pct;
                 self.set_progress(UpdateProgress {
                     state: "downloading".into(),
@@ -409,11 +587,25 @@ impl UpdaterService {
         file.flush().await.map_err(|e| e.to_string())?;
         drop(file);
 
-        let path_str = target_path.to_string_lossy().into_owned();
-        info!("Update downloaded: {path_str} ({downloaded} bytes)");
+        // Integrity verification: refuse corrupt HTML error pages or truncated binaries!
+        if let Err(reason) = validate_downloaded_binary(platform, &magic[..magic_len], downloaded) {
+            let _ = std::fs::remove_file(&part_path);
+            self.set_progress(UpdateProgress {
+                state: "error".into(),
+                message: Some(reason.clone()),
+                ..Default::default()
+            });
+            return Err(reason);
+        }
 
-        let result = self.apply_platform_update(&target_path, platform, downloaded)?;
-        Ok(result)
+        let _ = std::fs::remove_file(&target_path);
+        std::fs::rename(&part_path, &target_path)
+            .map_err(|e| format!("Не удалось финализировать файл обновления: {e}"))?;
+
+        let path_str = target_path.to_string_lossy().into_owned();
+        info!("Update downloaded & verified: {path_str} ({downloaded} bytes)");
+
+        self.apply_platform_update(&target_path, platform, downloaded)
     }
 
     fn apply_platform_update(
@@ -431,22 +623,49 @@ impl UpdaterService {
                 progress_pct: 100,
                 downloaded_bytes: size,
                 total_bytes: size,
-                message: Some("APK скачан — открываю установщик Android...".into()),
+                message: Some("APK проверен — открываю установщик Android...".into()),
                 downloaded_path: Some(path_str.clone()),
             });
             return Ok(UpdateDownloadResult {
                 path: path_str,
                 platform: platform.into(),
                 action: "android_install".into(),
-                message: "APK скачан. Подтвердите установку поверх текущей версии — все ваши серии, настройки и история сохранятся.".into(),
+                message: "APK скачан и проверен. Нажмите «Установить» — все ваши серии, списки и настройки сохранятся.".into(),
             });
         }
 
         #[cfg(target_os = "windows")]
         {
-            // Antivirus-clean update handoff: avoid hidden self-deleting `.cmd` scripts
-            // (which trigger Windows Defender heuristics). Open Explorer with the downloaded
-            // binary selected so the user runs/replaces it transparently with zero AV flags.
+            // Antivirus-clean true in-place binary replacement (zero .bat/.cmd scripts!):
+            // Windows permits renaming a currently running .exe, then copying the new .exe in its place.
+            if let Ok(cur_exe) = std::env::current_exe() {
+                let old_exe = cur_exe.with_extension("old.exe");
+                let _ = std::fs::remove_file(&old_exe);
+                if std::fs::rename(&cur_exe, &old_exe).is_ok() {
+                    if std::fs::copy(downloaded_path, &cur_exe).is_ok() {
+                        let cur_str = cur_exe.to_string_lossy().into_owned();
+                        self.set_progress(UpdateProgress {
+                            state: "ready".into(),
+                            progress_pct: 100,
+                            downloaded_bytes: size,
+                            total_bytes: size,
+                            message: Some("Обновление установлено — нажмите «Перезапустить Akari»!".into()),
+                            downloaded_path: Some(cur_str.clone()),
+                        });
+                        return Ok(UpdateDownloadResult {
+                            path: cur_str,
+                            platform: platform.into(),
+                            action: "windows_replaced".into(),
+                            message: "Новая версия установлена поверх текущей (чисто, без скриптов). Нажмите «Перезапустить Akari» — вся история и настройки сохранятся.".into(),
+                        });
+                    } else {
+                        // Rollback if copy failed (e.g. disk full or AV lock)
+                        let _ = std::fs::rename(&old_exe, &cur_exe);
+                    }
+                }
+            }
+
+            // Fallback when running from write-protected Program Files folder
             let _ = std::process::Command::new("explorer")
                 .arg(format!("/select,{}", downloaded_path.to_string_lossy()))
                 .spawn();
@@ -455,14 +674,14 @@ impl UpdaterService {
                 progress_pct: 100,
                 downloaded_bytes: size,
                 total_bytes: size,
-                message: Some(format!("Файл обновления готов и открыт в проводнике: {path_str}")),
+                message: Some(format!("Файл обновления открыт в проводнике: {path_str}")),
                 downloaded_path: Some(path_str.clone()),
             });
             return Ok(UpdateDownloadResult {
                 path: path_str,
                 platform: platform.into(),
                 action: "windows_swap".into(),
-                message: "Новая версия скачана и выделена в проводнике (без скрытых скриптов — чисто для антивирусов). Закройте Akari и замените/запустите новый файл — вся история и настройки сохранятся.".into(),
+                message: "Новая версия скачана и выделена в проводнике (папка приложения защищена от записи). Запустите скачанный файл — все данные сохранятся.".into(),
             });
         }
 
@@ -481,19 +700,20 @@ impl UpdaterService {
                         let _ = std::fs::set_permissions(&staged, perms);
                     }
                     if std::fs::rename(&staged, &cur_exe).is_ok() {
+                        let cur_str = cur_exe.to_string_lossy().into_owned();
                         self.set_progress(UpdateProgress {
                             state: "ready".into(),
                             progress_pct: 100,
                             downloaded_bytes: size,
                             total_bytes: size,
                             message: Some("Обновление установлено — перезапустите Akari!".into()),
-                            downloaded_path: Some(cur_exe.to_string_lossy().into_owned()),
+                            downloaded_path: Some(cur_str.clone()),
                         });
                         return Ok(UpdateDownloadResult {
-                            path: cur_exe.to_string_lossy().into_owned(),
+                            path: cur_str,
                             platform: platform.into(),
                             action: "linux_replaced".into(),
-                            message: "Новая версия установлена поверх текущей. Нажмите «Перезапустить», все ваши серии и история сохранятся.".into(),
+                            message: "Новая версия установлена поверх текущей. Нажмите «Перезапустить Akari» — все серии, списки и настройки сохранятся.".into(),
                         });
                     } else {
                         warn!("Could not replace running Linux binary in-place");
@@ -516,6 +736,52 @@ impl UpdaterService {
             })
         }
     }
+}
+
+pub fn default_asset_name_for_platform(platform: &str) -> &'static str {
+    match platform {
+        "android" => "Akari-Android.apk",
+        "windows" => "Akari-Windows-x64.exe",
+        _ => "akari-linux-x86_64",
+    }
+}
+
+pub fn extract_tag_from_redirect_url(url: &str) -> Option<String> {
+    let idx = url.find("/releases/tag/")?;
+    let tag = &url[idx + "/releases/tag/".len()..];
+    let clean = tag.split(['?', '#', '/']).next()?.trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+pub fn validate_downloaded_binary(platform: &str, magic: &[u8], size: u64) -> Result<(), String> {
+    if size < 1_000_000 {
+        return Err(format!(
+            "Файл обновления слишком маленький ({} КБ) — возможно, загрузка прервалась. Повторите попытку.",
+            size / 1024
+        ));
+    }
+    match platform {
+        "android" => {
+            if magic.len() < 4 || magic != [0x50, 0x4B, 0x03, 0x04] {
+                return Err("Скачанный APK повреждён (неверный заголовок архива).".into());
+            }
+        }
+        "windows" => {
+            if magic.len() < 2 || magic[0] != b'M' || magic[1] != b'Z' {
+                return Err("Скачанный Windows-файл повреждён (неверный PE-заголовок).".into());
+            }
+        }
+        _ => {
+            if magic.len() < 4 || magic != [0x7F, b'E', b'L', b'F'] {
+                return Err("Скачанный Linux-бинарник повреждён (неверный ELF-заголовок).".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn normalize_repo(raw: &str) -> String {
@@ -591,11 +857,33 @@ mod tests {
 
     #[test]
     fn compares_semver_versions_correctly() {
-        assert!(is_version_newer("4.6.0", "4.5.0"));
+        assert!(is_version_newer("5.2.0", "5.1.1"));
         assert!(is_version_newer("v4.10.0", "4.9.9"));
         assert!(is_version_newer("5.0.0", "4.9.9"));
-        assert!(!is_version_newer("4.5.0", "4.5.0"));
-        assert!(!is_version_newer("4.4.9", "4.5.0"));
+        assert!(!is_version_newer("5.2.0", "5.2.0"));
+        assert!(!is_version_newer("5.1.1", "5.2.0"));
+    }
+
+    #[test]
+    fn parses_github_redirect_tag() {
+        assert_eq!(
+            extract_tag_from_redirect_url("https://github.com/gandonio1234/akari/releases/tag/v5.2.0"),
+            Some("v5.2.0".into())
+        );
+        assert_eq!(
+            extract_tag_from_redirect_url("https://github.com/gandonio1234/akari/releases"),
+            None
+        );
+    }
+
+    #[test]
+    fn validates_magic_headers_per_platform() {
+        assert!(validate_downloaded_binary("android", &[0x50, 0x4B, 0x03, 0x04], 15_000_000).is_ok());
+        assert!(validate_downloaded_binary("android", b"<htm", 15_000_000).is_err());
+        assert!(validate_downloaded_binary("windows", &[b'M', b'Z', 0x90, 0x00], 15_000_000).is_ok());
+        assert!(validate_downloaded_binary("windows", b"<!DO", 15_000_000).is_err());
+        assert!(validate_downloaded_binary("linux", &[0x7F, b'E', b'L', b'F'], 15_000_000).is_ok());
+        assert!(validate_downloaded_binary("linux", &[0x7F, b'E', b'L', b'F'], 50_000).is_err());
     }
 
     #[test]
