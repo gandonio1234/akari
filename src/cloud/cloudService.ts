@@ -20,7 +20,6 @@ import {
   doc,
   getDoc,
   getDocs,
-  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -426,6 +425,44 @@ export async function updateMyProfile(
   await updateDoc(doc(handle.db, "users", uid), clean);
 }
 
+export async function touchUserSession(
+  user: User,
+  profile: AkariUserProfile,
+  appVersion: string
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  const platform = detectPlatform();
+  const needsUpdate =
+    profile.appVersion !== appVersion ||
+    profile.platform !== platform ||
+    Date.now() - Number(profile.lastSeenAt || 0) > 10 * 60_000;
+  if (!needsUpdate) return;
+  const now = Date.now();
+  await updateDoc(doc(handle.db, "users", user.uid), {
+    platform,
+    appVersion,
+    lastSeenAt: now,
+  }).catch(() => {});
+  const deviceId = getOrCreateDeviceId();
+  const instRef = doc(handle.db, "installs", deviceId);
+  const instSnap = await getDoc(instRef).catch(() => null);
+  await setDoc(
+    instRef,
+    {
+      deviceId,
+      uid: user.uid,
+      username: profile.username,
+      displayName: profile.displayName,
+      platform,
+      appVersion,
+      firstSeenAt: instSnap?.exists() ? instSnap.data()?.firstSeenAt || now : now,
+      lastSeenAt: now,
+    },
+    { merge: true }
+  ).catch(() => {});
+}
+
 // ================= CROSS-DEVICE PROGRESS SYNC =================
 
 function toEpochMs(ts?: number): number {
@@ -574,6 +611,33 @@ export async function loadCloudPreferences(
 
 // ================= WATCH TOGETHER ROOMS =================
 
+async function cleanupRoomSubcollections(roomId: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  for (const sub of ["members", "messages", "voice_peers", "voice_signals"] as const) {
+    try {
+      const snap = await getDocs(query(collection(handle.db, "rooms", roomId, sub), limit(100)));
+      await Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+    } catch {
+      // ignore if empty or already gone
+    }
+  }
+}
+
+function mapRoomError(err: unknown, kind: "room" | "stream"): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes("permission-denied") || raw.includes("Missing or insufficient permissions")) {
+    if (kind === "stream") {
+      return `Сервер отклонил запуск стрима: нужен аккаунт старше ${STREAM_MIN_ACCOUNT_AGE_DAYS} дней с подтверждённой почтой (или роль создателя/модератора).`;
+    }
+    return "Недостаточно прав для этого действия. Проверьте вход в аккаунт и подключение к сети.";
+  }
+  if (raw.includes("unavailable") || raw.includes("network") || raw.includes("offline")) {
+    return "Нет связи с сервером Akari. Проверьте интернет и попробуйте снова.";
+  }
+  return raw;
+}
+
 export async function createWatchRoom(params: {
   host: AkariUserProfile;
   title: string;
@@ -596,6 +660,9 @@ export async function createWatchRoom(params: {
 }): Promise<WatchRoom> {
   const handle = getCloudHandle();
   if (!handle) throw new Error("Облако не подключено.");
+  if (!handle.auth.currentUser) {
+    throw new Error("Сессия истекла — войдите в аккаунт заново.");
+  }
 
   const now = Date.now();
   const code = generateRoomCode();
@@ -609,37 +676,47 @@ export async function createWatchRoom(params: {
     const prev = await getDoc(roomRef).catch(() => null);
     if (prev?.exists()) {
       if (prev.data()?.status === "active") {
-        throw new Error("У вас уже есть активный стрим. Завершите его, чтобы начать новый.");
+        throw new Error("У вас уже есть активный стрим. Вернитесь в него или завершите, чтобы начать новый.");
       }
+      await cleanupRoomSubcollections(roomRef.id);
       await deleteDoc(roomRef).catch(() => {});
+    } else {
+      await cleanupRoomSubcollections(roomRef.id);
     }
   }
+  const safeTitle = (params.title.trim() || params.animeTitle || "Просмотр").slice(0, 80);
+  const safeAnimeTitle = (params.animeTitle || params.animeRomaji || "Anime").slice(0, 200);
+  const safeRomaji = (params.animeRomaji || safeAnimeTitle).slice(0, 200);
+  const safeHostName = (params.host.displayName || params.host.username || "Гость").slice(0, 40);
   const room: WatchRoom = {
     kind,
-    voiceEnabled: params.voiceEnabled ?? kind === "stream",
+    voiceEnabled: params.voiceEnabled ?? true,
     chatLocked: false,
     id: roomRef.id,
     code,
-    title: params.title.trim().slice(0, 80) || params.animeTitle,
+    title: safeTitle,
     description: params.description.trim().slice(0, 240),
     isPublic: params.isPublic,
     locked: false,
     hostUid: params.host.uid,
-    hostName: params.host.displayName,
-    hostAvatarId: params.host.avatarId,
+    hostName: safeHostName,
+    hostAvatarId: (params.host.avatarId || "akari-moon").slice(0, 64),
     hostRole: params.host.role,
     controlMode: params.controlMode,
-    anilistId: params.anilistId,
-    malId: params.malId,
-    seasonYear: params.seasonYear,
-    animeTitle: params.animeTitle,
-    animeRomaji: params.animeRomaji,
-    animeCover: params.animeCover,
-    providerId: params.providerId,
-    voiceoverId: params.voiceoverId,
-    voiceoverName: params.voiceoverName,
-    episode: params.episode,
-    quality: params.quality,
+    anilistId: Math.max(0, Math.round(params.anilistId || 0)),
+    malId: params.malId != null && Number.isFinite(params.malId) ? Math.max(0, Math.round(params.malId)) : null,
+    seasonYear:
+      params.seasonYear != null && params.seasonYear >= 1900 && params.seasonYear <= 2100
+        ? Math.round(params.seasonYear)
+        : null,
+    animeTitle: safeAnimeTitle,
+    animeRomaji: safeRomaji,
+    animeCover: params.animeCover || null,
+    providerId: (params.providerId || "anilibria").slice(0, 64),
+    voiceoverId: (params.voiceoverId || "default").slice(0, 128),
+    voiceoverName: (params.voiceoverName || "Озвучка").slice(0, 128),
+    episode: Math.max(1, Math.min(10000, Math.round(params.episode || 1))),
+    quality: (params.quality || "720p").slice(0, 32),
     isPlaying: false,
     positionSec: 0,
     playbackRate: 1,
@@ -656,35 +733,26 @@ export async function createWatchRoom(params: {
   try {
     await setDoc(roomRef, room);
   } catch (err) {
-    const raw = err instanceof Error ? err.message : String(err);
-    if (
-      kind === "stream" &&
-      (raw.includes("permission-denied") || raw.includes("Missing or insufficient permissions"))
-    ) {
-      throw new Error(
-        `Сервер отклонил запуск стрима: нужен аккаунт старше ${STREAM_MIN_ACCOUNT_AGE_DAYS} дней с подтверждённой почтой (или роль модератора).`
-      );
-    }
-    throw err;
+    throw new Error(mapRoomError(err, kind));
   }
   await setDoc(doc(handle.db, "rooms", room.id, "members", params.host.uid), {
     uid: params.host.uid,
-    displayName: params.host.displayName,
-    username: params.host.username,
-    avatarId: params.host.avatarId,
-    avatarDataUrl: params.host.avatarDataUrl,
+    displayName: safeHostName,
+    username: (params.host.username || "").slice(0, 24),
+    avatarId: (params.host.avatarId || "akari-moon").slice(0, 64),
+    avatarDataUrl: params.host.avatarDataUrl ?? null,
     role: params.host.role,
     isHost: true,
     joinedAt: now,
     lastPingAt: now,
     currentSec: 0,
-  });
+  }).catch(() => {});
   await sendRoomMessage(
     room.id,
     params.host,
     `${kind === "stream" ? "Стрим начался" : "Комната создана"}! Код приглашения: ${code}`,
     "system"
-  );
+  ).catch(() => {});
   return room;
 }
 
@@ -720,11 +788,13 @@ export function streamEligibility(
 export async function closeAndDeleteStream(roomId: string): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
+  await cleanupRoomSubcollections(roomId);
   await deleteDoc(doc(handle.db, "rooms", roomId));
 }
 
 export function subscribePublicRooms(
-  onUpdate: (rooms: WatchRoom[]) => void
+  onUpdate: (rooms: WatchRoom[]) => void,
+  onError?: (msg: string) => void
 ): Unsubscribe {
   const handle = getCloudHandle();
   if (!handle) return () => {};
@@ -740,25 +810,27 @@ export function subscribePublicRooms(
     (snap) => {
       onUpdate(snap.docs.map((d) => ({ ...(d.data() as WatchRoom), id: d.id })));
     },
-    () => onUpdate([])
+    (err) => {
+      onUpdate([]);
+      onError?.(err.message);
+    }
   );
 }
 
 export async function findRoomByCode(code: string): Promise<WatchRoom | null> {
   const handle = getCloudHandle();
   if (!handle) return null;
-  const clean = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const clean = code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
   if (!clean) return null;
   const q = query(
     collection(handle.db, "rooms"),
     where("code", "==", clean),
-    where("status", "==", "active"),
-    limit(1)
+    limit(5)
   );
   const snap = await getDocs(q);
-  if (snap.empty) return null;
-  const d = snap.docs[0];
-  return { ...(d.data() as WatchRoom), id: d.id };
+  const active = snap.docs.find((d) => d.data()?.status === "active");
+  if (!active) return null;
+  return { ...(active.data() as WatchRoom), id: active.id };
 }
 
 export function subscribeRoom(
@@ -832,24 +904,45 @@ export async function joinWatchRoom(
     throw new Error("Комната закрыта для новых зрителей.");
   }
   const now = Date.now();
+  const roomRef = doc(handle.db, "rooms", room.id);
   const memberRef = doc(handle.db, "rooms", room.id, "members", profile.uid);
-  const existing = await getDoc(memberRef);
-  await setDoc(memberRef, {
-    uid: profile.uid,
-    displayName: profile.displayName,
-    username: profile.username,
-    avatarId: profile.avatarId,
-    avatarDataUrl: profile.avatarDataUrl,
-    role: profile.role,
-    isHost: room.hostUid === profile.uid,
-    joinedAt: existing.exists() ? existing.data()?.joinedAt || now : now,
-    lastPingAt: now,
-    currentSec: room.positionSec || 0,
+  const isNewMember = await runTransaction(handle.db, async (tx) => {
+    const [roomSnap, memberSnap] = await Promise.all([tx.get(roomRef), tx.get(memberRef)]);
+    if (!roomSnap.exists() || roomSnap.data()?.status !== "active") {
+      throw new Error("Эта комната уже закрыта.");
+    }
+    const rData = roomSnap.data() as WatchRoom;
+    if (rData.kickedUids?.includes(profile.uid)) {
+      throw new Error("Хост удалил вас из этой комнаты.");
+    }
+    if (
+      rData.locked &&
+      rData.hostUid !== profile.uid &&
+      profile.role !== "creator" &&
+      profile.role !== "moderator"
+    ) {
+      throw new Error("Комната закрыта для новых зрителей.");
+    }
+    const existed = memberSnap.exists();
+    tx.set(memberRef, {
+      uid: profile.uid,
+      displayName: (profile.displayName || profile.username || "Гость").slice(0, 40),
+      username: (profile.username || "").slice(0, 24),
+      avatarId: (profile.avatarId || "akari-moon").slice(0, 64),
+      avatarDataUrl: profile.avatarDataUrl ?? null,
+      role: profile.role,
+      isHost: rData.hostUid === profile.uid,
+      joinedAt: existed ? memberSnap.data()?.joinedAt || now : now,
+      lastPingAt: now,
+      currentSec: rData.positionSec || 0,
+    });
+    if (!existed) {
+      const curCount = Math.max(0, Number(rData.memberCount ?? 0));
+      tx.update(roomRef, { memberCount: curCount + 1 });
+    }
+    return !existed;
   });
-  if (!existing.exists()) {
-    await updateDoc(doc(handle.db, "rooms", room.id), {
-      memberCount: increment(1),
-    }).catch(() => {});
+  if (isNewMember) {
     await sendRoomMessage(
       room.id,
       profile,
@@ -957,6 +1050,8 @@ export async function hostUpdateRoom(
       | "controlMode"
       | "hostUid"
       | "hostName"
+      | "hostRole"
+      | "hostAvatarId"
       | "status"
       | "voiceEnabled"
       | "chatLocked"

@@ -47,6 +47,7 @@ import {
   subscribeAnnouncement,
   subscribeAuth,
   subscribeCloudProgress,
+  touchUserSession,
 } from "./cloud/cloudService";
 import type { AkariAnnouncement, AkariUserProfile } from "./cloud/types";
 import { AnimeCard } from "./components/AnimeCard";
@@ -178,7 +179,7 @@ export function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   // Cloud Auth, Profile, Sync & Announcement
-  const [appVersion, setAppVersion] = useState<string>("5.1.0");
+  const [appVersion, setAppVersion] = useState<string>("5.1.1");
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
   const [authEmailVerified, setAuthEmailVerified] = useState<boolean>(false);
@@ -288,6 +289,7 @@ export function App() {
       }
       if (user && profile) {
         setUserProfile(profile);
+        void touchUserSession(user, profile, appVersion);
         void loadWatchProgress()
           .then((localItems) =>
             mergeProgressWithCloud(user.uid, localItems, saveWatchProgress)

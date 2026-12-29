@@ -614,6 +614,12 @@ pub fn run() {
         .try_init();
 
     tauri::Builder::default()
+        .on_permission_request(|_webview, kind| match kind {
+            // Microphone is strictly opt-in: VoicePanel displays a consent modal before calling getUserMedia.
+            // Allowing Microphone here unblocks WebKitGTK (Linux), WebView2 (Windows), and Android WebView.
+            tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+            _ => tauri::webview::PermissionResponse::Default,
+        })
         .setup(|app| {
             let cache_dir = app
                 .path()
