@@ -50,7 +50,7 @@ function formatMb(bytes: number): string {
 
 export function UpdateModal({
   initialInfo,
-  appVersion = "5.2.3",
+  appVersion = "5.3.0",
   onClose,
   onUpdateFound,
   onNotify,

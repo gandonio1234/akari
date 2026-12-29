@@ -1,25 +1,25 @@
 {
-  "version": "5.2.3",
-  "tag": "v5.2.3",
-  "releaseName": "Akari v5.2.3 — Фикс зависания входа на Linux, стабильный Discord RPC и полировка всех вкладок",
-  "publishedAt": "2026-12-29T21:48:00Z",
-  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.2.3",
-  "changelog": "• Полностью исправлено зависание спиннера после входа через Google / почту на Linux WebKitGTK (browserLocalPersistence вместо IndexedDB, experimentalForceLongPolling, таймауты на все вызовы Auth/Firestore, неблокирующая телеметрия и отдельные спиннеры на кнопках).\n• Исправлен вход через Google в браузере на Windows (rundll32 вместо cmd /C start с &), добавлены защита от зависания keep-alive и отмена.\n• Безопасный реестр почты emailRegistry: защита от повторной регистрации (включая Gmail-алиасы), регистронезависимая сверка email и защита от удаления существующих аккаунтов.\n• Discord Rich Presence: строгая проверка nonce, разделение ошибок сети и логических ответов Discord, защита от двойной отправки, улучшена работа с Vesktop/arRPC.\n• Безопасность автообновлений: строгий allowlist HTTPS-хостов, Bearer-токен только для api.github.com, проверка точного размера файла и фикс перезапуска на Linux.\n• Полировка UI на всех вкладках: удалены все оставшиеся белые нативные <select> (заменены на тёмный SelectMenu), сброс syncSeq в комнатах «Вместе», фикс скролла Stremio-аддонов и закреплённый футер ProfileModal, закрытие всех модалок по Escape и клику по фону, фикс stale closures в плеере и гонок в CinemaView/MangaView/AnimePage.",
+  "version": "5.3.0",
+  "tag": "v5.3.0",
+  "releaseName": "Akari v5.3.0 — 1080p Full HD, умный авто-резерв 720p/480p и выбор качества в комнатах",
+  "publishedAt": "2026-12-29T22:15:00Z",
+  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.3.0",
+  "changelog": "• Добавлена честная поддержка 1080p Full HD по умолчанию (AniLibria, AniTube UA, Kodik, AnimeLib, YummyAnime): если в релизе есть 1080p — запускается сразу, если нет — безопасно переключается на 720p/480p без ошибок.\n• Плеер запоминает выбранное качество (1080p / 720p / 480p / Авто) между сериями и озвучками, повышен стартовый ABR-оценщик для быстрого старта в HD на ПК и Wi-Fi с плавным снижением на медленной сети.\n• В комнатах совместного просмотра «Вместе» добавлен выбор качества потока (1080p HD / 720p / 480p) с автоматическим резервом.\n• Включает все исправления v5.2.3: быстрый вход через Google в браузере (1 почта = 1 аккаунт), фикс зависания входа на Linux, стабильный Discord Rich Presence, 6 сменных иконок и тёмные выпадающие меню.",
   "assets": {
     "android": {
       "name": "Akari-Android.apk",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.3/Akari-Android.apk",
-      "size": 21651701
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.3.0/Akari-Android.apk",
+      "size": 21652213
     },
     "windows": {
       "name": "Akari-Windows-x64.exe",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.3/Akari-Windows-x64.exe",
-      "size": 21122048
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.3.0/Akari-Windows-x64.exe",
+      "size": 21123072
     },
     "linux": {
       "name": "akari-linux-x86_64",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.3/akari-linux-x86_64",
-      "size": 17234216
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.3.0/akari-linux-x86_64",
+      "size": 17234280
     }
   }
 }

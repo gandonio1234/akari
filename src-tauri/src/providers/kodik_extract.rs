@@ -134,14 +134,15 @@ pub async fn extract_kodik_direct_hls(
 
     let pref_num = preferred_quality
         .map(|q| q.trim_end_matches('p').trim().to_string())
-        .unwrap_or_else(|| "720".into());
+        .filter(|q| !q.is_empty() && !q.eq_ignore_ascii_case("auto"))
+        .unwrap_or_else(|| "1080".into());
 
     let mut order: Vec<&str> = Vec::new();
     match pref_num.as_str() {
         "360" => order.extend(["360p", "480p", "720p", "1080p"]),
         "480" => order.extend(["480p", "720p", "360p", "1080p"]),
-        "1080" => order.extend(["1080p", "720p", "480p", "360p"]),
-        _ => order.extend(["720p", "1080p", "480p", "360p"]),
+        "720" => order.extend(["720p", "1080p", "480p", "360p"]),
+        _ => order.extend(["1080p", "720p", "480p", "360p"]),
     }
 
     for q_key in order {

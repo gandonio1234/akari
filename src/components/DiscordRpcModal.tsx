@@ -51,7 +51,7 @@ function makeDefaultCfg(appVersion: string): DiscordRpcConfig {
 
 export function DiscordRpcModal({
   isCreator,
-  appVersion = "5.2.3",
+  appVersion = "5.3.0",
   onClose,
   onConfigSaved,
   onNotify,

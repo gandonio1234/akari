@@ -328,7 +328,7 @@ impl SourceProvider for YummyAnimeProvider {
                     title: None,
                     duration_sec: None,
                     preview_url: None,
-                    qualities: vec!["720p".into(), "480p".into(), "360p".into()],
+                    qualities: vec!["1080p".into(), "720p".into(), "480p".into(), "360p".into()],
                     opening: None,
                     ending: None,
                 });

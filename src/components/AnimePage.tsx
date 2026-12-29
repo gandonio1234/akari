@@ -321,7 +321,13 @@ export function AnimePage({
         setSelectedVoId(pickedVo.id);
         if (targetEp) {
           setSelectedEpisode(targetEp.number);
-          const q = targetEp.qualities[0] ?? "1080p";
+          const savedQ = localStorage.getItem("akari_preferred_quality");
+          const q =
+            (savedQ && savedQ !== "auto" && targetEp.qualities.includes(savedQ)
+              ? savedQ
+              : targetEp.qualities.includes("1080p")
+                ? "1080p"
+                : targetEp.qualities[0]) ?? "1080p";
           setSelectedQuality(q);
           if (triggerAutoWatch) {
             void startPlayback(target, pickedVo, targetEp.number, q, "webView", initialSec);
@@ -1290,7 +1296,13 @@ export function AnimePage({
                               const targetEp = sameEp ?? vo.episodes[0];
                               if (targetEp) {
                                 setSelectedEpisode(targetEp.number);
-                                const q = targetEp.qualities[0] ?? "1080p";
+                                const savedQ = localStorage.getItem("akari_preferred_quality");
+          const q =
+            (savedQ && savedQ !== "auto" && targetEp.qualities.includes(savedQ)
+              ? savedQ
+              : targetEp.qualities.includes("1080p")
+                ? "1080p"
+                : targetEp.qualities[0]) ?? "1080p";
                                 setSelectedQuality(q);
                                 if (activeStream) {
                                   void startPlayback(detail, vo, targetEp.number, q);
@@ -1324,6 +1336,7 @@ export function AnimePage({
                               key={q}
                               type="button"
                               onClick={() => {
+                                localStorage.setItem("akari_preferred_quality", q);
                                 setSelectedQuality(q);
                                 if (activeStream) {
                                   const currentSaved =

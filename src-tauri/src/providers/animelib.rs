@@ -291,7 +291,7 @@ impl SourceProvider for AnimeLibProvider {
                 title: e.name.clone().filter(|s| !s.trim().is_empty()),
                 duration_sec: None,
                 preview_url: None,
-                qualities: vec!["720p".into()],
+                qualities: vec!["1080p".into(), "720p".into(), "480p".into()],
                 opening: None,
                 ending: None,
             })

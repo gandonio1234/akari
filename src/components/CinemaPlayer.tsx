@@ -323,10 +323,10 @@ export function CinemaPlayer({
         lowLatencyMode: false,
         // Don't compete with the very first segment on slow H+/3G networks
         startFragPrefetch: false,
-        // Real ABR: start conservatively (0.85 Mbps) so bad internet starts in <1s,
-        // then smoothly ramps up to 720p/1080p as soon as bandwidth is measured!
+        // Real ABR: start sharp (2.4 Mbps) on normal Wi-Fi/PC so 720p/1080p loads immediately,
+        // and smoothly downshift to 480p/360p if mobile H+/3G bandwidth drops!
         startLevel: -1,
-        abrEwmaDefaultEstimate: 850_000,
+        abrEwmaDefaultEstimate: 2_400_000,
         abrBandWidthFactor: 0.85,
         abrBandWidthUpFactor: 0.7,
         backBufferLength: 30,
@@ -357,7 +357,21 @@ export function CinemaPlayer({
               (lvl.height ? `${lvl.height}p` : `L${index + 1}`),
           }));
           setHlsLevels(parsed);
-          setSelectedHlsLevel(-1);
+          const prefQ =
+            (selectedQuality && selectedQuality !== "auto"
+              ? selectedQuality
+              : localStorage.getItem("akari_preferred_quality")) || "auto";
+          const matchedLvl =
+            prefQ !== "auto"
+              ? parsed.find((l) => l.label.toLowerCase() === prefQ.toLowerCase())
+              : undefined;
+          if (matchedLvl && hls) {
+            hls.currentLevel = matchedLvl.index;
+            setSelectedHlsLevel(matchedLvl.index);
+            setActiveAbrLabel(matchedLvl.label);
+          } else {
+            setSelectedHlsLevel(-1);
+          }
         }
         tryApplyResume();
         startPlay();
@@ -799,11 +813,13 @@ export function CinemaPlayer({
     if (levelIdx === -1) {
       hls.currentLevel = -1;
       hls.nextLevel = -1;
+      localStorage.setItem("akari_preferred_quality", "auto");
       flashHud("Качество: Авто");
     } else {
       hls.nextLevel = levelIdx;
       hls.currentLevel = levelIdx;
       const lbl = hlsLevels.find((l) => l.index === levelIdx)?.label ?? "";
+      if (lbl) localStorage.setItem("akari_preferred_quality", lbl);
       flashHud(`Качество: ${lbl}`);
     }
   }

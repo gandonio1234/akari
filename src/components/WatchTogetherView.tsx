@@ -180,6 +180,10 @@ export function WatchTogetherView({
   const [pickedVoices, setPickedVoices] = useState<VoiceoverInfo[]>([]);
   const [pickedVoiceId, setPickedVoiceId] = useState(initialRoomAnime?.voiceoverId || "");
   const [pickedEpisode, setPickedEpisode] = useState(initialRoomAnime?.episode || 1);
+  const [pickedQuality, setPickedQuality] = useState<string>(() => {
+    const saved = localStorage.getItem("akari_preferred_quality");
+    return saved && ["1080p", "720p", "480p"].includes(saved) ? saved : "1080p";
+  });
   const [creating, setCreating] = useState(false);
   const [loadingVoices, setLoadingVoices] = useState(false);
 
@@ -724,7 +728,7 @@ export function WatchTogetherView({
         voiceoverId: voice.id,
         voiceoverName: voice.name,
         episode: pickedEpisode,
-        quality: "720p",
+        quality: pickedQuality,
       });
       setCreateOpen(false);
       onClearInitialAnime?.();
@@ -2111,6 +2115,33 @@ export function WatchTogetherView({
                       onChange={(e) => setPickedEpisode(Math.max(1, Number(e.target.value)))}
                       className="w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs text-ink"
                     />
+                  </div>
+                </div>
+              )}
+
+              {pickedAnime && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted">
+                    Качество потока (авто-резерв 720p/480p если 1080p нет)
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 text-xs">
+                    {(["1080p", "720p", "480p"] as const).map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => {
+                          setPickedQuality(q);
+                          localStorage.setItem("akari_preferred_quality", q);
+                        }}
+                        className={`rounded-lg border py-1.5 font-semibold tabular-nums transition-colors ${
+                          pickedQuality === q
+                            ? "border-accent bg-accent/15 text-accent"
+                            : "border-line bg-canvas text-muted hover:text-ink"
+                        }`}
+                      >
+                        {q === "1080p" ? "1080p HD" : q}
+                      </button>
+                    ))}
                   </div>
                 </div>
               )}

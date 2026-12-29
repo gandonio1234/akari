@@ -233,8 +233,8 @@ export function App() {
   const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig | null>(null);
 
   // Cloud Auth, Profile, Sync & Announcement (instant boot from cached profile — never hangs on spinner!)
-  const [appVersion, setAppVersion] = useState<string>("5.2.3");
-  const appVersionRef = useRef<string>("5.2.3");
+  const [appVersion, setAppVersion] = useState<string>("5.3.0");
+  const appVersionRef = useRef<string>("5.3.0");
   const [userProfile, setUserProfile] = useState<AkariUserProfile | null>(() =>
     loadCachedProfile()
   );
