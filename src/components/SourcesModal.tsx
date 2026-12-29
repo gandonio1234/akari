@@ -62,9 +62,12 @@ export function SourcesModal({ onClose, onSaved }: SourcesModalProps) {
       role="dialog"
       aria-modal="true"
       aria-label="Пользовательские источники озвучек"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="flex w-full max-w-2xl flex-col rounded-lg border border-line bg-surface shadow-md">
-        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-md">
+        <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3.5 sm:px-5">
           <div>
             <h2 className="text-lg font-semibold tracking-tight text-ink">
               Пользовательские источники (sources.json)
@@ -84,7 +87,7 @@ export function SourcesModal({ onClose, onSaved }: SourcesModalProps) {
           </button>
         </div>
 
-        <div className="max-h-[60vh] space-y-3 overflow-y-auto p-5">
+        <div className="flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
           {error && (
             <div className="rounded-md border border-rosewarn/50 bg-rosewarn/10 px-3 py-2 text-xs text-rosewarn">
               {error}
@@ -100,47 +103,52 @@ export function SourcesModal({ onClose, onSaved }: SourcesModalProps) {
             sources.map((src, index) => (
               <div
                 key={index}
-                className="grid grid-cols-12 items-center gap-2 rounded-lg border border-line bg-canvas/60 p-3"
+                className="flex flex-col gap-2 rounded-lg border border-line bg-canvas/60 p-3 sm:grid sm:grid-cols-12 sm:items-center"
               >
                 <input
                   type="text"
                   value={src.id}
                   onChange={(e) => updateRow(index, { id: e.target.value })}
                   placeholder="id"
-                  className="col-span-3 rounded border border-line bg-elevated px-2.5 py-1.5 text-xs text-ink focus:border-gold focus:outline-none"
+                  className="w-full rounded border border-line bg-elevated px-2.5 py-1.5 text-xs text-ink focus:border-gold focus:outline-none sm:col-span-3"
                 />
                 <input
                   type="text"
                   value={src.name}
                   onChange={(e) => updateRow(index, { name: e.target.value })}
                   placeholder="Название студии / моста"
-                  className="col-span-3 rounded border border-line bg-elevated px-2.5 py-1.5 text-xs text-ink focus:border-gold focus:outline-none"
+                  className="w-full rounded border border-line bg-elevated px-2.5 py-1.5 text-xs text-ink focus:border-gold focus:outline-none sm:col-span-3"
                 />
                 <input
                   type="url"
                   value={src.baseUrl}
                   onChange={(e) => updateRow(index, { baseUrl: e.target.value })}
                   placeholder="https://..."
-                  className="col-span-4 rounded border border-line bg-elevated px-2.5 py-1.5 text-xs text-ink focus:border-gold focus:outline-none"
+                  className="w-full rounded border border-line bg-elevated px-2.5 py-1.5 text-xs text-ink focus:border-gold focus:outline-none sm:col-span-4"
                 />
-                <label className="col-span-1 flex items-center justify-center">
-                  <input
-                    type="checkbox"
-                    checked={src.enabled}
-                    onChange={(e) =>
-                      updateRow(index, { enabled: e.target.checked })
-                    }
-                    className="h-4 w-4 accent-gold"
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={() => removeRow(index)}
-                  aria-label="Удалить источник"
-                  className="col-span-1 flex justify-center rounded p-1 text-muted hover:text-rosewarn"
-                >
-                  <Trash2 size={14} />
-                </button>
+                <div className="flex items-center justify-between gap-2 pt-0.5 sm:contents">
+                  <label className="flex items-center gap-2 sm:col-span-1 sm:justify-center">
+                    <input
+                      type="checkbox"
+                      checked={src.enabled}
+                      onChange={(e) =>
+                        updateRow(index, { enabled: e.target.checked })
+                      }
+                      className="h-4 w-4 accent-gold"
+                    />
+                    <span className="text-[11px] text-muted sm:hidden">
+                      Активен
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => removeRow(index)}
+                    aria-label="Удалить источник"
+                    className="flex justify-center rounded p-1 text-muted hover:text-rosewarn sm:col-span-1"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
               </div>
             ))
           )}
@@ -155,7 +163,7 @@ export function SourcesModal({ onClose, onSaved }: SourcesModalProps) {
           </button>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-4 py-3 sm:px-5">
           <button
             type="button"
             onClick={onClose}

@@ -36,6 +36,7 @@ import type {
 
 interface UpdateModalProps {
   initialInfo: UpdateInfo | null;
+  appVersion?: string;
   onClose: () => void;
   onUpdateFound: (info: UpdateInfo | null) => void;
   onNotify: (msg: string, kind?: "info" | "error") => void;
@@ -49,12 +50,13 @@ function formatMb(bytes: number): string {
 
 export function UpdateModal({
   initialInfo,
+  appVersion = "5.2.3",
   onClose,
   onUpdateFound,
   onNotify,
   onHistoryRestored,
 }: UpdateModalProps) {
-  const [version, setVersion] = useState<string>("5.2.2");
+  const [version, setVersion] = useState<string>(appVersion);
   const [info, setInfo] = useState<UpdateInfo | null>(initialInfo);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [checking, setChecking] = useState(false);
@@ -70,6 +72,7 @@ export function UpdateModal({
   const [savingCfg, setSavingCfg] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
 
   const androidBridge =
     typeof window !== "undefined"
@@ -83,21 +86,32 @@ export function UpdateModal({
       : undefined;
 
   useEffect(() => {
-    void getAppVersion().then(setVersion).catch(() => {});
+    mountedRef.current = true;
+    let cancelled = false;
+    void getAppVersion()
+      .then((v) => {
+        if (!cancelled) setVersion(v);
+      })
+      .catch(() => {});
     void getUpdaterConfig()
-      .then((cfg) => setConfig(cfg))
+      .then((cfg) => {
+        if (!cancelled) setConfig(cfg);
+      })
       .catch(() => {});
     const w = window as unknown as {
       __akariInstallError?: (msg: string) => void;
     };
     w.__akariInstallError = (msg: string) => {
+      if (cancelled) return;
       setErrorMsg(msg);
       onNotify(msg, "error");
     };
     if (!initialInfo) {
-      void handleCheck();
+      void handleCheck(() => cancelled);
     }
     return () => {
+      cancelled = true;
+      mountedRef.current = false;
       delete w.__akariInstallError;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -113,21 +127,25 @@ export function UpdateModal({
     return () => window.clearInterval(id);
   }, [downloading]);
 
-  async function handleCheck() {
+  async function handleCheck(isCancelled?: () => boolean) {
     setChecking(true);
     setErrorMsg(null);
     setResult(null);
     try {
       const next = await checkForUpdate();
+      if (isCancelled?.() || !mountedRef.current) return;
       setInfo(next);
       onUpdateFound(next.hasUpdate ? next : null);
       if (!next.hasUpdate) {
         onNotify(`У вас уже последняя версия (v${next.currentVersion})`);
       }
     } catch (e) {
+      if (isCancelled?.() || !mountedRef.current) return;
       setErrorMsg(String(e));
     } finally {
-      setChecking(false);
+      if (!isCancelled?.() && mountedRef.current) {
+        setChecking(false);
+      }
     }
   }
 
@@ -195,7 +213,7 @@ export function UpdateModal({
       a.href = url;
       a.download = `akari-backup-${stamp}.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       onNotify("Резервная копия истории и настроек сохранена");
     } catch (e) {
       onNotify(`Ошибка копии: ${String(e)}`, "error");
@@ -238,6 +256,9 @@ export function UpdateModal({
       role="dialog"
       aria-modal="true"
       aria-label="Обновления Akari"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
         {/* Header */}
@@ -388,7 +409,7 @@ export function UpdateModal({
               {info?.hasUpdate && info.assetUrl && (
                 <button
                   type="button"
-                  disabled={downloading}
+                  disabled={downloading || checking}
                   onClick={() => void handleDownloadAndInstall()}
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-ink transition-colors hover:bg-accent-strong disabled:opacity-50"
                 >
@@ -434,7 +455,11 @@ export function UpdateModal({
                 onClick={() => void handleExportBackup()}
                 className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:border-accent disabled:opacity-50"
               >
-                <FolderDown size={14} className="shrink-0 text-accent" />
+                {backupBusy ? (
+                  <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
+                ) : (
+                  <FolderDown size={14} className="shrink-0 text-accent" />
+                )}
                 <span>Сохранить</span>
               </button>
               <button
@@ -443,7 +468,11 @@ export function UpdateModal({
                 onClick={() => fileInputRef.current?.click()}
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:border-accent disabled:opacity-50"
               >
-                <FolderUp size={14} className="text-accent" />
+                {backupBusy ? (
+                  <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
+                ) : (
+                  <FolderUp size={14} className="text-accent" />
+                )}
                 <span>Восстановить</span>
               </button>
               <input

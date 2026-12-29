@@ -25,48 +25,71 @@ const CDN_AVATARS_BASE = "https://akari-anime-cloud.web.app/avatars";
 
 interface DiscordRpcModalProps {
   isCreator: boolean;
+  appVersion?: string;
   onClose: () => void;
   onConfigSaved: (cfg: DiscordRpcConfig) => void;
   onNotify: (msg: string, kind?: "info" | "error") => void;
 }
 
-const DEFAULT_CFG: DiscordRpcConfig = {
-  enabled: true,
-  mode: "custom",
-  clientId: "",
-  activityType: 3,
-  details: "Создатель Akari",
-  state: "В сети · Канеки Кен",
-  largeImage: `${CDN_AVATARS_BASE}/anime-kaneki.jpg`,
-  largeText: "Канеки Кен · Akari",
-  smallImage: `${CDN_AVATARS_BASE}/icon-kaneki.png`,
-  smallText: "Akari v5.2.2",
-  showTimer: true,
-  buttonLabel: "Скачать Akari",
-  buttonUrl: "https://github.com/gandonio1234/akari",
-};
+function makeDefaultCfg(appVersion: string): DiscordRpcConfig {
+  return {
+    enabled: true,
+    mode: "custom",
+    clientId: "",
+    activityType: 3,
+    details: "Создатель Akari",
+    state: "В сети · Канеки Кен",
+    largeImage: `${CDN_AVATARS_BASE}/anime-kaneki.jpg`,
+    largeText: "Канеки Кен · Akari",
+    smallImage: `${CDN_AVATARS_BASE}/icon-kaneki.png`,
+    smallText: `Akari v${appVersion}`,
+    showTimer: true,
+    buttonLabel: "Скачать Akari",
+    buttonUrl: "https://github.com/gandonio1234/akari",
+  };
+}
 
 export function DiscordRpcModal({
   isCreator,
+  appVersion = "5.2.3",
   onClose,
   onConfigSaved,
   onNotify,
 }: DiscordRpcModalProps) {
-  const [cfg, setCfg] = useState<DiscordRpcConfig>(DEFAULT_CFG);
+  const [cfg, setCfg] = useState<DiscordRpcConfig>(() =>
+    makeDefaultCfg(appVersion)
+  );
   const [status, setStatus] = useState<DiscordRpcStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [smallImgBroken, setSmallImgBroken] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
+    setSmallImgBroken(false);
+  }, [cfg.smallImage]);
+
+  useEffect(() => {
+    let cancelled = false;
     Promise.all([getDiscordRpcConfig(), getDiscordRpcStatus()])
       .then(([c, st]) => {
+        if (cancelled) return;
         setCfg(c);
         setStatus(st);
+        setLoadError(null);
         if (!c.clientId) setGuideOpen(true);
       })
-      .catch(() => {})
-      .finally(() => setLoading(false));
+      .catch((e) => {
+        if (cancelled) return;
+        setLoadError(`Не удалось загрузить статус Discord: ${String(e)}`);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const presets: {
@@ -86,7 +109,7 @@ export function DiscordRpcModal({
         largeImage: `${CDN_AVATARS_BASE}/anime-kaneki.jpg`,
         largeText: "Канеки Кен",
         smallImage: `${CDN_AVATARS_BASE}/icon-kaneki.png`,
-        smallText: "Akari v5.2.2",
+        smallText: `Akari v${appVersion}`,
         showTimer: true,
         buttonLabel: "Скачать Akari",
         buttonUrl: "https://github.com/gandonio1234/akari",
@@ -102,7 +125,7 @@ export function DiscordRpcModal({
         largeImage: `${CDN_AVATARS_BASE}/icon-classic.png`,
         largeText: "Akari · Без рекламы",
         smallImage: `${CDN_AVATARS_BASE}/anime-kaneki.jpg`,
-        smallText: "Akari v5.2.2",
+        smallText: `Akari v${appVersion}`,
         showTimer: true,
       },
     },
@@ -120,6 +143,8 @@ export function DiscordRpcModal({
         smallImage: `${CDN_AVATARS_BASE}/icon-gojo.png`,
         smallText: "Онлайн",
         showTimer: true,
+        buttonLabel: "",
+        buttonUrl: "",
       },
     },
     {
@@ -136,6 +161,8 @@ export function DiscordRpcModal({
         smallImage: `${CDN_AVATARS_BASE}/icon-obsidian.png`,
         smallText: "Akari Studio",
         showTimer: true,
+        buttonLabel: "",
+        buttonUrl: "",
       },
     },
   ];
@@ -178,6 +205,10 @@ export function DiscordRpcModal({
       setSaving(false);
     }
   }
+
+  const clientIdInvalid =
+    cfg.clientId.length > 0 &&
+    (cfg.clientId.length < 17 || cfg.clientId.length > 22);
 
   const activityVerb =
     cfg.activityType === 3
@@ -251,7 +282,8 @@ export function DiscordRpcModal({
                     ? "Подключено к Discord — статус активен на всех серверах"
                     : !status?.supported
                       ? "На телефоне настройки сохраняются, а отображение работает на ПК (Windows / Linux)"
-                      : status?.lastError ||
+                      : loadError ||
+                        status?.lastError ||
                         "Включите переключатель и укажите Application ID Discord"}
                 </span>
               </div>
@@ -260,9 +292,16 @@ export function DiscordRpcModal({
                 <input
                   type="checkbox"
                   checked={cfg.enabled}
-                  onChange={(e) =>
-                    setCfg((prev) => ({ ...prev, enabled: e.target.checked }))
-                  }
+                  onChange={(e) => {
+                    const nextEnabled = e.target.checked;
+                    setCfg((prev) => ({ ...prev, enabled: nextEnabled }));
+                    if (!nextEnabled) {
+                      setLoadError(null);
+                      setStatus((prev) =>
+                        prev ? { ...prev, lastError: null } : prev
+                      );
+                    }
+                  }}
                   className="h-4 w-4 accent-accent"
                 />
                 <span>{cfg.enabled ? "Включено" : "Выключено"}</span>
@@ -284,14 +323,12 @@ export function DiscordRpcModal({
                       (e.currentTarget as HTMLImageElement).src = "/avatars/anime-kaneki.jpg";
                     }}
                   />
-                  {cfg.smallImage && (
+                  {cfg.smallImage && !smallImgBroken && (
                     <img
                       src={cfg.smallImage}
                       alt=""
                       className="absolute -bottom-1 -right-1 h-6 w-6 rounded-full border-2 border-[#111214] bg-[#111214] object-cover"
-                      onError={(e) => {
-                        (e.currentTarget as HTMLImageElement).style.display = "none";
-                      }}
+                      onError={() => setSmallImgBroken(true)}
                     />
                   )}
                 </div>
@@ -417,16 +454,31 @@ export function DiscordRpcModal({
               </div>
               <input
                 type="text"
+                maxLength={22}
                 value={cfg.clientId}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const nextId = e.target.value.replace(/[^0-9]/g, "").slice(0, 22);
                   setCfg((prev) => ({
                     ...prev,
-                    clientId: e.target.value.replace(/[^0-9]/g, ""),
-                  }))
-                }
-                placeholder="Вставьте 18–19 цифр Application ID (например: 1324567890123456789)"
-                className="w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink placeholder:font-sans placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                    clientId: nextId,
+                  }));
+                  setLoadError(null);
+                  setStatus((prev) =>
+                    prev ? { ...prev, lastError: null } : prev
+                  );
+                }}
+                placeholder="Вставьте 17–22 цифры Application ID (например: 1324567890123456789)"
+                className={`w-full rounded-md border bg-surface px-3 py-2 font-mono text-xs text-ink placeholder:font-sans placeholder:text-muted/60 focus:outline-none ${
+                  clientIdInvalid
+                    ? "border-rosewarn focus:border-rosewarn"
+                    : "border-line focus:border-accent"
+                }`}
               />
+              {clientIdInvalid && (
+                <p className="text-[11px] text-rosewarn">
+                  Application ID должен содержать от 17 до 22 цифр (сейчас: {cfg.clientId.length}).
+                </p>
+              )}
               {guideOpen && (
                 <div className="space-y-1.5 rounded-md border border-line/70 bg-surface p-2.5 text-[11px] leading-relaxed text-muted">
                   <p className="font-semibold text-ink">
@@ -457,36 +509,47 @@ export function DiscordRpcModal({
             </div>
 
             {/* Custom Text Fields */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-muted">
-                  Первая строка статуса
-                </label>
-                <input
-                  type="text"
-                  maxLength={128}
-                  value={cfg.details}
-                  onChange={(e) =>
-                    setCfg((prev) => ({ ...prev, details: e.target.value }))
-                  }
-                  placeholder="Создатель Akari"
-                  className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-muted">
-                  Вторая строка (подробности)
-                </label>
-                <input
-                  type="text"
-                  maxLength={128}
-                  value={cfg.state}
-                  onChange={(e) =>
-                    setCfg((prev) => ({ ...prev, state: e.target.value }))
-                  }
-                  placeholder="В сети · Канеки Кен"
-                  className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
-                />
+            <div className="space-y-1.5">
+              {cfg.mode === "auto" && (
+                <p className="text-[11px] text-muted">
+                  В режиме «Авто» эти строки временно заменяются текущим аниме, мангой или комнатой.
+                </p>
+              )}
+              <div
+                className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${
+                  cfg.mode === "auto" ? "opacity-60" : ""
+                }`}
+              >
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted">
+                    Первая строка статуса
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={128}
+                    value={cfg.details}
+                    onChange={(e) =>
+                      setCfg((prev) => ({ ...prev, details: e.target.value }))
+                    }
+                    placeholder="Создатель Akari"
+                    className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted">
+                    Вторая строка (подробности)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={128}
+                    value={cfg.state}
+                    onChange={(e) =>
+                      setCfg((prev) => ({ ...prev, state: e.target.value }))
+                    }
+                    placeholder="В сети · Канеки Кен"
+                    className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
+                  />
+                </div>
               </div>
             </div>
 
@@ -631,7 +694,7 @@ export function DiscordRpcModal({
 
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || (cfg.enabled && clientIdInvalid)}
               onClick={() => void handleSaveAndApply()}
               className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong disabled:opacity-50"
             >

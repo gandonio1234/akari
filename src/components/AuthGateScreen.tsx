@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -58,8 +58,11 @@ export function AuthGateScreen({
   const [showPassword, setShowPassword] = useState(false);
   const [avatarId, setAvatarId] = useState("anime-gojo");
   const [avatarTab, setAvatarTab] = useState<AvatarCategory>("anime");
-  const [busy, setBusy] = useState(false);
+  const [busySource, setBusySource] = useState<null | "form" | "google">(null);
+  const busy = busySource !== null;
   const [browserAuthWaiting, setBrowserAuthWaiting] = useState(false);
+  const authCancelledRef = useRef(false);
+  const authAttemptIdRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -71,14 +74,14 @@ export function AuthGateScreen({
     e.preventDefault();
     setError(null);
     setNotice(null);
-    setBusy(true);
+    setBusySource("form");
     try {
       const profile = await loginWithEmailOrUsername(identifier, password, appVersion);
       onAuthenticated(profile);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusySource(null);
     }
   }
 
@@ -86,7 +89,7 @@ export function AuthGateScreen({
     e.preventDefault();
     setError(null);
     setNotice(null);
-    setBusy(true);
+    setBusySource("form");
     try {
       const profile = await registerWithEmail({
         email,
@@ -100,7 +103,7 @@ export function AuthGateScreen({
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusySource(null);
     }
   }
 
@@ -108,7 +111,7 @@ export function AuthGateScreen({
     e.preventDefault();
     setError(null);
     setNotice(null);
-    setBusy(true);
+    setBusySource("form");
     try {
       const sentTo = await requestPasswordReset(identifier);
       setNotice(`Письмо для сброса пароля отправлено на ${sentTo}.`);
@@ -116,14 +119,26 @@ export function AuthGateScreen({
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusySource(null);
     }
   }
 
+  function handleCancelBrowserAuth() {
+    authCancelledRef.current = true;
+    authAttemptIdRef.current += 1;
+    setBrowserAuthWaiting(false);
+    setNotice(null);
+    setError(null);
+    setBusySource(null);
+    void cancelGoogleBrowserSignIn().catch(() => {});
+  }
+
   async function handleGoogleLogin(intent: "login" | "register" = "login") {
+    const attemptId = ++authAttemptIdRef.current;
+    authCancelledRef.current = false;
     setError(null);
     setNotice(null);
-    setBusy(true);
+    setBusySource("google");
 
     const googleOpts = {
       intent,
@@ -182,12 +197,19 @@ export function AuthGateScreen({
           };
           androidBridge.signInWithGoogle?.(GOOGLE_WEB_CLIENT_ID);
         });
+        setNotice("Завершаем вход через Google...");
         const profile = await loginWithGoogleIdToken(idToken, appVersion, googleOpts);
+        if (authAttemptIdRef.current !== attemptId || authCancelledRef.current) return;
         onAuthenticated(profile);
       } catch (err) {
-        handleGoogleError(err);
+        if (authAttemptIdRef.current === attemptId && !authCancelledRef.current) {
+          handleGoogleError(err);
+        }
       } finally {
-        setBusy(false);
+        if (authAttemptIdRef.current === attemptId) {
+          setNotice(null);
+          setBusySource(null);
+        }
       }
       return;
     }
@@ -203,16 +225,21 @@ export function AuthGateScreen({
       setNotice("Открыт ваш браузер — выберите нужную почту Google для входа в Akari.");
       try {
         const authRes = await startGoogleBrowserSignIn(intent);
-        setBrowserAuthWaiting(false);
-        setNotice(null);
+        if (authAttemptIdRef.current !== attemptId || authCancelledRef.current) return;
+        setNotice("Завершаем вход через Google...");
         const profile = await loginWithGoogleIdToken(authRes.idToken, appVersion, googleOpts);
+        if (authAttemptIdRef.current !== attemptId || authCancelledRef.current) return;
         onAuthenticated(profile);
       } catch (err) {
-        setBrowserAuthWaiting(false);
-        setNotice(null);
-        handleGoogleError(err);
+        if (authAttemptIdRef.current === attemptId && !authCancelledRef.current) {
+          handleGoogleError(err);
+        }
       } finally {
-        setBusy(false);
+        if (authAttemptIdRef.current === attemptId) {
+          setBrowserAuthWaiting(false);
+          setNotice(null);
+          setBusySource(null);
+        }
       }
       return;
     }
@@ -220,11 +247,16 @@ export function AuthGateScreen({
     // 3) Plain web fallback
     try {
       const profile = await loginWithGooglePopup(appVersion, googleOpts);
+      if (authAttemptIdRef.current !== attemptId || authCancelledRef.current) return;
       onAuthenticated(profile);
     } catch (err) {
-      handleGoogleError(err);
+      if (authAttemptIdRef.current === attemptId && !authCancelledRef.current) {
+        handleGoogleError(err);
+      }
     } finally {
-      setBusy(false);
+      if (authAttemptIdRef.current === attemptId) {
+        setBusySource(null);
+      }
     }
   }
 
@@ -344,7 +376,7 @@ export function AuthGateScreen({
               {browserAuthWaiting && (
                 <button
                   type="button"
-                  onClick={() => void cancelGoogleBrowserSignIn()}
+                  onClick={handleCancelBrowserAuth}
                   className="shrink-0 rounded border border-line bg-canvas px-2 py-1 text-[11px] font-medium text-muted hover:border-rosewarn/60 hover:text-rosewarn"
                 >
                   Отмена
@@ -410,7 +442,7 @@ export function AuthGateScreen({
                 disabled={busy || !cloudReady}
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent py-2.5 text-sm font-semibold text-accent-ink transition-colors hover:bg-accent-strong disabled:opacity-50"
               >
-                {busy ? <Loader2 size={16} className="animate-spin" /> : <LogIn size={16} />}
+                {busySource === "form" ? <Loader2 size={16} className="animate-spin" /> : <LogIn size={16} />}
                 <span>Войти в Akari</span>
               </button>
 
@@ -427,7 +459,11 @@ export function AuthGateScreen({
                 onClick={() => void handleGoogleLogin("login")}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
               >
-                <Mail size={15} className="text-accent" />
+                {busySource === "google" ? (
+                  <Loader2 size={15} className="animate-spin text-accent" />
+                ) : (
+                  <Mail size={15} className="text-accent" />
+                )}
                 <span>Войти через Google (выбор почты в браузере)</span>
               </button>
             </form>
@@ -557,7 +593,7 @@ export function AuthGateScreen({
                 disabled={busy || !cloudReady}
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent py-2.5 text-sm font-semibold text-accent-ink transition-colors hover:bg-accent-strong disabled:opacity-50"
               >
-                {busy ? <Loader2 size={16} className="animate-spin" /> : <UserPlus size={16} />}
+                {busySource === "form" ? <Loader2 size={16} className="animate-spin" /> : <UserPlus size={16} />}
                 <span>Создать аккаунт</span>
               </button>
 
@@ -574,7 +610,11 @@ export function AuthGateScreen({
                 onClick={() => void handleGoogleLogin("register")}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
               >
-                <Mail size={15} className="text-accent" />
+                {busySource === "google" ? (
+                  <Loader2 size={15} className="animate-spin text-accent" />
+                ) : (
+                  <Mail size={15} className="text-accent" />
+                )}
                 <span>Регистрация через Google (выбор почты в браузере)</span>
               </button>
             </form>
@@ -605,9 +645,10 @@ export function AuthGateScreen({
                 <button
                   type="submit"
                   disabled={busy || !cloudReady}
-                  className="flex-1 rounded-lg bg-accent py-2 text-xs font-semibold text-accent-ink disabled:opacity-50"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent py-2 text-xs font-semibold text-accent-ink disabled:opacity-50"
                 >
-                  Отправить письмо
+                  {busySource === "form" && <Loader2 size={14} className="animate-spin" />}
+                  <span>Отправить письмо</span>
                 </button>
               </div>
             </form>

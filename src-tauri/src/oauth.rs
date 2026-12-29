@@ -5,11 +5,18 @@
 //! protected by a 256-bit cryptographic CSRF `state`.
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "android"))]
 use sha2::{Digest, Sha256};
+#[cfg(not(target_os = "android"))]
 use std::collections::hash_map::RandomState;
+#[cfg(not(target_os = "android"))]
 use std::hash::{BuildHasher, Hasher};
+#[cfg(not(target_os = "android"))]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(not(target_os = "android"))]
+use std::sync::Arc;
+use std::sync::Mutex;
+#[cfg(not(target_os = "android"))]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,35 +28,41 @@ pub struct DesktopGoogleAuthResult {
 
 #[derive(Default)]
 pub struct DesktopOAuthState {
-    cancel_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    cancel_tx: Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>>,
 }
 
 impl DesktopOAuthState {
     pub fn cancel_active(&self) {
         if let Ok(mut g) = self.cancel_tx.lock() {
-            if let Some(tx) = g.take() {
+            if let Some((_, tx)) = g.take() {
                 let _ = tx.send(());
             }
         }
     }
 
-    fn replace_cancel(&self, next: tokio::sync::oneshot::Sender<()>) {
+    #[cfg(not(target_os = "android"))]
+    fn replace_cancel(&self, attempt_id: u64, next: tokio::sync::oneshot::Sender<()>) {
         if let Ok(mut g) = self.cancel_tx.lock() {
-            if let Some(prev) = g.replace(next) {
+            if let Some((_, prev)) = g.replace((attempt_id, next)) {
                 let _ = prev.send(());
             }
         }
     }
 
-    fn clear_cancel(&self) {
+    #[cfg(not(target_os = "android"))]
+    fn clear_cancel(&self, attempt_id: u64) {
         if let Ok(mut g) = self.cancel_tx.lock() {
-            *g = None;
+            if g.as_ref().is_some_and(|(id, _)| *id == attempt_id) {
+                *g = None;
+            }
         }
     }
 }
 
+#[cfg(not(target_os = "android"))]
 static STATE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(not(target_os = "android"))]
 fn generate_csrf_state() -> String {
     let mut hasher = Sha256::new();
     // Mix OS CSPRNG-seeded RandomState samples + process entropy + optional /dev/urandom
@@ -101,8 +114,10 @@ fn open_in_system_browser(url: &str) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
+        // Invoke rundll32 directly instead of `cmd /C start` so unescaped `&` query params
+        // in the OAuth URL are never interpreted as command separators.
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -139,8 +154,8 @@ pub async fn start_google_browser_auth(
     oauth_state: &DesktopOAuthState,
 ) -> Result<DesktopGoogleAuthResult, String> {
     use axum::{
-        extract::State as AxumState,
-        http::StatusCode,
+        extract::{DefaultBodyLimit, State as AxumState},
+        http::{header, StatusCode},
         response::{Html, IntoResponse},
         routing::post,
         Router,
@@ -149,6 +164,7 @@ pub async fn start_google_browser_auth(
     use tokio::sync::oneshot;
 
     let clean_mode = if mode == "register" { "register" } else { "login" };
+    let attempt_id = STATE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let expected_state = generate_csrf_state();
 
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -161,7 +177,7 @@ pub async fn start_google_browser_auth(
 
     let (result_tx, result_rx) = oneshot::channel::<Result<DesktopGoogleAuthResult, String>>();
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-    oauth_state.replace_cancel(cancel_tx);
+    oauth_state.replace_cancel(attempt_id, cancel_tx);
 
     #[derive(Clone)]
     struct CallbackCtx {
@@ -196,6 +212,7 @@ pub async fn start_google_browser_auth(
         if state_val.is_empty() || state_val != ctx.expected_state {
             return (
                 StatusCode::FORBIDDEN,
+                [(header::CONNECTION, "close")],
                 Html(render_result_html(
                     false,
                     "Ошибка безопасности",
@@ -205,18 +222,28 @@ pub async fn start_google_browser_auth(
         }
 
         let tx_opt = ctx.tx.lock().ok().and_then(|mut g| g.take());
+        let Some(tx) = tx_opt else {
+            return (
+                StatusCode::CONFLICT,
+                [(header::CONNECTION, "close")],
+                Html(render_result_html(
+                    false,
+                    "Сессия входа уже завершена",
+                    "Эту вкладку можно закрыть и вернуться в приложение Akari.",
+                )),
+            );
+        };
 
         if !err_val.is_empty() {
-            if let Some(tx) = tx_opt {
-                let msg = if err_val == "cancelled" {
-                    "Вход через Google отменён.".to_string()
-                } else {
-                    format!("Ошибка входа через Google: {err_val}")
-                };
-                let _ = tx.send(Err(msg));
-            }
+            let msg = if err_val == "cancelled" {
+                "Вход через Google отменён.".to_string()
+            } else {
+                format!("Ошибка входа через Google: {err_val}")
+            };
+            let _ = tx.send(Err(msg));
             return (
                 StatusCode::OK,
+                [(header::CONNECTION, "close")],
                 Html(render_result_html(
                     false,
                     "Вход отменён",
@@ -226,11 +253,10 @@ pub async fn start_google_browser_auth(
         }
 
         if id_token.trim().is_empty() {
-            if let Some(tx) = tx_opt {
-                let _ = tx.send(Err("Google не передал токен входа.".into()));
-            }
+            let _ = tx.send(Err("Google не передал токен входа.".into()));
             return (
                 StatusCode::BAD_REQUEST,
+                [(header::CONNECTION, "close")],
                 Html(render_result_html(
                     false,
                     "Токен не получен",
@@ -239,15 +265,14 @@ pub async fn start_google_browser_auth(
             );
         }
 
-        if let Some(tx) = tx_opt {
-            let _ = tx.send(Ok(DesktopGoogleAuthResult {
-                id_token,
-                email: (!email.trim().is_empty()).then_some(email.trim().to_string()),
-            }));
-        }
+        let _ = tx.send(Ok(DesktopGoogleAuthResult {
+            id_token,
+            email: (!email.trim().is_empty()).then_some(email.trim().to_string()),
+        }));
 
         (
             StatusCode::OK,
+            [(header::CONNECTION, "close")],
             Html(render_result_html(
                 true,
                 "Аккаунт выбран!",
@@ -263,6 +288,7 @@ pub async fn start_google_browser_auth(
 
     let app = Router::new()
         .route("/callback", post(handle_callback))
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(ctx);
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -273,6 +299,7 @@ pub async fn start_google_browser_auth(
             })
             .await;
     });
+    let server_abort = server_handle.abort_handle();
 
     let auth_url = format!(
         "https://akari-anime-cloud.web.app/auth-desktop.html?port={port}&state={expected_state}&mode={clean_mode}"
@@ -280,30 +307,44 @@ pub async fn start_google_browser_auth(
 
     if let Err(e) = open_in_system_browser(&auth_url) {
         let _ = shutdown_tx.send(());
-        oauth_state.clear_cancel();
+        if tokio::time::timeout(Duration::from_millis(500), server_handle)
+            .await
+            .is_err()
+        {
+            server_abort.abort();
+        }
+        oauth_state.clear_cancel(attempt_id);
         return Err(e);
     }
 
-    let outcome = tokio::select! {
+    let (outcome, should_flush) = tokio::select! {
         res = result_rx => {
-            match res {
+            let inner = match res {
                 Ok(inner) => inner,
                 Err(_) => Err("Вход через браузер был прерван.".into()),
-            }
+            };
+            (inner, true)
         }
         _ = cancel_rx => {
-            Err("Вход через Google отменён.".into())
+            (Err("Вход через Google отменён.".into()), false)
         }
         _ = tokio::time::sleep(Duration::from_secs(180)) => {
-            Err("Время ожидания выбора аккаунта в браузере истекло (3 мин). Попробуйте снова.".into())
+            (Err("Время ожидания выбора аккаунта в браузере истекло (3 мин). Попробуйте снова.".into()), false)
         }
     };
 
-    // Give the HTTP response 250ms to flush to the browser before stopping the listener
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    if should_flush {
+        // Give the HTTP response 250ms to flush to the browser before stopping the listener
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     let _ = shutdown_tx.send(());
-    let _ = server_handle.await;
-    oauth_state.clear_cancel();
+    if tokio::time::timeout(Duration::from_millis(500), server_handle)
+        .await
+        .is_err()
+    {
+        server_abort.abort();
+    }
+    oauth_state.clear_cancel(attempt_id);
 
     outcome
 }
@@ -325,7 +366,7 @@ h1{{margin:0 0 8px;font-size:20px}}p{{margin:0;font-size:13px;color:#a6aec4;line
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
 

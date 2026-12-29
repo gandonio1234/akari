@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "anime-launcher"
-version = "5.2.2"
+version = "5.2.3"
 dependencies = [
  "async-trait",
  "axum",

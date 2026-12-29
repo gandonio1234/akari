@@ -38,6 +38,7 @@ use crate::updater::{
 };
 use reqwest::Client;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Manager, State};
@@ -576,13 +577,47 @@ async fn get_update_progress(state: State<'_, AppState>) -> Result<UpdateProgres
     Ok(state.updater.get_progress())
 }
 
+fn is_trusted_app_origin(url: &tauri::Url) -> bool {
+    if url.scheme() == "tauri" {
+        return true;
+    }
+    if matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost") {
+        return true;
+    }
+    #[cfg(debug_assertions)]
+    if matches!(url.scheme(), "http" | "https")
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+        && url.port() == Some(1420)
+    {
+        return true;
+    }
+    false
+}
+
 #[tauri::command]
 async fn restart_app(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).spawn();
-        }
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Не удалось определить путь к приложению: {e}"))?;
+        let exe_path = {
+            #[cfg(target_os = "linux")]
+            {
+                let raw = exe.to_string_lossy();
+                if let Some(stripped) = raw.strip_suffix(" (deleted)") {
+                    std::path::PathBuf::from(stripped)
+                } else {
+                    exe
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                exe
+            }
+        };
+        std::process::Command::new(&exe_path)
+            .spawn()
+            .map_err(|e| format!("Не удалось перезапустить приложение: {e}"))?;
         app.exit(0);
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -623,8 +658,11 @@ async fn export_user_backup(
         }
     }
     let pretty = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&state.data_dir)
+        .map_err(|e| format!("Не удалось создать папку данных для резервной копии: {e}"))?;
     let backup_file = state.data_dir.join("akari_backup.json");
-    let _ = std::fs::write(&backup_file, &pretty);
+    std::fs::write(&backup_file, &pretty)
+        .map_err(|e| format!("Не удалось сохранить резервную копию: {e}"))?;
     Ok(pretty)
 }
 
@@ -766,7 +804,7 @@ async fn start_google_browser_sign_in(
     let m = mode.unwrap_or_else(|| "login".into());
     let res = start_google_browser_auth(&m, &oauth).await;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
+    if res.is_ok() {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
@@ -798,8 +836,10 @@ fn set_app_icon(
     icon_id: String,
 ) -> Result<String, String> {
     let norm = normalize_icon_id(&icon_id);
-    let _ = std::fs::create_dir_all(&state.data_dir);
-    let _ = std::fs::write(state.data_dir.join("app_icon.txt"), norm);
+    std::fs::create_dir_all(&state.data_dir)
+        .map_err(|e| format!("Не удалось создать папку настроек: {e}"))?;
+    std::fs::write(state.data_dir.join("app_icon.txt"), norm)
+        .map_err(|e| format!("Не удалось сохранить выбранную иконку: {e}"))?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let bytes = embedded_app_icon_bytes(norm);
@@ -820,11 +860,29 @@ pub fn run() {
         .with_env_filter(EnvFilter::from_default_env())
         .try_init();
 
+    let trusted_mic_origin = Arc::new(AtomicBool::new(false));
+    let trusted_mic_origin_nav = Arc::clone(&trusted_mic_origin);
+    let trusted_mic_origin_perm = Arc::clone(&trusted_mic_origin);
+
     tauri::Builder::default()
-        .on_permission_request(|_webview, kind| match kind {
-            // Microphone is strictly opt-in: VoicePanel displays a consent modal before calling getUserMedia.
-            // Allowing Microphone here unblocks WebKitGTK (Linux), WebView2 (Windows), and Android WebView.
-            tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+        .on_page_load(move |webview, payload| {
+            // Track the top-level document origin without blocking main-thread IPC
+            // (calling webview.url() inside on_permission_request can deadlock).
+            if webview.label() == "main" {
+                let ok = is_trusted_app_origin(payload.url());
+                trusted_mic_origin_nav.store(ok, Ordering::Release);
+            }
+        })
+        .on_permission_request(move |webview, kind| match kind {
+            // Microphone is allowed only for the main webview on the trusted Akari app origin.
+            // VoicePanel also displays a consent modal before calling getUserMedia.
+            tauri::webview::PermissionKind::Microphone => {
+                if webview.label() == "main" && trusted_mic_origin_perm.load(Ordering::Acquire) {
+                    tauri::webview::PermissionResponse::Allow
+                } else {
+                    tauri::webview::PermissionResponse::Deny
+                }
+            }
             _ => tauri::webview::PermissionResponse::Default,
         })
         .setup(|app| {

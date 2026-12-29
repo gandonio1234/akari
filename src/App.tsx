@@ -52,7 +52,7 @@ import {
   upsertUserListItem,
 } from "./api/tauri";
 import { UserAvatar } from "./cloud/avatars";
-import { loadCachedProfile } from "./cloud/firebase";
+import { isAuthFlowActive, loadCachedProfile } from "./cloud/firebase";
 import {
   dismissRoomInvite,
   ensureUserProfile,
@@ -233,8 +233,8 @@ export function App() {
   const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig | null>(null);
 
   // Cloud Auth, Profile, Sync & Announcement (instant boot from cached profile — never hangs on spinner!)
-  const [appVersion, setAppVersion] = useState<string>("5.2.2");
-  const appVersionRef = useRef<string>("5.2.2");
+  const [appVersion, setAppVersion] = useState<string>("5.2.3");
+  const appVersionRef = useRef<string>("5.2.3");
   const [userProfile, setUserProfile] = useState<AkariUserProfile | null>(() =>
     loadCachedProfile()
   );
@@ -446,6 +446,8 @@ export function App() {
         e.preventDefault();
         void toggleWindowFullscreen().catch(() => {});
       } else if (e.key === "Escape") {
+        setStandaloneStream(null);
+        setQueuePlayIndex(null);
         setDiscordOpen(false);
         setUpdateOpen(false);
         setProfileOpen(false);
@@ -517,9 +519,11 @@ export function App() {
         friendsUnsub = subscribeFriends(user.uid, setFriends);
         invitesUnsub = subscribeRoomInvites(user.uid, setRoomInvites);
       } else if (user && !profile) {
-        void ensureUserProfile(user, appVersionRef.current)
-          .then(setUserProfile)
-          .catch(() => {});
+        if (!isAuthFlowActive()) {
+          void ensureUserProfile(user, appVersionRef.current)
+            .then(setUserProfile)
+            .catch(() => {});
+        }
       } else {
         setUserProfile(null);
         setFriends([]);
@@ -1136,7 +1140,9 @@ export function App() {
                               void markTrackedEpisodeSeen(
                                 al.anilistId,
                                 al.latestReleasedEpisode
-                              ).then(refreshLists);
+                              )
+                                .then(refreshLists)
+                                .catch((e) => notify(String(e), "error"));
                               setTrackedAlerts((prev) =>
                                 prev.filter((x) => x.anilistId !== al.anilistId)
                               );
@@ -1523,7 +1529,9 @@ export function App() {
                   type="button"
                   onClick={() => {
                     const inv = roomInvites[0];
-                    void dismissRoomInvite(userProfile.uid, inv.id);
+                    void dismissRoomInvite(userProfile.uid, inv.id).catch(
+                      () => {}
+                    );
                     setSelectedAnime(null);
                     setPendingJoinRoomId(inv.roomId);
                     setActiveTab("rooms");
@@ -1535,7 +1543,10 @@ export function App() {
                 <button
                   type="button"
                   onClick={() =>
-                    void dismissRoomInvite(userProfile.uid, roomInvites[0].id)
+                    void dismissRoomInvite(
+                      userProfile.uid,
+                      roomInvites[0].id
+                    ).catch(() => {})
                   }
                   aria-label="Отклонить приглашение"
                   className="text-muted hover:text-ink"
@@ -1611,8 +1622,16 @@ export function App() {
               onImported={async (importedItems) => {
                 refreshLists();
                 if (userProfile) {
-                  for (const it of importedItems.slice(0, 80)) {
-                    void pushUserListToCloud(userProfile.uid, it);
+                  const cloudSyncLimit = 80;
+                  for (const it of importedItems.slice(0, cloudSyncLimit)) {
+                    void pushUserListToCloud(userProfile.uid, it).catch(
+                      () => {}
+                    );
+                  }
+                  if (importedItems.length > cloudSyncLimit) {
+                    notify(
+                      `Локально сохранено ${importedItems.length} тайтлов, в облако синхронизированы первые ${cloudSyncLimit}.`
+                    );
                   }
                 }
               }}
@@ -1650,7 +1669,9 @@ export function App() {
                 setActiveTab("catalog");
               }}
               onRemoveHistory={(id) => {
-                void removeWatchProgress(id).then(refreshHistory);
+                void removeWatchProgress(id)
+                  .then(refreshHistory)
+                  .catch((e) => notify(String(e), "error"));
               }}
               onRetry={() => void loadShowcase(true, false)}
             />
@@ -1925,7 +1946,13 @@ export function App() {
         {standaloneStream && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/88 p-6">
             <div className="w-full max-w-5xl">
-              <Suspense fallback={null}>
+              <Suspense
+                fallback={
+                  <div className="flex aspect-video w-full items-center justify-center rounded-xl border border-line bg-canvas text-muted">
+                    <Loader2 size={28} className="animate-spin text-accent" />
+                  </div>
+                }
+              >
                 <CinemaPlayer
                   stream={standaloneStream}
                   lang={lang}
@@ -1959,6 +1986,7 @@ export function App() {
             onOpenDiscordStudio={() => setDiscordOpen(true)}
             onClose={() => setProfileOpen(false)}
             onUpdated={setUserProfile}
+            onEmailVerified={(v) => setAuthEmailVerified(v)}
             onNotify={notify}
           />
         )}
@@ -1966,6 +1994,7 @@ export function App() {
         {discordOpen && (
           <DiscordRpcModal
             isCreator={userProfile?.role === "creator"}
+            appVersion={appVersion}
             onClose={() => setDiscordOpen(false)}
             onConfigSaved={(cfg) => setDiscordConfig(cfg)}
             onNotify={notify}
@@ -1990,12 +2019,47 @@ export function App() {
         {updateOpen && (
           <UpdateModal
             initialInfo={availableUpdate}
+            appVersion={appVersion}
             onClose={() => setUpdateOpen(false)}
             onUpdateFound={setAvailableUpdate}
             onNotify={notify}
             onHistoryRestored={() => {
               refreshHistory();
               refreshLists();
+              const nextTheme = localStorage.getItem("akari_theme") as ThemeId | null;
+              const resolvedTheme =
+                nextTheme && THEMES.some((th) => th.id === nextTheme)
+                  ? nextTheme
+                  : theme;
+              if (nextTheme && THEMES.some((th) => th.id === nextTheme)) {
+                setTheme(nextTheme);
+              }
+              const nextLang = localStorage.getItem("akari_lang") as LangCode | null;
+              const resolvedLang =
+                nextLang && LANGUAGES.some((l) => l.code === nextLang)
+                  ? nextLang
+                  : lang;
+              if (nextLang && LANGUAGES.some((l) => l.code === nextLang)) {
+                setLang(nextLang);
+              }
+              const rawQueue = localStorage.getItem("akari_watch_queue");
+              if (rawQueue) {
+                try {
+                  const parsed = JSON.parse(rawQueue);
+                  if (Array.isArray(parsed)) setWatchQueue(parsed);
+                } catch {
+                  // ignore malformed backup queue
+                }
+              }
+              if (userProfile) {
+                void saveCloudPreferences(userProfile.uid, {
+                  theme: resolvedTheme,
+                  lang: resolvedLang,
+                  autoSkip: localStorage.getItem("akari_auto_skip") === "1",
+                  favorites: [],
+                  updatedAt: Date.now(),
+                });
+              }
             }}
           />
         )}

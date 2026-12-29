@@ -2,6 +2,7 @@ import {
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
   deleteUser,
+  getAdditionalUserInfo,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -41,6 +42,7 @@ import {
   getOrCreateDeviceId,
   loadCachedProfile,
   saveCachedProfile,
+  setAuthFlowActive,
 } from "./firebase";
 import { CREATOR_UID } from "./firebaseConfig";
 import type {
@@ -56,6 +58,68 @@ import type {
   UserRole,
   WatchRoom,
 } from "./types";
+
+function withTimeout<T>(promise: Promise<T>, ms: number, msg: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(msg)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+function recordInstallTelemetry(
+  db: Firestore,
+  user: User,
+  profile: AkariUserProfile,
+  platform: "android" | "windows" | "linux" | "web",
+  appVersion: string,
+  now: number,
+  isNewProfile = false
+): void {
+  const deviceId = getOrCreateDeviceId();
+  const instRef = doc(db, "installs", deviceId);
+  // installs has `allow read: if isModerator()`, so never call getDoc(instRef).
+  const writeCreate = () =>
+    setDoc(
+      instRef,
+      {
+        deviceId,
+        uid: user.uid,
+        username: profile.username,
+        displayName: profile.displayName,
+        platform,
+        appVersion,
+        firstSeenAt: now,
+        lastSeenAt: now,
+      },
+      { merge: true }
+    );
+  const writeUpdate = () =>
+    updateDoc(instRef, {
+      username: profile.username,
+      displayName: profile.displayName,
+      platform,
+      appVersion,
+      lastSeenAt: now,
+    });
+
+  if (isNewProfile) {
+    void writeCreate().catch(() => {
+      void writeUpdate().catch(() => {});
+    });
+    return;
+  }
+
+  void writeUpdate().catch((err: unknown) => {
+    const code = (err as { code?: string } | null)?.code || "";
+    const raw = err instanceof Error ? err.message : String(err);
+    if (code === "not-found" || raw.includes("not-found") || raw.includes("No document to update")) {
+      void writeCreate().catch(() => {});
+    }
+  });
+}
 
 function mapAuthError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
@@ -176,29 +240,45 @@ async function claimCanonicalEmail(
   db: Firestore,
   auth: Auth,
   user: User,
-  isBrandNewAccount: boolean
+  isBrandNewAccount: boolean,
+  intent: "login" | "register" = "register"
 ): Promise<void> {
   if (!user.email) return;
   const canonical = canonicalizeEmail(user.email);
   const hash = await sha256Hex(canonical);
   try {
-    await setDoc(doc(db, "emailRegistry", hash), {
-      uid: user.uid,
-      createdAt: Date.now(),
-    });
+    await withTimeout(
+      setDoc(doc(db, "emailRegistry", hash), {
+        uid: user.uid,
+        createdAt: Date.now(),
+      }),
+      12_000,
+      "Превышено время ожидания проверки почты. Проверьте соединение и попробуйте ещё раз."
+    );
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);
     const isCollision = raw.includes("permission-denied") || raw.includes("PERMISSION_DENIED");
-    if (isBrandNewAccount && isCollision) {
-      // Remove the brand-new duplicate auth user so it can never be reused
-      await deleteUser(user).catch(async () => {
-        await signOut(auth).catch(() => {});
-      });
+    if (isCollision) {
+      if (intent === "register" && isBrandNewAccount) {
+        // Remove the brand-new duplicate auth user so it can never be reused
+        await deleteUser(user).catch(async () => {
+          await signOut(auth).catch(() => {});
+        });
+        throw new Error(
+          "Эта почта (или её Gmail-псевдоним) уже зарегистрирована — второй аккаунт создать нельзя. Перейдите во вкладку «Вход»."
+        );
+      }
+      // For existing returning users or login intent whose hash is already locked in emailRegistry, ignore safely.
+      return;
+    }
+    if (intent === "register" && isBrandNewAccount) {
       throw new Error(
-        "Эта почта (или её Gmail-псевдоним) уже зарегистрирована — второй аккаунт создать нельзя. Перейдите во вкладку «Вход»."
+        raw.includes("Превышено время ожидания")
+          ? raw
+          : `Не удалось завершить проверку почты. Проверьте соединение и попробуйте ещё раз. (${raw})`
       );
     }
-    // For existing returning users whose hash is already locked in emailRegistry, ignore safely.
+    // For existing returning users / login intent, ignore transient backfill errors safely.
   }
 }
 
@@ -234,8 +314,17 @@ export function subscribeAuth(
   }
 
   let profileUnsub: Unsubscribe | null = null;
+  let fallbackTimer: number | null = null;
 
-  const authUnsub = onAuthStateChanged(handle.auth, async (user) => {
+  const clearFallbackTimer = () => {
+    if (fallbackTimer !== null) {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
+
+  const authUnsub = onAuthStateChanged(handle.auth, (user) => {
+    clearFallbackTimer();
     if (profileUnsub) {
       profileUnsub();
       profileUnsub = null;
@@ -253,7 +342,8 @@ export function subscribeAuth(
     }
 
     let emitted = Boolean(cached && cached.uid === user.uid);
-    const fallbackTimer = window.setTimeout(() => {
+    fallbackTimer = window.setTimeout(() => {
+      fallbackTimer = null;
       if (!emitted) {
         emitted = true;
         onChange(user, null);
@@ -264,7 +354,7 @@ export function subscribeAuth(
     profileUnsub = onSnapshot(
       profileRef,
       (snap) => {
-        window.clearTimeout(fallbackTimer);
+        clearFallbackTimer();
         emitted = true;
         if (snap.exists()) {
           const data = snap.data() as AkariUserProfile;
@@ -275,7 +365,7 @@ export function subscribeAuth(
         }
       },
       () => {
-        window.clearTimeout(fallbackTimer);
+        clearFallbackTimer();
         if (!emitted) {
           emitted = true;
           onChange(user, null);
@@ -285,6 +375,7 @@ export function subscribeAuth(
   });
 
   return () => {
+    clearFallbackTimer();
     authUnsub();
     if (profileUnsub) profileUnsub();
   };
@@ -295,7 +386,8 @@ export async function ensureUserProfile(
   appVersion: string,
   preferredUsername?: string,
   preferredDisplayName?: string,
-  avatarId = "akari-moon"
+  avatarId = "akari-moon",
+  existingData?: AkariUserProfile | null
 ): Promise<AkariUserProfile> {
   const handle = getCloudHandle();
   if (!handle) throw new Error("Облако Firebase ещё не настроено.");
@@ -303,13 +395,23 @@ export async function ensureUserProfile(
   const now = Date.now();
   const platform = detectPlatform();
   const ref = doc(handle.db, "users", user.uid);
-  const existing = await getDoc(ref);
+  let prev: AkariUserProfile | null;
+  if (existingData !== undefined) {
+    prev = existingData;
+  } else {
+    const existing = await withTimeout(
+      getDoc(ref),
+      12_000,
+      "Превышено время ожидания загрузки профиля. Проверьте соединение."
+    );
+    prev = existing.exists() ? (existing.data() as AkariUserProfile) : null;
+  }
 
   const creatorVerified = isCreatorUser(user) && user.emailVerified;
+  const isNewProfile = prev === null;
   let profile: AkariUserProfile;
 
-  if (existing.exists()) {
-    const prev = existing.data() as AkariUserProfile;
+  if (prev !== null) {
     const role: UserRole = creatorVerified ? "creator" : prev.role;
     const patch: Partial<AkariUserProfile> = {
       platform,
@@ -318,8 +420,15 @@ export async function ensureUserProfile(
     };
     if (creatorVerified && prev.role !== "creator") {
       patch.role = "creator";
+      await withTimeout(
+        updateDoc(ref, patch),
+        12_000,
+        "Превышено время ожидания обновления профиля."
+      ).catch(() => {});
+    } else {
+      // Fire-and-forget lastSeenAt update so login never stalls on Firestore writes
+      void updateDoc(ref, patch).catch(() => {});
     }
-    await updateDoc(ref, patch).catch(() => {});
     profile = { ...prev, ...patch, role };
   } else {
     const fallbackBase =
@@ -328,21 +437,29 @@ export async function ensureUserProfile(
           (user.email ? user.email.split("@")[0] : "") ||
           `akari${user.uid.slice(0, 6)}`
       ) || `akari${user.uid.slice(0, 6)}`;
-    let usernameLower = fallbackBase.slice(0, 20);
+    let usernameLower = fallbackBase.slice(0, 24);
     if (usernameLower.length < 3) usernameLower = `${usernameLower}123`;
 
     // Reserve username safely if not already taken
     if (user.email) {
       try {
         const uRef = doc(handle.db, "usernames", usernameLower);
-        const uSnap = await getDoc(uRef);
+        const uSnap = await withTimeout(
+          getDoc(uRef),
+          12_000,
+          "Превышено время ожидания проверки ника."
+        );
         if (uSnap.exists() && uSnap.data()?.uid !== user.uid) {
-          usernameLower = `${usernameLower.slice(0, 15)}${Math.floor(1000 + Math.random() * 9000)}`;
+          usernameLower = `${usernameLower.slice(0, 19)}${Math.floor(1000 + Math.random() * 9000)}`;
         }
-        await setDoc(doc(handle.db, "usernames", usernameLower), {
-          uid: user.uid,
-          email: user.email.toLowerCase(),
-        });
+        await withTimeout(
+          setDoc(doc(handle.db, "usernames", usernameLower), {
+            uid: user.uid,
+            email: user.email.toLowerCase(),
+          }),
+          12_000,
+          "Превышено время ожидания резервирования ника."
+        );
       } catch {
         // Non-fatal if username reservation conflicted
       }
@@ -378,42 +495,32 @@ export async function ensureUserProfile(
       lastSeenAt: now,
     };
 
-    await setDoc(ref, profile);
+    await withTimeout(
+      setDoc(ref, profile),
+      12_000,
+      "Превышено время ожидания сохранения профиля. Попробуйте ещё раз."
+    );
   }
 
-  // Save private email + telemetry metadata separately (never exposed in public user profile!)
-  await setDoc(
-    doc(handle.db, "userPrivate", user.uid),
-    {
-      uid: user.uid,
-      email: user.email?.toLowerCase() || "",
-      lastPlatform: platform,
-      lastVersion: appVersion,
-      updatedAt: now,
-    },
-    { merge: true }
-  ).catch(() => {});
-
-  // Record install / device telemetry for Creator moderation mini-app
-  const deviceId = getOrCreateDeviceId();
-  const instRef = doc(handle.db, "installs", deviceId);
-  const instSnap = await getDoc(instRef).catch(() => null);
-  await setDoc(
-    instRef,
-    {
-      deviceId,
-      uid: user.uid,
-      username: profile.username,
-      displayName: profile.displayName,
-      platform,
-      appVersion,
-      firstSeenAt: instSnap?.exists() ? instSnap.data()?.firstSeenAt || now : now,
-      lastSeenAt: now,
-    },
-    { merge: true }
-  ).catch(() => {});
-
   saveCachedProfile(profile);
+
+  // Fire-and-forget private email + install telemetry (never blocks login/register!)
+  if (user.email) {
+    void setDoc(
+      doc(handle.db, "userPrivate", user.uid),
+      {
+        uid: user.uid,
+        email: user.email.toLowerCase(),
+        lastPlatform: platform,
+        lastVersion: appVersion,
+        updatedAt: now,
+      },
+      { merge: true }
+    ).catch(() => {});
+  }
+
+  recordInstallTelemetry(handle.db, user, profile, platform, appVersion, now, isNewProfile);
+
   return profile;
 }
 
@@ -437,29 +544,46 @@ export async function registerWithEmail(params: {
     throw new Error("Пароль должен быть не короче 6 символов.");
   }
 
-  // Check if username is already taken
-  const existingU = await getDoc(doc(handle.db, "usernames", cleanUser));
-  if (existingU.exists()) {
-    throw new Error("Этот ник уже занят — выберите другой.");
-  }
-
+  setAuthFlowActive(true);
   try {
-    const cred = await createUserWithEmailAndPassword(handle.auth, email, params.password);
+    // Check if username is already taken
+    const existingU = await withTimeout(
+      getDoc(doc(handle.db, "usernames", cleanUser)),
+      12_000,
+      "Превышено время ожидания проверки ника. Проверьте соединение."
+    );
+    if (existingU.exists()) {
+      throw new Error("Этот ник уже занят — выберите другой.");
+    }
+
+    const cred = await withTimeout(
+      createUserWithEmailAndPassword(handle.auth, email, params.password),
+      15_000,
+      "Превышено время ожидания регистрации. Проверьте соединение с интернетом."
+    );
+    const isBrandNewAccount = getAdditionalUserInfo(cred)?.isNewUser ?? true;
     // Server-enforced canonical email lock (blocks Gmail dot/+tag duplicate accounts!)
-    await claimCanonicalEmail(handle.db, handle.auth, cred.user, true);
-    await updateProfile(cred.user, {
-      displayName: params.displayName.trim() || params.username.trim(),
-    });
+    await claimCanonicalEmail(handle.db, handle.auth, cred.user, isBrandNewAccount, "register");
+    await withTimeout(
+      updateProfile(cred.user, {
+        displayName: params.displayName.trim() || params.username.trim(),
+      }),
+      12_000,
+      "Превышено время ожидания обновления имени профиля."
+    ).catch(() => {});
     void sendEmailVerification(cred.user).catch(() => {});
     return await ensureUserProfile(
       cred.user,
       params.appVersion,
       params.username.trim(),
       params.displayName.trim() || params.username.trim(),
-      params.avatarId
+      params.avatarId,
+      null
     );
   } catch (err) {
     throw new Error(mapAuthError(err));
+  } finally {
+    setAuthFlowActive(false);
   }
 }
 
@@ -474,12 +598,21 @@ async function finalizeGoogleSignIn(
   handle: NonNullable<ReturnType<typeof getCloudHandle>>,
   user: User,
   appVersion: string,
+  isBrandNewAccount: boolean,
   options?: GoogleAuthOptions
 ): Promise<AkariUserProfile> {
-  const existingSnap = await getDoc(doc(handle.db, "users", user.uid));
+  const intent = options?.intent ?? "login";
+  const existingSnap = await withTimeout(
+    getDoc(doc(handle.db, "users", user.uid)),
+    12_000,
+    "Превышено время ожидания загрузки профиля. Проверьте соединение."
+  );
   const alreadyRegistered = existingSnap.exists();
+  const existingData = alreadyRegistered
+    ? (existingSnap.data() as AkariUserProfile)
+    : null;
 
-  if (options?.intent === "register" && alreadyRegistered) {
+  if (intent === "register" && alreadyRegistered) {
     const emailLabel = user.email || "";
     clearCachedProfile();
     await signOut(handle.auth).catch(() => {});
@@ -487,20 +620,27 @@ async function finalizeGoogleSignIn(
   }
 
   if (!alreadyRegistered) {
-    // Brand-new Google signup: atomically lock canonical email hash in Firestore
-    await claimCanonicalEmail(handle.db, handle.auth, user, true);
+    if (intent === "register") {
+      // Brand-new Google signup: atomically lock canonical email hash in Firestore.
+      // Only deletes the auth user if BOTH isBrandNewAccount===true AND collision is confirmed.
+      await claimCanonicalEmail(handle.db, handle.auth, user, isBrandNewAccount, "register");
+    } else {
+      // On login intent, NEVER delete the auth user. Backfill registry non-blockingly.
+      void claimCanonicalEmail(handle.db, handle.auth, user, false, "login").catch(() => {});
+    }
     return ensureUserProfile(
       user,
       appVersion,
       options?.username,
       options?.displayName,
-      options?.avatarId || "anime-gojo"
+      options?.avatarId || "anime-gojo",
+      null
     );
   }
 
   // Existing user signing in on "Вход" tab: backfill legacy emailRegistry silently
-  void claimCanonicalEmail(handle.db, handle.auth, user, false).catch(() => {});
-  return ensureUserProfile(user, appVersion);
+  void claimCanonicalEmail(handle.db, handle.auth, user, false, "login").catch(() => {});
+  return ensureUserProfile(user, appVersion, undefined, undefined, "akari-moon", existingData);
 }
 
 export async function loginWithEmailOrUsername(
@@ -516,22 +656,33 @@ export async function loginWithEmailOrUsername(
     throw new Error("Введите почту или ник и пароль.");
   }
 
-  let email = raw.toLowerCase();
-  if (!raw.includes("@")) {
-    const clean = normalizeUsername(raw);
-    const snap = await getDoc(doc(handle.db, "usernames", clean));
-    if (!snap.exists() || !snap.data()?.email) {
-      throw new Error("Пользователь с таким ником не найден.");
-    }
-    email = String(snap.data().email);
-  }
-
+  setAuthFlowActive(true);
   try {
-    const cred = await signInWithEmailAndPassword(handle.auth, email, password);
-    void claimCanonicalEmail(handle.db, handle.auth, cred.user, false).catch(() => {});
+    let email = raw.toLowerCase();
+    if (!raw.includes("@")) {
+      const clean = normalizeUsername(raw);
+      const snap = await withTimeout(
+        getDoc(doc(handle.db, "usernames", clean)),
+        12_000,
+        "Превышено время ожидания поиска аккаунта. Проверьте соединение."
+      );
+      if (!snap.exists() || !snap.data()?.email) {
+        throw new Error("Пользователь с таким ником не найден.");
+      }
+      email = String(snap.data().email);
+    }
+
+    const cred = await withTimeout(
+      signInWithEmailAndPassword(handle.auth, email, password),
+      15_000,
+      "Превышено время ожидания входа. Проверьте соединение с интернетом."
+    );
+    void claimCanonicalEmail(handle.db, handle.auth, cred.user, false, "login").catch(() => {});
     return await ensureUserProfile(cred.user, appVersion);
   } catch (err) {
     throw new Error(mapAuthError(err));
+  } finally {
+    setAuthFlowActive(false);
   }
 }
 
@@ -541,13 +692,21 @@ export async function loginWithGooglePopup(
 ): Promise<AkariUserProfile> {
   const handle = getCloudHandle();
   if (!handle) throw new Error("Облако Firebase ещё не настроено.");
+  setAuthFlowActive(true);
   try {
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: "select_account" });
-    const cred = await signInWithPopup(handle.auth, provider);
-    return await finalizeGoogleSignIn(handle, cred.user, appVersion, options);
+    const cred = await withTimeout(
+      signInWithPopup(handle.auth, provider),
+      90_000,
+      "Превышено время ожидания окна входа Google."
+    );
+    const isBrandNewAccount = getAdditionalUserInfo(cred)?.isNewUser === true;
+    return await finalizeGoogleSignIn(handle, cred.user, appVersion, isBrandNewAccount, options);
   } catch (err) {
     throw new Error(mapAuthError(err));
+  } finally {
+    setAuthFlowActive(false);
   }
 }
 
@@ -558,12 +717,20 @@ export async function loginWithGoogleIdToken(
 ): Promise<AkariUserProfile> {
   const handle = getCloudHandle();
   if (!handle) throw new Error("Облако Firebase ещё не настроено.");
+  setAuthFlowActive(true);
   try {
     const credential = GoogleAuthProvider.credential(idToken);
-    const cred = await signInWithCredential(handle.auth, credential);
-    return await finalizeGoogleSignIn(handle, cred.user, appVersion, options);
+    const cred = await withTimeout(
+      signInWithCredential(handle.auth, credential),
+      15_000,
+      "Превышено время ожидания входа через Google. Проверьте соединение с интернетом."
+    );
+    const isBrandNewAccount = getAdditionalUserInfo(cred)?.isNewUser === true;
+    return await finalizeGoogleSignIn(handle, cred.user, appVersion, isBrandNewAccount, options);
   } catch (err) {
     throw new Error(mapAuthError(err));
+  } finally {
+    setAuthFlowActive(false);
   }
 }
 
@@ -572,13 +739,21 @@ export async function requestPasswordReset(emailOrUsername: string): Promise<str
   if (!handle) throw new Error("Облако Firebase ещё не настроено.");
   let email = emailOrUsername.trim().toLowerCase();
   if (!email.includes("@")) {
-    const snap = await getDoc(doc(handle.db, "usernames", normalizeUsername(email)));
+    const snap = await withTimeout(
+      getDoc(doc(handle.db, "usernames", normalizeUsername(email))),
+      12_000,
+      "Превышено время ожидания поиска аккаунта. Проверьте соединение."
+    );
     if (!snap.exists() || !snap.data()?.email) {
       throw new Error("Аккаунт не найден.");
     }
     email = String(snap.data().email);
   }
-  await sendPasswordResetEmail(handle.auth, email);
+  await withTimeout(
+    sendPasswordResetEmail(handle.auth, email),
+    15_000,
+    "Превышено время ожидания отправки письма. Проверьте соединение."
+  );
   return email;
 }
 
@@ -638,28 +813,12 @@ export async function touchUserSession(
     Date.now() - Number(profile.lastSeenAt || 0) > 10 * 60_000;
   if (!needsUpdate) return;
   const now = Date.now();
-  await updateDoc(doc(handle.db, "users", user.uid), {
+  void updateDoc(doc(handle.db, "users", user.uid), {
     platform,
     appVersion,
     lastSeenAt: now,
   }).catch(() => {});
-  const deviceId = getOrCreateDeviceId();
-  const instRef = doc(handle.db, "installs", deviceId);
-  const instSnap = await getDoc(instRef).catch(() => null);
-  await setDoc(
-    instRef,
-    {
-      deviceId,
-      uid: user.uid,
-      username: profile.username,
-      displayName: profile.displayName,
-      platform,
-      appVersion,
-      firstSeenAt: instSnap?.exists() ? instSnap.data()?.firstSeenAt || now : now,
-      lastSeenAt: now,
-    },
-    { merge: true }
-  ).catch(() => {});
+  recordInstallTelemetry(handle.db, user, profile, platform, appVersion, now, false);
 }
 
 // ================= CROSS-DEVICE PROGRESS SYNC =================
@@ -1532,7 +1691,7 @@ export async function saveAnnouncement(ann: AkariAnnouncement): Promise<void> {
   await setDoc(doc(handle.db, "meta", "announcement"), ann);
 }
 
-// ================= BOOKMARKS / LISTS CLOUD SYNC (v5.2.0) =================
+// ================= BOOKMARKS / LISTS CLOUD SYNC =================
 
 export async function pushUserListToCloud(
   uid: string,
@@ -1625,7 +1784,7 @@ export async function mergeUserListsWithCloud(
   );
 }
 
-// ================= FRIENDS & 1-CLICK ROOM INVITES (v5.2.0) =================
+// ================= FRIENDS & 1-CLICK ROOM INVITES =================
 
 export function subscribeFriends(
   uid: string,

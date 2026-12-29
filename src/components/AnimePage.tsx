@@ -154,6 +154,8 @@ export function AnimePage({
   const [mpvActive, setMpvActive] = useState(false);
   const [listMenuOpen, setListMenuOpen] = useState(false);
   const playerAnchorRef = useRef<HTMLDivElement>(null);
+  const charsReqIdRef = useRef(0);
+  const voReqIdRef = useRef(0);
 
   // Smoothly scroll CinemaPlayer into view whenever an episode stream starts
   useEffect(() => {
@@ -208,15 +210,23 @@ export function AnimePage({
   // Load Anime detail + per-episode watch progress in parallel
   useEffect(() => {
     let cancelled = false;
+    charsReqIdRef.current += 1;
+    voReqIdRef.current += 1;
     setLoading(true);
     setError(null);
     setVoiceovers([]);
     setVoError(null);
+    setSelectedVoId("");
+    setSelectedEpisode(1);
+    setSelectedQuality("1080p");
     setActiveStream(null);
+    setMpvActive(false);
+    setListMenuOpen(false);
     setPendingResumeSec(0);
     setStudioFilter("all");
     setStudioSearch("");
     setActiveCharSeasonId(animeId);
+    setCharsLoading(false);
     setEpisodeProgressMap({});
     episodeProgressRef.current = {};
 
@@ -265,11 +275,14 @@ export function AnimePage({
     triggerAutoWatch: boolean,
     isCancelled?: () => boolean
   ) {
+    const reqId = ++voReqIdRef.current;
+    const checkCancelled = () =>
+      Boolean(isCancelled?.() || reqId !== voReqIdRef.current);
     setVoLoading(true);
     setVoError(null);
     try {
       const list = await fetchVoiceovers(buildLookup(target), forceRefresh);
-      if (isCancelled?.()) return;
+      if (checkCancelled()) return;
       setVoiceovers(list);
       if (list.length > 0) {
         // Restore exact saved voiceover + episode + timestamp if user watched this anime before
@@ -316,9 +329,9 @@ export function AnimePage({
         }
       }
     } catch (e) {
-      if (!isCancelled?.()) setVoError(String(e));
+      if (!checkCancelled()) setVoError(String(e));
     } finally {
-      if (!isCancelled?.()) setVoLoading(false);
+      if (!checkCancelled()) setVoLoading(false);
     }
   }
 
@@ -329,6 +342,7 @@ export function AnimePage({
     void loadVoiceoversForDetail(detail, false, autoWatch, () => cancelled);
     return () => {
       cancelled = true;
+      voReqIdRef.current += 1;
     };
   }, [detail?.id]);
 
@@ -442,19 +456,27 @@ export function AnimePage({
   }
 
   async function handleSelectCharacterSeason(targetId: number) {
+    const reqId = ++charsReqIdRef.current;
     setActiveCharSeasonId(targetId);
     if (detail && targetId === detail.id) {
       setSeasonCharacters(detail.mainCharacters);
+      setCharsLoading(false);
       return;
     }
     setCharsLoading(true);
     try {
       const list = await fetchSeasonCharacters(targetId, offlineMode);
-      setSeasonCharacters(list);
+      if (reqId === charsReqIdRef.current) {
+        setSeasonCharacters(list);
+      }
     } catch {
-      setSeasonCharacters([]);
+      if (reqId === charsReqIdRef.current) {
+        setSeasonCharacters([]);
+      }
     } finally {
-      setCharsLoading(false);
+      if (reqId === charsReqIdRef.current) {
+        setCharsLoading(false);
+      }
     }
   }
 
@@ -1237,141 +1259,159 @@ export function AnimePage({
                 )}
 
                 {/* Multi-studio pills (AniLibria, AnimeVost, Studio Band, Dream Cast, AniDUB, etc.) */}
-                <div className="flex flex-wrap gap-1.5">
-                  {filteredVoiceovers.map((vo) => {
-                    const active = vo.id === activeVoiceover.id;
-                    return (
-                      <button
-                        key={vo.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedVoId(vo.id);
-                          const sameEp = vo.episodes.find(
-                            (e) => e.number === selectedEpisode
+                {filteredVoiceovers.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-line bg-canvas/50 px-3.5 py-4 text-xs text-muted">
+                    <span>По выбранному фильтру озвучки не найдены.</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudioFilter("all");
+                        setStudioSearch("");
+                      }}
+                      className="rounded-md border border-line bg-elevated px-2.5 py-1 font-medium text-ink hover:border-accent hover:text-accent"
+                    >
+                      Сбросить фильтр
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {filteredVoiceovers.map((vo) => {
+                        const active = vo.id === activeVoiceover.id;
+                        return (
+                          <button
+                            key={vo.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedVoId(vo.id);
+                              const sameEp = vo.episodes.find(
+                                (e) => e.number === selectedEpisode
+                              );
+                              const targetEp = sameEp ?? vo.episodes[0];
+                              if (targetEp) {
+                                setSelectedEpisode(targetEp.number);
+                                const q = targetEp.qualities[0] ?? "1080p";
+                                setSelectedQuality(q);
+                                if (activeStream) {
+                                  void startPlayback(detail, vo, targetEp.number, q);
+                                }
+                              }
+                            }}
+                            className={`rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
+                              active
+                                ? "border-accent bg-accent/15 font-semibold text-accent"
+                                : "border-line bg-elevated/80 text-ink hover:border-muted/60"
+                            }`}
+                          >
+                            {vo.name}{" "}
+                            <span className="text-muted">({vo.episodeCount})</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {activeVoiceover.castNote && (
+                      <p className="text-xs text-muted">{activeVoiceover.castNote}</p>
+                    )}
+
+                    {/* Quality pills for direct streams */}
+                    {activeVoiceover.streamKind === "directVideo" && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs text-muted">{t.quality}:</span>
+                        {(activeEpisodeObj?.qualities ?? ["1080p", "720p", "480p"]).map(
+                          (q) => (
+                            <button
+                              key={q}
+                              type="button"
+                              onClick={() => {
+                                setSelectedQuality(q);
+                                if (activeStream) {
+                                  const currentSaved =
+                                    episodeProgressRef.current[selectedEpisode]
+                                      ?.positionSec ?? pendingResumeSec;
+                                  void startPlayback(
+                                    detail,
+                                    activeVoiceover,
+                                    selectedEpisode,
+                                    q,
+                                    undefined,
+                                    currentSaved
+                                  );
+                                }
+                              }}
+                              className={`rounded border px-2.5 py-0.5 text-xs font-medium tabular-nums ${
+                                selectedQuality === q
+                                  ? "border-accent bg-accent/15 text-accent"
+                                  : "border-line bg-elevated text-muted hover:text-ink"
+                              }`}
+                            >
+                              {q}
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
+
+                    {/* Clickable episode buttons with exact watched checkmark & progress indicator */}
+                    <div className="grid max-h-56 grid-cols-5 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-8 md:grid-cols-10">
+                      {activeVoiceover.episodes.map((ep) => {
+                        const active = ep.number === selectedEpisode;
+                        const prog = episodeProgressMap[ep.number];
+                        const epPct =
+                          prog && prog.durationSec > 0
+                            ? Math.min(100, Math.round((prog.positionSec / prog.durationSec) * 100))
+                            : 0;
+                        const tipParts = [ep.title ?? `${t.epShort} ${ep.number}`];
+                        if (prog && prog.positionSec > 5) {
+                          tipParts.push(
+                            `${formatTimecode(prog.positionSec)} / ${formatTimecode(prog.durationSec)}`
                           );
-                          const targetEp = sameEp ?? vo.episodes[0];
-                          if (targetEp) {
-                            setSelectedEpisode(targetEp.number);
-                            const q = targetEp.qualities[0] ?? "1080p";
-                            setSelectedQuality(q);
-                            if (activeStream) {
-                              void startPlayback(detail, vo, targetEp.number, q);
-                            }
-                          }
-                        }}
-                        className={`rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
-                          active
-                            ? "border-accent bg-accent/15 font-semibold text-accent"
-                            : "border-line bg-elevated/80 text-ink hover:border-muted/60"
-                        }`}
-                      >
-                        {vo.name}{" "}
-                        <span className="text-muted">({vo.episodeCount})</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                        }
 
-                {activeVoiceover.castNote && (
-                  <p className="text-xs text-muted">{activeVoiceover.castNote}</p>
-                )}
-
-                {/* Quality pills for direct streams */}
-                {activeVoiceover.streamKind === "directVideo" && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs text-muted">{t.quality}:</span>
-                    {(activeEpisodeObj?.qualities ?? ["1080p", "720p", "480p"]).map(
-                      (q) => (
-                        <button
-                          key={q}
-                          type="button"
-                          onClick={() => {
-                            setSelectedQuality(q);
-                            if (activeStream) {
-                              const currentSaved =
-                                episodeProgressRef.current[selectedEpisode]
-                                  ?.positionSec ?? pendingResumeSec;
+                        return (
+                          <button
+                            key={ep.number}
+                            type="button"
+                            title={tipParts.join(" · ")}
+                            onClick={() =>
                               void startPlayback(
                                 detail,
                                 activeVoiceover,
-                                selectedEpisode,
-                                q,
-                                undefined,
-                                currentSaved
-                              );
+                                ep.number,
+                                ep.qualities[0] ?? selectedQuality
+                              )
                             }
-                          }}
-                          className={`rounded border px-2.5 py-0.5 text-xs font-medium tabular-nums ${
-                            selectedQuality === q
-                              ? "border-accent bg-accent/15 text-accent"
-                              : "border-line bg-elevated text-muted hover:text-ink"
-                          }`}
-                        >
-                          {q}
-                        </button>
-                      )
-                    )}
-                  </div>
+                            className={`relative overflow-hidden rounded-md border px-2 py-2 text-center text-xs tabular-nums transition-colors ${
+                              active
+                                ? "border-accent bg-accent font-semibold text-accent-ink"
+                                : prog?.completed
+                                  ? "border-accent/40 bg-accent/10 text-ink hover:border-accent"
+                                  : "border-line bg-elevated/80 text-ink hover:border-accent/60"
+                            }`}
+                          >
+                            <span className="inline-flex items-center justify-center gap-1">
+                              <span>{ep.number}</span>
+                              {prog?.completed && (
+                                <Check
+                                  size={11}
+                                  className={active ? "text-accent-ink" : "text-accent"}
+                                />
+                              )}
+                            </span>
+                            {epPct > 0 && !prog?.completed && (
+                              <div className="absolute inset-x-0 bottom-0 h-[3px] bg-black/25">
+                                <div
+                                  className={`h-full ${active ? "bg-accent-ink" : "bg-accent"}`}
+                                  style={{ width: `${epPct}%` }}
+                                />
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
                 )}
-
-                {/* Clickable episode buttons with exact watched checkmark & progress indicator */}
-                <div className="grid max-h-56 grid-cols-5 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-8 md:grid-cols-10">
-                  {activeVoiceover.episodes.map((ep) => {
-                    const active = ep.number === selectedEpisode;
-                    const prog = episodeProgressMap[ep.number];
-                    const epPct =
-                      prog && prog.durationSec > 0
-                        ? Math.min(100, Math.round((prog.positionSec / prog.durationSec) * 100))
-                        : 0;
-                    const tipParts = [ep.title ?? `${t.epShort} ${ep.number}`];
-                    if (prog && prog.positionSec > 5) {
-                      tipParts.push(
-                        `${formatTimecode(prog.positionSec)} / ${formatTimecode(prog.durationSec)}`
-                      );
-                    }
-
-                    return (
-                      <button
-                        key={ep.number}
-                        type="button"
-                        title={tipParts.join(" · ")}
-                        onClick={() =>
-                          void startPlayback(
-                            detail,
-                            activeVoiceover,
-                            ep.number,
-                            ep.qualities[0] ?? selectedQuality
-                          )
-                        }
-                        className={`relative overflow-hidden rounded-md border px-2 py-2 text-center text-xs tabular-nums transition-colors ${
-                          active
-                            ? "border-accent bg-accent font-semibold text-accent-ink"
-                            : prog?.completed
-                              ? "border-accent/40 bg-accent/10 text-ink hover:border-accent"
-                              : "border-line bg-elevated/80 text-ink hover:border-accent/60"
-                        }`}
-                      >
-                        <span className="inline-flex items-center justify-center gap-1">
-                          <span>{ep.number}</span>
-                          {prog?.completed && (
-                            <Check
-                              size={11}
-                              className={active ? "text-accent-ink" : "text-accent"}
-                            />
-                          )}
-                        </span>
-                        {epPct > 0 && !prog?.completed && (
-                          <div className="absolute inset-x-0 bottom-0 h-[3px] bg-black/25">
-                            <div
-                              className={`h-full ${active ? "bg-accent-ink" : "bg-accent"}`}
-                              style={{ width: `${epPct}%` }}
-                            />
-                          </div>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
 
                 {mpvActive && (
                   <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-canvas/80 px-3 py-2 text-xs">

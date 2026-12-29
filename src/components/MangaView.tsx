@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   BookOpen,
@@ -67,6 +67,8 @@ export function MangaView({
   const [readMode, setReadMode] = useState<ReadMode>("vertical");
   const [pageIdx, setPageIdx] = useState(0);
   const [zoomPct, setZoomPct] = useState(100);
+  const detailReqIdRef = useRef(0);
+  const chapterReqIdRef = useRef(0);
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -102,10 +104,13 @@ export function MangaView({
     const win = window as unknown as { __akariSubBack?: () => boolean };
     win.__akariSubBack = () => {
       if (activeChapter) {
+        chapterReqIdRef.current += 1;
         setActiveChapter(null);
         return true;
       }
       if (selectedId) {
+        detailReqIdRef.current += 1;
+        chapterReqIdRef.current += 1;
         setSelectedId(null);
         setDetail(null);
         return true;
@@ -118,58 +123,77 @@ export function MangaView({
   }, [activeChapter, selectedId]);
 
   async function openManga(id: string) {
+    const reqId = ++detailReqIdRef.current;
+    chapterReqIdRef.current += 1;
     setSelectedId(id);
     setDetail(null);
     setActiveChapter(null);
+    setPages([]);
     setDetailLoading(true);
     try {
       const d = await fetchMangaDetail(id, lang, includeAdult, offlineMode);
+      if (reqId !== detailReqIdRef.current) return;
       setDetail(d);
     } catch (e) {
+      if (reqId !== detailReqIdRef.current) return;
       onNotify(String(e), "error");
     } finally {
-      setDetailLoading(false);
+      if (reqId === detailReqIdRef.current) {
+        setDetailLoading(false);
+      }
     }
   }
 
   async function openChapter(ch: MangaChapter, startPage = 0) {
     if (!detail) return;
+    const reqId = ++chapterReqIdRef.current;
+    const currentDetail = detail;
     setActiveChapter(ch);
     setPages([]);
     setPageIdx(startPage);
     setPagesLoading(true);
     try {
       const imgs = await fetchMangaChapterPages(ch.id);
+      if (reqId !== chapterReqIdRef.current) return;
       setPages(imgs);
-      void saveMangaProgress({
-        mangaId: detail.summary.id,
-        title: detail.summary.title,
-        coverUrl: detail.summary.coverUrl,
-        chapterId: ch.id,
-        chapterNumber: ch.chapter,
-        pageIndex: startPage,
-        totalPages: imgs.length,
-        updatedAt: Math.floor(Date.now() / 1000),
-      }).catch(() => {});
+      if (imgs.length > 0) {
+        void saveMangaProgress({
+          mangaId: currentDetail.summary.id,
+          title: currentDetail.summary.title,
+          coverUrl: currentDetail.summary.coverUrl,
+          chapterId: ch.id,
+          chapterNumber: ch.chapter,
+          pageIndex: Math.min(startPage, imgs.length - 1),
+          totalPages: imgs.length,
+          updatedAt: Math.floor(Date.now() / 1000),
+        }).catch(() => {});
+      }
     } catch (e) {
+      if (reqId !== chapterReqIdRef.current) return;
       onNotify(String(e), "error");
       setActiveChapter(null);
     } finally {
-      setPagesLoading(false);
+      if (reqId === chapterReqIdRef.current) {
+        setPagesLoading(false);
+      }
     }
   }
 
-  // Keyboard navigation in Single / RTL mode
+  // Keyboard navigation in Reader (Escape works in all modes, arrows in Single / RTL)
   useEffect(() => {
-    if (!activeChapter || readMode === "vertical" || pages.length === 0) return;
+    if (!activeChapter) return;
     function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        chapterReqIdRef.current += 1;
+        setActiveChapter(null);
+        return;
+      }
+      if (readMode === "vertical" || pages.length === 0) return;
       const nextStep = readMode === "rtl" ? -1 : 1;
       if (e.key === "ArrowRight") {
         setPageIdx((p) => Math.max(0, Math.min(pages.length - 1, p + nextStep)));
       } else if (e.key === "ArrowLeft") {
         setPageIdx((p) => Math.max(0, Math.min(pages.length - 1, p - nextStep)));
-      } else if (e.key === "Escape") {
-        setActiveChapter(null);
       }
     }
     window.addEventListener("keydown", onKey);
@@ -188,7 +212,7 @@ export function MangaView({
       totalPages: pages.length,
       updatedAt: Math.floor(Date.now() / 1000),
     }).catch(() => {});
-  }, [pageIdx]);
+  }, [activeChapter, detail, pages.length, pageIdx]);
 
   // =================== BUILT-IN MANGA READER ===================
   if (activeChapter && detail) {
@@ -206,7 +230,10 @@ export function MangaView({
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
-              onClick={() => setActiveChapter(null)}
+              onClick={() => {
+                chapterReqIdRef.current += 1;
+                setActiveChapter(null);
+              }}
               className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-2.5 py-1 text-xs font-medium text-ink hover:border-accent"
             >
               <ArrowLeft size={14} />
@@ -295,6 +322,20 @@ export function MangaView({
             <div className="flex h-full items-center justify-center">
               <Loader2 size={28} className="animate-spin text-accent" />
             </div>
+          ) : pages.length === 0 ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-6 py-16 text-center text-white/80">
+              <BookOpen size={28} className="text-muted" />
+              <p className="text-sm font-medium">
+                Страницы этой главы не найдены или не загрузились.
+              </p>
+              <button
+                type="button"
+                onClick={() => void openChapter(activeChapter, pageIdx)}
+                className="rounded-md bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+              >
+                {t.retry}
+              </button>
+            </div>
           ) : readMode === "vertical" ? (
             <div
               className="mx-auto flex flex-col items-center gap-1"
@@ -302,7 +343,7 @@ export function MangaView({
             >
               {pages.map((src, i) => (
                 <img
-                  key={src}
+                  key={`${activeChapter.id}-${i}`}
                   src={src}
                   alt={`Page ${i + 1}`}
                   loading="lazy"
@@ -379,6 +420,8 @@ export function MangaView({
           <button
             type="button"
             onClick={() => {
+              detailReqIdRef.current += 1;
+              chapterReqIdRef.current += 1;
               setSelectedId(null);
               setDetail(null);
             }}
@@ -625,8 +668,15 @@ export function MangaView({
         )}
 
         {error && (
-          <div className="rounded-lg border border-rosewarn/40 bg-surface p-4 text-xs text-ink">
-            {error}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rosewarn/40 bg-surface p-4 text-xs text-ink">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void loadList()}
+              className="rounded border border-line bg-elevated px-3 py-1 text-ink hover:border-accent"
+            >
+              {t.retry}
+            </button>
           </div>
         )}
 
@@ -641,6 +691,25 @@ export function MangaView({
               </div>
             ))}
           </div>
+        ) : items.length === 0 ? (
+          error ? null : (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-line py-20 text-center">
+              <BookOpen size={26} className="text-muted/60" />
+              <p className="text-sm font-medium text-ink">{t.noResults}</p>
+              {query.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setPage(1);
+                  }}
+                  className="rounded-md bg-accent px-4 py-1.5 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+                >
+                  {t.reset}
+                </button>
+              )}
+            </div>
+          )
         ) : (
           <>
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
@@ -700,8 +769,9 @@ export function MangaView({
               </span>
               <button
                 type="button"
+                disabled={loading || items.length < 24}
                 onClick={() => setPage((p) => p + 1)}
-                className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs text-ink hover:border-accent"
+                className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs text-ink hover:border-accent disabled:opacity-40"
               >
                 <span>{t.nextPage}</span>
                 <ChevronRight size={14} />

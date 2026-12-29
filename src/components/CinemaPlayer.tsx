@@ -159,6 +159,26 @@ export function CinemaPlayer({
     null
   );
 
+  const autoSkipRef = useRef(autoSkip);
+  autoSkipRef.current = autoSkip;
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
+  const onPlayNextRef = useRef(onPlayNext);
+  onPlayNextRef.current = onPlayNext;
+  const hasNextEpisodeRef = useRef(hasNextEpisode);
+  hasNextEpisodeRef.current = hasNextEpisode;
+  const openingRef = useRef(stream.opening);
+  openingRef.current = stream.opening;
+  const endingRef = useRef(stream.ending);
+  endingRef.current = stream.ending;
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const isTouchDraggingRef = useRef(false);
+  const hudTimerRef = useRef<number | null>(null);
+  const resumeTimerRef = useRef<number | null>(null);
+
   const isMobile =
     typeof navigator !== "undefined" &&
     /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
@@ -181,8 +201,10 @@ export function CinemaPlayer({
       playableSrc.includes(".m3u8"));
 
   function flashHud(msg: string) {
+    if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
     setHudToast(msg);
-    window.setTimeout(() => {
+    hudTimerRef.current = window.setTimeout(() => {
+      hudTimerRef.current = null;
       setHudToast((cur) => (cur === msg ? null : cur));
     }, 1100);
   }
@@ -268,7 +290,7 @@ export function CinemaPlayer({
     if (!video) return;
 
     video.volume = volume;
-    video.muted = muted;
+    video.muted = mutedRef.current;
     video.playbackRate = speed;
 
     let hls: Hls | null = null;
@@ -282,7 +304,11 @@ export function CinemaPlayer({
         appliedResume = true;
         video.currentTime = initialTimeSec;
         setResumeBanner(`${t.resumedAt} ${formatTimecode(initialTimeSec)}`);
-        window.setTimeout(() => setResumeBanner(null), 3500);
+        if (resumeTimerRef.current) window.clearTimeout(resumeTimerRef.current);
+        resumeTimerRef.current = window.setTimeout(() => {
+          resumeTimerRef.current = null;
+          setResumeBanner(null);
+        }, 3500);
       }
     };
 
@@ -438,39 +464,46 @@ export function CinemaPlayer({
     };
     const onPause = () => {
       setPlaying(false);
+      const cb = onProgressRef.current;
       if (
-        onProgress &&
+        cb &&
         video.currentTime > 3 &&
         Number.isFinite(video.duration) &&
         video.duration > 20
       ) {
         lastSavedRef.current = video.currentTime;
-        onProgress(video.currentTime, video.duration);
+        cb(video.currentTime, video.duration);
       }
     };
     const onTimeUpdate = () => {
       const cur = video.currentTime;
       const dur = Number.isFinite(video.duration) ? video.duration : 0;
       if (cur > 0) setErrorMsg(null);
-      setCurrentTime(cur);
+      if (!isTouchDraggingRef.current) {
+        setCurrentTime(cur);
+      }
       if (dur > 0) setDuration(dur);
 
       if (video.buffered.length > 0) {
         setBufferedEnd(video.buffered.end(video.buffered.length - 1));
       }
 
-      if (stream.opening && cur >= stream.opening.start && cur < stream.opening.end) {
-        if (autoSkip && autoSkippedRef.current !== "op") {
+      const op = openingRef.current;
+      const ed = endingRef.current;
+      const shouldAutoSkip = autoSkipRef.current;
+
+      if (op && cur >= op.start && cur < op.end) {
+        if (shouldAutoSkip && autoSkippedRef.current !== "op") {
           autoSkippedRef.current = "op";
-          if (hls && !isTimeBuffered(video, stream.opening.end)) {
+          if (hls && !isTimeBuffered(video, op.end)) {
             hls.stopLoad();
             if (hls.autoLevelEnabled && hls.levels.length > 1) {
               hls.nextLoadLevel = 0;
             }
-            video.currentTime = stream.opening.end;
-            hls.startLoad(stream.opening.end);
+            video.currentTime = op.end;
+            hls.startLoad(op.end);
           } else {
-            video.currentTime = stream.opening.end;
+            video.currentTime = op.end;
           }
           setSkipAction(null);
           flashHud("Опенинг пропущен");
@@ -478,45 +511,44 @@ export function CinemaPlayer({
           setSkipAction({
             kind: "op",
             label: t.skipOpening,
-            targetSec: stream.opening.end,
+            targetSec: op.end,
           });
         }
-      } else if (
-        stream.ending &&
-        cur >= stream.ending.start &&
-        cur < stream.ending.end
-      ) {
-        if (autoSkip && autoSkippedRef.current !== "ed") {
+      } else if (ed && cur >= ed.start && cur < ed.end) {
+        if (shouldAutoSkip && autoSkippedRef.current !== "ed") {
           autoSkippedRef.current = "ed";
-          video.currentTime = stream.ending.end;
+          video.currentTime = ed.end;
           setSkipAction(null);
           flashHud("Эндинг пропущен");
         } else {
           setSkipAction({
             kind: "ed",
             label: t.skipEnding,
-            targetSec: stream.ending.end,
+            targetSec: ed.end,
           });
         }
       } else {
         setSkipAction(null);
       }
 
-      if (onProgress && dur > 20 && Math.abs(cur - lastSavedRef.current) >= 5) {
+      const cb = onProgressRef.current;
+      if (cb && dur > 20 && Math.abs(cur - lastSavedRef.current) >= 5) {
         lastSavedRef.current = cur;
-        onProgress(cur, dur);
+        cb(cur, dur);
       }
     };
     const onEnded = () => {
       setPlaying(false);
-      if (onProgress && Number.isFinite(video.duration) && video.duration > 20) {
-        onProgress(video.duration, video.duration);
+      const cb = onProgressRef.current;
+      if (cb && Number.isFinite(video.duration) && video.duration > 20) {
+        cb(video.duration, video.duration);
       }
-      if (hasNextEpisode && onPlayNext) {
+      if (hasNextEpisodeRef.current && onPlayNextRef.current) {
         setAutoNextCountdown(5);
       }
     };
     const onError = () => {
+      clearWaitingRecovery();
       setBuffering(false);
       setErrorMsg(
         "Поток временно не ответил во встроенном плеере. Нажмите «Повторить», выберите другую студию озвучки или откройте в mpv."
@@ -566,13 +598,14 @@ export function CinemaPlayer({
         window.clearTimeout(seekDebounceRef.current);
         seekDebounceRef.current = null;
       }
+      const cb = onProgressRef.current;
       if (
-        onProgress &&
+        cb &&
         video.currentTime > 3 &&
         Number.isFinite(video.duration) &&
         video.duration > 20
       ) {
-        onProgress(video.currentTime, video.duration);
+        cb(video.currentTime, video.duration);
       }
       video.removeEventListener("loadedmetadata", onLoadedMeta);
       video.removeEventListener("canplay", onCanPlay);
@@ -646,13 +679,13 @@ export function CinemaPlayer({
         void togglePiP();
       } else if (key === "s") {
         handleSmartSkipOp();
-      } else if (key === "n" && hasNextEpisode && onPlayNext) {
-        onPlayNext();
+      } else if (key === "n" && hasNextEpisodeRef.current && onPlayNextRef.current) {
+        onPlayNextRef.current();
       } else if (e.key === "[") {
         stepSpeed(-1);
       } else if (e.key === "]") {
         stepSpeed(1);
-      } else if (e.key === "Escape" && expanded) {
+      } else if (e.key === "Escape" && expandedRef.current) {
         setExpanded(false);
       } else if (e.key === "?") {
         setHotkeysOpen((x) => !x);
@@ -660,7 +693,7 @@ export function CinemaPlayer({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isEmbed, volume, speed, skipAction, hasNextEpisode, onPlayNext]);
+  }, [isEmbed, volume, speed, skipAction]);
 
   function togglePlay() {
     const v = videoRef.current;
@@ -895,9 +928,25 @@ export function CinemaPlayer({
     };
   }, [playing, expanded]);
 
-  // Ensure Android exits native landscape fullscreen if player unmounts
+  // Clear transient UI timers and ensure Android exits native landscape fullscreen on unmount
   useEffect(() => {
     return () => {
+      if (hudTimerRef.current) {
+        window.clearTimeout(hudTimerRef.current);
+        hudTimerRef.current = null;
+      }
+      if (resumeTimerRef.current) {
+        window.clearTimeout(resumeTimerRef.current);
+        resumeTimerRef.current = null;
+      }
+      if (clickTimerRef.current) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
+      if (idleTimerRef.current) {
+        window.clearTimeout(idleTimerRef.current);
+        idleTimerRef.current = null;
+      }
       androidBridge?.setFullscreen?.(false);
     };
   }, []);
@@ -1498,9 +1547,13 @@ export function CinemaPlayer({
                     seekTo(ratio * duration, true);
                   }
                 }}
+                onTouchStart={() => {
+                  isTouchDraggingRef.current = true;
+                }}
                 onTouchMove={(e) => {
                   const touch = e.touches[0];
                   if (!touch || duration <= 0) return;
+                  isTouchDraggingRef.current = true;
                   const rect = e.currentTarget.getBoundingClientRect();
                   const ratio = Math.min(
                     1,
@@ -1512,10 +1565,15 @@ export function CinemaPlayer({
                   setHoverSeek({ pct: ratio * 100, time: sec });
                 }}
                 onTouchEnd={() => {
+                  isTouchDraggingRef.current = false;
                   setHoverSeek(null);
                   if (pendingSeekRef.current !== null) {
                     seekTo(pendingSeekRef.current, true);
                   }
+                }}
+                onTouchCancel={() => {
+                  isTouchDraggingRef.current = false;
+                  setHoverSeek(null);
                 }}
                 className="group relative mb-2.5 h-2.5 w-full cursor-pointer rounded-full bg-white/20 transition-[height] hover:h-3"
               >

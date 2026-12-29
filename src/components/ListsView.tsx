@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Bell,
   BellOff,
@@ -59,6 +59,18 @@ export function ListsView({
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [openStatusId, setOpenStatusId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!importOpen && openStatusId === null) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setImportOpen(false);
+        setOpenStatusId(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [importOpen, openStatusId]);
 
   const counts = useMemo(() => {
     const map: Record<string, number> = {
@@ -199,7 +211,10 @@ export function ListsView({
             {items.length === 0 && (
               <button
                 type="button"
-                onClick={() => setImportOpen(true)}
+                onClick={() => {
+                  setImportError(null);
+                  setImportOpen(true);
+                }}
                 className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
               >
                 <Download size={14} />
@@ -283,7 +298,7 @@ export function ListsView({
                               className="fixed inset-0 z-20"
                               onClick={() => setOpenStatusId(null)}
                             />
-                            <div className="absolute bottom-full left-0 z-30 mb-1 w-36 rounded-lg border border-line bg-surface p-1 shadow-xl">
+                            <div className="absolute left-0 top-full z-30 mt-1 w-36 rounded-lg border border-line bg-surface p-1 shadow-xl">
                               {(["watching", "planned", "completed", "dropped"] as const).map(
                                 (st) => (
                                   <button
@@ -387,6 +402,9 @@ export function ListsView({
           role="dialog"
           aria-modal="true"
           aria-label="Импорт списка аниме"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setImportOpen(false);
+          }}
         >
           <div className="w-full max-w-md rounded-xl border border-line bg-surface shadow-2xl">
             <div className="flex items-center justify-between border-b border-line px-4 py-3.5">

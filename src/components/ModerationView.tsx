@@ -17,6 +17,7 @@ import {
   Video,
 } from "lucide-react";
 import { RoleBadge, UserAvatar } from "../cloud/avatars";
+import { SelectMenu } from "./SelectMenu";
 import {
   closeAndDeleteStream,
   deleteReview,
@@ -427,15 +428,18 @@ export function ModerationView({ profile, onNotify }: ModerationViewProps) {
               />
               <span>Показывать баннер всем пользователям в шапке Akari</span>
             </label>
-            <select
-              value={annKind}
-              onChange={(e) => setAnnKind(e.target.value as AkariAnnouncement["kind"])}
-              className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink"
-            >
-              <option value="info">Информация</option>
-              <option value="update">Вышло обновление</option>
-              <option value="event">Совместный просмотр</option>
-            </select>
+            <div className="max-w-xs">
+              <SelectMenu
+                label="Тип объявления"
+                value={annKind}
+                onChange={(v) => setAnnKind(v as AkariAnnouncement["kind"])}
+                options={[
+                  { value: "info", label: "Информация" },
+                  { value: "update", label: "Вышло обновление" },
+                  { value: "event", label: "Совместный просмотр" },
+                ]}
+              />
+            </div>
             <textarea
               rows={3}
               maxLength={300}

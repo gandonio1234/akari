@@ -1,5 +1,10 @@
 import { initializeApp, type FirebaseApp, getApps } from "firebase/app";
-import { getAuth, type Auth } from "firebase/auth";
+import {
+  browserLocalPersistence,
+  getAuth,
+  initializeAuth,
+  type Auth,
+} from "firebase/auth";
 import {
   getFirestore,
   initializeFirestore,
@@ -21,6 +26,19 @@ export interface AkariCloudHandle {
 const CACHED_PROFILE_KEY = "akari_cached_profile_v1";
 
 let cachedHandle: AkariCloudHandle | null = null;
+let authFlowDepth = 0;
+
+export function setAuthFlowActive(active: boolean): void {
+  if (active) {
+    authFlowDepth += 1;
+  } else {
+    authFlowDepth = Math.max(0, authFlowDepth - 1);
+  }
+}
+
+export function isAuthFlowActive(): boolean {
+  return authFlowDepth > 0;
+}
 
 export function isCloudConfigured(): boolean {
   return loadActiveFirebaseConfig() !== null;
@@ -62,23 +80,38 @@ export function getCloudHandle(): AkariCloudHandle | null {
   if (!config) return null;
 
   const app = getApps().length > 0 ? getApps()[0] : initializeApp(config);
-  const auth = getAuth(app);
   const platform = detectPlatform();
+  let auth: Auth;
+  if (platform === "linux") {
+    // Default getAuth() uses indexedDBLocalPersistence, which deadlocks WebKitGTK on tauri://localhost.
+    try {
+      auth = initializeAuth(app, { persistence: browserLocalPersistence });
+    } catch (err) {
+      console.warn("[firebase] initializeAuth failed on linux, falling back to getAuth:", err);
+      auth = getAuth(app);
+    }
+  } else {
+    auth = getAuth(app);
+  }
   let db: Firestore;
   try {
-    // On Linux WebKitGTK (tauri://localhost), IndexedDB multi-tab leases and raw WebChannel
+    // On Linux WebKitGTK (tauri://localhost), IndexedDB multi-tab leases and auto-detect WebChannel
     // frequently deadlock on startup. SQLite already persists all local progress/lists on disk,
-    // so memoryLocalCache + autoDetectLongPolling gives instant (<100ms) startup with zero hangs!
-    db = initializeFirestore(app, {
-      experimentalAutoDetectLongPolling: true,
-      localCache:
-        platform === "linux"
-          ? memoryLocalCache()
-          : persistentLocalCache({
+    // so memoryLocalCache + experimentalForceLongPolling gives fast startup with zero hangs.
+    db =
+      platform === "linux"
+        ? initializeFirestore(app, {
+            experimentalForceLongPolling: true,
+            localCache: memoryLocalCache(),
+          })
+        : initializeFirestore(app, {
+            experimentalAutoDetectLongPolling: true,
+            localCache: persistentLocalCache({
               tabManager: persistentSingleTabManager({ forceOwnership: true }),
             }),
-    });
-  } catch {
+          });
+  } catch (err) {
+    console.warn("[firebase] initializeFirestore failed, falling back to getFirestore:", err);
     db = getFirestore(app);
   }
 

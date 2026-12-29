@@ -74,7 +74,7 @@ export function HomeView({
       setHeroIdx((prev) => (prev + 1) % heroList.length);
     }, 8000);
     return () => window.clearInterval(id);
-  }, [heroList.length]);
+  }, [heroList.length, heroIdx]);
 
   if (loading && !showcase) {
     return (
@@ -122,31 +122,45 @@ export function HomeView({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-            {showcase.genreChampions.map(({ genre, anime }) => (
-              <div key={genre} className="space-y-1.5">
-                <div className="flex items-center justify-between px-0.5">
-                  <span className="text-xs font-semibold text-ink">
-                    {t.genres[genre] ?? genre}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenCatalogGenre(genre)}
-                    className="text-[11px] text-accent hover:underline"
-                  >
-                    {t.openAll}
-                  </button>
+          {showcase.genreChampions.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-line bg-surface/40 px-6 py-16 text-center">
+              <Crown size={26} className="text-muted/60" />
+              <p className="text-sm font-medium text-ink">{t.noResults}</p>
+              <button
+                type="button"
+                onClick={onRetry}
+                className="rounded-md bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+              >
+                {t.retry}
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+              {showcase.genreChampions.map(({ genre, anime }) => (
+                <div key={genre} className="space-y-1.5">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className="text-xs font-semibold text-ink">
+                      {t.genres[genre] ?? genre}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenCatalogGenre(genre)}
+                      className="text-[11px] text-accent hover:underline"
+                    >
+                      {t.openAll}
+                    </button>
+                  </div>
+                  <AnimeCard
+                    anime={anime}
+                    lang={lang}
+                    nowEpochSec={nowEpochSec}
+                    genreChampionLabel={`${t.topGenreBadge} · ${t.genres[genre] ?? genre}`}
+                    onSelect={(id) => onSelectAnime(id)}
+                  />
                 </div>
-                <AnimeCard
-                  anime={anime}
-                  lang={lang}
-                  nowEpochSec={nowEpochSec}
-                  genreChampionLabel={`${t.topGenreBadge} · ${t.genres[genre] ?? genre}`}
-                  onSelect={(id) => onSelectAnime(id)}
-                />
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </main>
     );
@@ -374,7 +388,7 @@ export function HomeView({
                       type="button"
                       onClick={() => onRemoveHistory(item.anilistId)}
                       aria-label="Remove"
-                      className="rounded p-1 text-muted opacity-0 transition-opacity hover:text-rosewarn group-hover:opacity-100"
+                      className="rounded p-1 text-muted opacity-100 transition-opacity hover:text-rosewarn sm:opacity-0 sm:group-hover:opacity-100"
                     >
                       <Trash2 size={14} />
                     </button>

@@ -73,6 +73,7 @@ import type {
   RoomMessage,
   WatchRoom,
 } from "../cloud/types";
+import { SelectMenu } from "./SelectMenu";
 import { VoicePanel } from "./VoicePanel";
 import {
   formatTimecode,
@@ -202,14 +203,38 @@ export function WatchTogetherView({
   }, []);
   const [floating, setFloating] = useState<FloatingEmoji[]>([]);
   const [hostVoices, setHostVoices] = useState<VoiceoverInfo[]>([]);
+  const [confirmCloseRoom, setConfirmCloseRoom] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const roomRef = useRef<WatchRoom | null>(room);
+  roomRef.current = room;
   const lastAppliedSeqRef = useRef<number>(0);
   const pendingSeekRef = useRef<number | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const seenReactionRef = useRef<Set<string>>(new Set());
+  const inviteWrapRef = useRef<HTMLDivElement | null>(null);
+  const emojiTimersRef = useRef<Set<number>>(new Set());
+
+  const resetActiveRoomState = useCallback(() => {
+    lastAppliedSeqRef.current = 0;
+    pendingSeekRef.current = null;
+    setStream(null);
+    setStreamError(null);
+    setNeedsTapToPlay(false);
+    setDuration(0);
+    setLocalTime(0);
+    setLocalPlaying(false);
+    setInvitedUids({});
+    setHostVoices([]);
+    setInviteOpen(false);
+    setConfirmCloseRoom(false);
+    setMessages([]);
+    setMembers([]);
+    setFloating([]);
+    seenReactionRef.current.clear();
+  }, []);
 
   const isHost = Boolean(room && room.hostUid === profile.uid);
   const isStaff = profile.role === "creator" || profile.role === "moderator";
@@ -226,6 +251,14 @@ export function WatchTogetherView({
   );
   const chatBlocked = Boolean(room?.chatLocked && !canAdmin);
   const isStream = room?.kind === "stream";
+  const currentHostVoice = hostVoices.find((v) => v.id === room?.voiceoverId);
+  const maxKnownEpisode =
+    currentHostVoice && currentHostVoice.episodeCount > 0
+      ? currentHostVoice.episodeCount
+      : null;
+  const atLastKnownEpisode = Boolean(
+    room && maxKnownEpisode != null && room.episode >= maxKnownEpisode
+  );
 
   useEffect(() => {
     const unsub = subscribePublicRooms(setPublicRooms, (err) => {
@@ -240,9 +273,58 @@ export function WatchTogetherView({
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
 
+  // Ensure Android exits native fullscreen and clear pending emoji timers on unmount
+  useEffect(() => {
+    const timers = emojiTimersRef.current;
+    return () => {
+      for (const tid of timers) window.clearTimeout(tid);
+      timers.clear();
+      const androidBridge = (
+        window as unknown as {
+          AkariAndroid?: { setFullscreen?: (enabled: boolean) => void };
+        }
+      ).AkariAndroid;
+      androidBridge?.setFullscreen?.(false);
+    };
+  }, []);
+
+  // Close invite dropdown on outside click or Escape
+  useEffect(() => {
+    if (!inviteOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (inviteWrapRef.current && !inviteWrapRef.current.contains(e.target as Node)) {
+        setInviteOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setInviteOpen(false);
+    };
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [inviteOpen]);
+
+  // Close Create Room modal on Escape (let inner SelectMenu handle Escape first)
+  useEffect(() => {
+    if (!createOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (document.querySelector('[role="listbox"]')) return;
+        setCreateOpen(false);
+        onClearInitialAnime?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [createOpen, onClearInitialAnime]);
+
   // Load voices when picking anime in create modal
   useEffect(() => {
     if (!createOpen || !pickedAnime) return;
+    let cancelled = false;
     setLoadingVoices(true);
     void fetchVoiceovers({
       anilistId: pickedAnime.id,
@@ -254,6 +336,7 @@ export function WatchTogetherView({
       seasonYear: pickedAnime.seasonYear,
     })
       .then((list) => {
+        if (cancelled) return;
         const direct = list.filter((v) => v.streamKind === "directVideo");
         const usable = direct.length > 0 ? direct : list;
         setPickedVoices(usable);
@@ -261,8 +344,15 @@ export function WatchTogetherView({
           setPickedVoiceId(usable[0].id);
         }
       })
-      .catch(() => setPickedVoices([]))
-      .finally(() => setLoadingVoices(false));
+      .catch(() => {
+        if (!cancelled) setPickedVoices([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingVoices(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [createOpen, pickedAnime]);
 
   // Search suggestions in create modal
@@ -285,12 +375,14 @@ export function WatchTogetherView({
     const u1 = subscribeRoom(activeRoomId, (next) => {
       if (!next || next.status === "closed") {
         onNotify("Комната была закрыта.");
+        resetActiveRoomState();
         setActiveRoomId(null);
         setRoom(null);
         return;
       }
       if (next.kickedUids?.includes(profile.uid)) {
         onNotify("Вы были исключены из комнаты хостом.", "error");
+        resetActiveRoomState();
         setActiveRoomId(null);
         setRoom(null);
         return;
@@ -313,9 +405,11 @@ export function WatchTogetherView({
             ...prev.slice(-12),
             { id, emoji: m.text, leftPct: 15 + Math.random() * 70 },
           ]);
-          window.setTimeout(() => {
+          const tid = window.setTimeout(() => {
+            emojiTimersRef.current.delete(tid);
             setFloating((prev) => prev.filter((f) => f.id !== id));
           }, 2600);
+          emojiTimersRef.current.add(tid);
         }
       }
     });
@@ -324,7 +418,7 @@ export function WatchTogetherView({
       u2();
       u3();
     };
-  }, [activeRoomId, profile.uid]);
+  }, [activeRoomId, profile.uid, resetActiveRoomState]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -333,6 +427,7 @@ export function WatchTogetherView({
   // Load host voiceovers for switching inside admin panel
   useEffect(() => {
     if (!room || !canAdmin) return;
+    let cancelled = false;
     void fetchVoiceovers({
       anilistId: room.anilistId,
       malId: room.malId,
@@ -342,8 +437,13 @@ export function WatchTogetherView({
       titleRussian: room.animeTitle,
       seasonYear: room.seasonYear,
     })
-      .then((list) => setHostVoices(list.filter((v) => v.streamKind === "directVideo")))
+      .then((list) => {
+        if (!cancelled) setHostVoices(list.filter((v) => v.streamKind === "directVideo"));
+      })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [room?.anilistId, canAdmin]);
 
   // Fetch playable direct HLS stream whenever room anime/voiceover/episode changes
@@ -420,6 +520,7 @@ export function WatchTogetherView({
       stream.mimeType.toLowerCase().includes("mpegurl") || src.includes(".m3u8");
 
     if (isHls && Hls.isSupported()) {
+      let networkRetries = 0;
       const hls = new Hls({
         enableWorker: true,
         startLevel: -1,
@@ -432,8 +533,10 @@ export function WatchTogetherView({
       hls.loadSource(src);
       hls.attachMedia(v);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (room) {
-          const target = computeLiveTargetSec(room);
+        networkRetries = 0;
+        const curRoom = roomRef.current;
+        if (curRoom) {
+          const target = computeLiveTargetSec(curRoom);
           if (target > 2) {
             try {
               v.currentTime = target;
@@ -442,14 +545,18 @@ export function WatchTogetherView({
               pendingSeekRef.current = target;
             }
           }
-          if (room.isPlaying) {
+          if (curRoom.isPlaying) {
             void safePlayVideo(v);
           }
         }
       });
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        networkRetries = 0;
+      });
       hls.on(Hls.Events.ERROR, (_ev, data) => {
         if (!data.fatal) return;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 8) {
+          networkRetries += 1;
           hls.startLoad();
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
@@ -460,8 +567,9 @@ export function WatchTogetherView({
     } else {
       v.src = src;
       v.load();
-      if (room) {
-        const target = computeLiveTargetSec(room);
+      const curRoom = roomRef.current;
+      if (curRoom) {
+        const target = computeLiveTargetSec(curRoom);
         if (target > 2) pendingSeekRef.current = target;
       }
     }
@@ -620,6 +728,7 @@ export function WatchTogetherView({
       });
       setCreateOpen(false);
       onClearInitialAnime?.();
+      resetActiveRoomState();
       setActiveRoomId(created.id);
       setRoom(created);
       onNotify(
@@ -637,10 +746,10 @@ export function WatchTogetherView({
   async function handleJoinRoom(target: WatchRoom) {
     try {
       await joinWatchRoom(target, profile);
+      resetActiveRoomState();
       setActiveRoomId(target.id);
       setRoom(target);
       setSideTab("chat");
-      lastAppliedSeqRef.current = 0;
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), "error");
     }
@@ -663,12 +772,15 @@ export function WatchTogetherView({
   }
 
   async function handleLeaveRoom() {
-    if (activeRoomId) {
-      await leaveWatchRoom(activeRoomId, profile.uid);
+    try {
+      if (activeRoomId) {
+        await leaveWatchRoom(activeRoomId, profile.uid);
+      }
+    } finally {
+      resetActiveRoomState();
+      setActiveRoomId(null);
+      setRoom(null);
     }
-    setActiveRoomId(null);
-    setRoom(null);
-    setStream(null);
   }
 
   async function handleSyncedPlayPause() {
@@ -823,7 +935,7 @@ export function WatchTogetherView({
             </div>
           </div>
 
-          <div className="relative flex shrink-0 items-center gap-2">
+          <div ref={inviteWrapRef} className="relative flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setInviteOpen((v) => !v)}
@@ -1134,7 +1246,14 @@ export function WatchTogetherView({
                   {canControl && (
                     <button
                       type="button"
-                      onClick={() =>
+                      disabled={atLastKnownEpisode}
+                      title={
+                        atLastKnownEpisode
+                          ? "Это последняя доступная серия"
+                          : "Следующая серия"
+                      }
+                      onClick={() => {
+                        if (atLastKnownEpisode) return;
                         void runRoomAction(() =>
                           updateRoomMedia(room.id, profile.uid, (room.syncSeq || 0) + 1, {
                             anilistId: room.anilistId,
@@ -1149,9 +1268,9 @@ export function WatchTogetherView({
                             episode: room.episode + 1,
                             quality: room.quality,
                           })
-                        )
-                      }
-                      className="inline-flex items-center gap-1 rounded border border-white/15 px-2 py-1 text-[11px] text-white/80 hover:border-accent"
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-white/15 px-2 py-1 text-[11px] text-white/80 hover:border-accent disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <SkipForward size={12} />
                       <span>След.</span>
@@ -1479,10 +1598,14 @@ export function WatchTogetherView({
                 {hostVoices.length > 0 && (
                   <div className="space-y-1.5">
                     <p className="text-[11px] text-muted">Сменить озвучку</p>
-                    <select
+                    <SelectMenu
                       value={room.voiceoverId}
-                      onChange={(e) => {
-                        const v = hostVoices.find((x) => x.id === e.target.value);
+                      options={hostVoices.map((v) => ({
+                        value: v.id,
+                        label: `${v.name} (${v.episodeCount} сер.)`,
+                      }))}
+                      onChange={(nextId) => {
+                        const v = hostVoices.find((x) => x.id === nextId);
                         if (!v) return;
                         void runRoomAction(() =>
                           updateRoomMedia(room.id, profile.uid, (room.syncSeq || 0) + 1, {
@@ -1500,14 +1623,8 @@ export function WatchTogetherView({
                           })
                         );
                       }}
-                      className="w-full rounded-md border border-line bg-canvas px-2 py-1.5 text-xs text-ink"
-                    >
-                      {hostVoices.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name} ({v.episodeCount} сер.)
-                        </option>
-                      ))}
-                    </select>
+                      placeholder="Выберите озвучку"
+                    />
                   </div>
                 )}
 
@@ -1524,23 +1641,50 @@ export function WatchTogetherView({
                   <span>{room.chatLocked ? "Чат закрыт (только хост)" : "Закрыть чат для зрителей"}</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    void runRoomAction(async () => {
-                      if (isStream) {
-                        await closeAndDeleteStream(room.id);
-                      } else {
-                        await hostUpdateRoom(room.id, { status: "closed" });
-                      }
-                      setActiveRoomId(null);
-                      setRoom(null);
-                    });
-                  }}
-                  className="w-full rounded-md border border-rosewarn/50 bg-rosewarn/15 py-2 font-semibold text-rosewarn hover:bg-rosewarn/25"
-                >
-                  {isStream ? "Завершить стрим" : "Закрыть комнату для всех"}
-                </button>
+                {confirmCloseRoom ? (
+                  <div className="space-y-2 rounded-md border border-rosewarn/50 bg-rosewarn/10 p-2.5">
+                    <p className="text-[11px] text-ink">
+                      {isStream
+                        ? "Завершить стрим и удалить чат для всех зрителей?"
+                        : "Закрыть комнату для всех участников?"}
+                    </p>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmCloseRoom(false)}
+                        className="rounded-md border border-line bg-canvas py-1.5 font-medium text-muted hover:text-ink"
+                      >
+                        Отмена
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void runRoomAction(async () => {
+                            if (isStream) {
+                              await closeAndDeleteStream(room.id);
+                            } else {
+                              await hostUpdateRoom(room.id, { status: "closed" });
+                            }
+                            resetActiveRoomState();
+                            setActiveRoomId(null);
+                            setRoom(null);
+                          });
+                        }}
+                        className="rounded-md bg-rosewarn py-1.5 font-semibold text-white hover:opacity-90"
+                      >
+                        Подтвердить
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmCloseRoom(true)}
+                    className="w-full rounded-md border border-rosewarn/50 bg-rosewarn/15 py-2 font-semibold text-rosewarn hover:bg-rosewarn/25"
+                  >
+                    {isStream ? "Завершить стрим" : "Закрыть комнату для всех"}
+                  </button>
+                )}
               </div>
             )}
           </aside>
@@ -1735,9 +1879,14 @@ export function WatchTogetherView({
                           type="button"
                           title="Удалить из друзей"
                           onClick={() =>
-                            void removeFriend(profile.uid, f.uid).then(() =>
-                              onNotify(`@${f.username} удалён из друзей`)
-                            )
+                            void removeFriend(profile.uid, f.uid)
+                              .then(() => onNotify(`@${f.username} удалён из друзей`))
+                              .catch((err) =>
+                                onNotify(
+                                  err instanceof Error ? err.message : String(err),
+                                  "error"
+                                )
+                              )
                           }
                           className="rounded-md p-1.5 text-muted hover:bg-elevated hover:text-rosewarn"
                         >
@@ -1827,6 +1976,12 @@ export function WatchTogetherView({
           className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/85 p-3.5"
           role="dialog"
           aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setCreateOpen(false);
+              onClearInitialAnime?.();
+            }
+          }}
         >
           <form
             onSubmit={(e) => void handleCreateRoom(e)}
@@ -1910,6 +2065,9 @@ export function WatchTogetherView({
                       onClick={() => {
                         setPickedAnime(null);
                         setPickedVoices([]);
+                        setPickedVoiceId("");
+                        setSearchQ("");
+                        setSuggestions([]);
                       }}
                       className="text-muted hover:text-ink"
                     >
@@ -1931,17 +2089,15 @@ export function WatchTogetherView({
                         <span>Поиск...</span>
                       </div>
                     ) : (
-                      <select
+                      <SelectMenu
                         value={pickedVoiceId}
-                        onChange={(e) => setPickedVoiceId(e.target.value)}
-                        className="w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs text-ink"
-                      >
-                        {pickedVoices.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.name} ({v.episodeCount} сер.)
-                          </option>
-                        ))}
-                      </select>
+                        options={pickedVoices.map((v) => ({
+                          value: v.id,
+                          label: `${v.name} (${v.episodeCount} сер.)`,
+                        }))}
+                        onChange={(nextId) => setPickedVoiceId(nextId)}
+                        placeholder="Озвучка не найдена"
+                      />
                     )}
                   </div>
                   <div>

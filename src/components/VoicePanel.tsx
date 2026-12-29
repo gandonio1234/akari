@@ -8,6 +8,7 @@ import {
   type VoiceSnapshot,
 } from "../cloud/voiceChat";
 import type { AkariUserProfile, RoomMember, WatchRoom } from "../cloud/types";
+import { SelectMenu } from "./SelectMenu";
 
 interface VoicePanelProps {
   room: WatchRoom;
@@ -198,24 +199,28 @@ export function VoicePanel({
             </button>
           )}
 
-          {devices.length > 1 && (
-            <select
-              value={deviceId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setDeviceId(nextId);
-                void stop().then(() => join(nextId));
-              }}
-              className="w-full rounded-md border border-line bg-canvas px-2 py-1.5 text-ink"
-            >
-              <option value="">Микрофон по умолчанию</option>
-              {devices.map((d, i) => (
-                <option key={d.deviceId || i} value={d.deviceId}>
-                  {d.label || `Микрофон ${i + 1}`}
-                </option>
-              ))}
-            </select>
-          )}
+          {(() => {
+            const micOptions = [
+              { value: "", label: "Микрофон по умолчанию" },
+              ...devices
+                .filter((d) => d.deviceId !== "")
+                .map((d, i) => ({
+                  value: d.deviceId,
+                  label: d.label || `Микрофон ${i + 1}`,
+                })),
+            ];
+            return micOptions.length > 1 ? (
+              <SelectMenu
+                value={deviceId}
+                options={micOptions}
+                onChange={(nextId) => {
+                  setDeviceId(nextId);
+                  void stop().then(() => join(nextId));
+                }}
+                placeholder="Микрофон по умолчанию"
+              />
+            ) : null;
+          })()}
 
           <div className="space-y-1.5">
             <p className="text-[11px] text-muted">В голосе: {snap.peers.length + 1}</p>

@@ -13,6 +13,54 @@ pub const DEFAULT_GITHUB_REPO: &str = "gandonio1234/akari";
 /// Zero-rate-limit CDN manifest on Firebase Hosting — primary fast check for all users!
 pub const DEFAULT_MANIFEST_URL: &str = "https://akari-anime-cloud.web.app/version.json";
 
+const ALLOWED_ASSET_HOSTS: &[&str] = &[
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "api.github.com",
+    "akari-anime-cloud.web.app",
+];
+
+pub fn validate_asset_url(raw: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(raw.trim())
+        .map_err(|_| "Недопустимая ссылка на файл обновления.".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Обновление разрешено скачивать только по защищённому HTTPS.".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Недопустимые учётные данные в ссылке обновления.".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "В ссылке обновления отсутствует хост.".to_string())?;
+    if !ALLOWED_ASSET_HOSTS
+        .iter()
+        .any(|allowed| host.eq_ignore_ascii_case(allowed))
+    {
+        return Err(format!("Неразрешённый источник обновления: {host}"));
+    }
+    Ok(parsed)
+}
+
+pub fn is_valid_github_repo(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    if name.contains('/') {
+        return false;
+    }
+    let valid_segment = |seg: &str| {
+        !seg.is_empty()
+            && seg.len() <= 100
+            && seg != "."
+            && seg != ".."
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    };
+    valid_segment(owner) && valid_segment(name)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdaterConfig {
@@ -141,7 +189,7 @@ impl UpdaterService {
         let loaded = std::fs::read_to_string(&config_path)
             .ok()
             .and_then(|s| serde_json::from_str::<UpdaterConfig>(&s).ok())
-            .filter(|c| !c.repo.trim().is_empty())
+            .filter(|c| is_valid_github_repo(&normalize_repo(&c.repo)))
             .unwrap_or_default();
 
         Self {
@@ -175,9 +223,9 @@ impl UpdaterService {
 
     pub fn save_config(&self, mut next: UpdaterConfig) -> Result<UpdaterConfig, String> {
         let clean_repo = normalize_repo(&next.repo);
-        if clean_repo.is_empty() || !clean_repo.contains('/') {
+        if !is_valid_github_repo(&clean_repo) {
             return Err(
-                "Укажите репозиторий в формате owner/repo (например: gandonio1234/akari)".into(),
+                "Укажите корректный репозиторий в формате owner/repo (например: gandonio1234/akari).".into(),
             );
         }
         next.repo = clean_repo;
@@ -480,19 +528,47 @@ impl UpdaterService {
             downloaded_path: None,
         });
 
+        let parsed_url = validate_asset_url(asset_url).map_err(|msg| {
+            self.set_progress(UpdateProgress {
+                state: "error".into(),
+                message: Some(msg.clone()),
+                ..Default::default()
+            });
+            msg
+        })?;
+
         let dl_client = Client::builder()
             .user_agent(format!("Akari/{CURRENT_VERSION}"))
             .connect_timeout(std::time::Duration::from_secs(12))
             .read_timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 10 {
+                    return attempt.error("Слишком много перенаправлений при загрузке обновления");
+                }
+                match validate_asset_url(attempt.url().as_str()) {
+                    Ok(_) => attempt.follow(),
+                    Err(reason) => attempt.error(reason),
+                }
+            }))
             .build()
-            .unwrap_or_else(|_| self.http.clone());
+            .map_err(|e| {
+                let msg = format!("Не удалось инициализировать загрузчик обновлений: {e}");
+                self.set_progress(UpdateProgress {
+                    state: "error".into(),
+                    message: Some(msg.clone()),
+                    ..Default::default()
+                });
+                msg
+            })?;
 
-        let is_gh_api_asset = asset_url.contains("api.github.com/");
+        let is_gh_api_asset = parsed_url
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("api.github.com"));
         let mut use_token = !cfg.token.is_empty() && is_gh_api_asset;
 
         let resp = loop {
             let mut req = dl_client
-                .get(asset_url)
+                .get(parsed_url.clone())
                 .header(USER_AGENT, format!("Akari/{CURRENT_VERSION}"));
             if use_token {
                 req = req
@@ -529,9 +605,15 @@ impl UpdaterService {
         }
 
         let total = resp.content_length().unwrap_or(expected_size);
-        let mut file = tokio::fs::File::create(&part_path)
-            .await
-            .map_err(|e| format!("Не удалось создать файл обновления: {e}"))?;
+        let mut file = tokio::fs::File::create(&part_path).await.map_err(|e| {
+            let msg = format!("Не удалось создать файл обновления: {e}");
+            self.set_progress(UpdateProgress {
+                state: "error".into(),
+                message: Some(msg.clone()),
+                ..Default::default()
+            });
+            msg
+        })?;
 
         let mut downloaded: u64 = 0;
         let mut last_pct: u8 = 1;
@@ -555,9 +637,17 @@ impl UpdaterService {
                 magic[magic_len..magic_len + take].copy_from_slice(&bytes[..take]);
                 magic_len += take;
             }
-            file.write_all(&bytes)
-                .await
-                .map_err(|e| format!("Ошибка записи на диск: {e}"))?;
+            if let Err(e) = file.write_all(&bytes).await {
+                drop(file);
+                let _ = std::fs::remove_file(&part_path);
+                let msg = format!("Ошибка записи на диск: {e}");
+                self.set_progress(UpdateProgress {
+                    state: "error".into(),
+                    message: Some(msg.clone()),
+                    ..Default::default()
+                });
+                return Err(msg);
+            }
             downloaded += bytes.len() as u64;
             let pct = if total > 0 {
                 ((downloaded as f64 / total as f64) * 98.0).clamp(1.0, 99.0) as u8
@@ -584,10 +674,33 @@ impl UpdaterService {
                 });
             }
         }
-        file.flush().await.map_err(|e| e.to_string())?;
+        if let Err(e) = file.flush().await {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            let msg = format!("Ошибка сохранения файла обновления: {e}");
+            self.set_progress(UpdateProgress {
+                state: "error".into(),
+                message: Some(msg.clone()),
+                ..Default::default()
+            });
+            return Err(msg);
+        }
         drop(file);
 
-        // Integrity verification: refuse corrupt HTML error pages or truncated binaries!
+        // Integrity verification: enforce exact expected size when known, plus magic header & min size!
+        if expected_size > 0 && downloaded != expected_size {
+            let _ = std::fs::remove_file(&part_path);
+            let msg = format!(
+                "Размер скачанного обновления не совпадает (получено {} байт, ожидалось {} байт). Повторите попытку.",
+                downloaded, expected_size
+            );
+            self.set_progress(UpdateProgress {
+                state: "error".into(),
+                message: Some(msg.clone()),
+                ..Default::default()
+            });
+            return Err(msg);
+        }
         if let Err(reason) = validate_downloaded_binary(platform, &magic[..magic_len], downloaded) {
             let _ = std::fs::remove_file(&part_path);
             self.set_progress(UpdateProgress {
@@ -599,8 +712,16 @@ impl UpdaterService {
         }
 
         let _ = std::fs::remove_file(&target_path);
-        std::fs::rename(&part_path, &target_path)
-            .map_err(|e| format!("Не удалось финализировать файл обновления: {e}"))?;
+        if let Err(e) = std::fs::rename(&part_path, &target_path) {
+            let _ = std::fs::remove_file(&part_path);
+            let msg = format!("Не удалось финализировать файл обновления: {e}");
+            self.set_progress(UpdateProgress {
+                state: "error".into(),
+                message: Some(msg.clone()),
+                ..Default::default()
+            });
+            return Err(msg);
+        }
 
         let path_str = target_path.to_string_lossy().into_owned();
         info!("Update downloaded & verified: {path_str} ({downloaded} bytes)");
@@ -716,8 +837,11 @@ impl UpdaterService {
                             message: "Новая версия установлена поверх текущей. Нажмите «Перезапустить Akari» — все серии, списки и настройки сохранятся.".into(),
                         });
                     } else {
+                        let _ = std::fs::remove_file(&staged);
                         warn!("Could not replace running Linux binary in-place");
                     }
+                } else {
+                    let _ = std::fs::remove_file(&staged);
                 }
             }
             self.set_progress(UpdateProgress {
@@ -785,10 +909,8 @@ pub fn validate_downloaded_binary(platform: &str, magic: &[u8], size: u64) -> Re
 }
 
 fn normalize_repo(raw: &str) -> String {
-    let trimmed = raw
-        .trim()
-        .trim_end_matches('/')
-        .trim_end_matches(".git");
+    let trimmed = raw.trim().trim_end_matches('/');
+    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
     if let Some(rest) = trimmed
         .strip_prefix("https://github.com/")
         .or_else(|| trimmed.strip_prefix("http://github.com/"))
@@ -893,6 +1015,36 @@ mod tests {
             normalize_repo("https://github.com/gandonio1234/akari.git"),
             "gandonio1234/akari"
         );
+        assert_eq!(normalize_repo("owner/my-project"), "owner/my-project");
+    }
+
+    #[test]
+    fn validates_github_repo_strictly() {
+        assert!(is_valid_github_repo("gandonio1234/akari"));
+        assert!(is_valid_github_repo("my_org/app-v1.2"));
+        assert!(!is_valid_github_repo(""));
+        assert!(!is_valid_github_repo("owner/"));
+        assert!(!is_valid_github_repo("owner/repo/extra"));
+        assert!(!is_valid_github_repo("owner/.."));
+        assert!(!is_valid_github_repo("owner/repo?foo=bar"));
+        assert!(!is_valid_github_repo("owner/repo name"));
+    }
+
+    #[test]
+    fn enforces_https_and_host_allowlist_for_assets() {
+        assert!(validate_asset_url(
+            "https://github.com/gandonio1234/akari/releases/download/v5.2.3/Akari-Android.apk"
+        )
+        .is_ok());
+        assert!(validate_asset_url("https://api.github.com/repos/gandonio1234/akari/releases/assets/1").is_ok());
+        assert!(validate_asset_url("https://akari-anime-cloud.web.app/releases/Akari.apk").is_ok());
+        assert!(validate_asset_url("https://objects.githubusercontent.com/file").is_ok());
+        assert!(validate_asset_url("https://release-assets.githubusercontent.com/file").is_ok());
+        // Must reject HTTP, spoofed substring hosts, and userinfo
+        assert!(validate_asset_url("http://github.com/gandonio1234/akari/releases/download/v1/a.apk").is_err());
+        assert!(validate_asset_url("https://evil.example/api.github.com/payload.exe").is_err());
+        assert!(validate_asset_url("https://github.com.evil.example/payload.exe").is_err());
+        assert!(validate_asset_url("https://user:pass@github.com/gandonio1234/akari").is_err());
     }
 
     #[test]

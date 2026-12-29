@@ -41,6 +41,7 @@ interface CinemaViewProps {
   lang: LangCode;
   offlineMode: boolean;
   profile?: AkariUserProfile | null;
+  onRequestAuth?: () => void;
   onNotify: (msg: string, kind?: "info" | "error") => void;
 }
 
@@ -56,7 +57,7 @@ const FEATURED_SHORTCUTS = [
   { label: "Интерстеллар", kind: "movie" as const, id: "tt0816692" },
 ];
 
-export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewProps) {
+export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify }: CinemaViewProps) {
   const t = DICTIONARIES[lang];
   const [kind, setKind] = useState<"series" | "movie">("series");
   const [query, setQuery] = useState("");
@@ -75,10 +76,14 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
   const [season, setSeason] = useState<number>(1);
   const [episode, setEpisode] = useState<number>(1);
   const [streams, setStreams] = useState<CinemaStreamOption[]>([]);
+  const [streamsLoading, setStreamsLoading] = useState(false);
+  const [streamsError, setStreamsError] = useState<string | null>(null);
   const [dubFilter, setDubFilter] = useState<"all" | "ru" | "ua" | "orig">("all");
   const [preferredDubId, setPreferredDubId] = useState<string | null>(null);
   const [activeStream, setActiveStream] = useState<StreamResult | null>(null);
   const playerAnchorRef = useRef<HTMLDivElement>(null);
+  const detailReqIdRef = useRef(0);
+  const streamsReqIdRef = useRef(0);
 
   useEffect(() => {
     if (!activeStream) return;
@@ -126,6 +131,8 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
         return true;
       }
       if (selected) {
+        detailReqIdRef.current += 1;
+        streamsReqIdRef.current += 1;
         setSelected(null);
         setActiveStream(null);
         return true;
@@ -137,16 +144,31 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
     };
   }, [addonsOpen, selected]);
 
+  // Close Stremio Addons modal on Escape
+  useEffect(() => {
+    if (!addonsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAddonsOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [addonsOpen]);
+
   async function openTitle(targetKind: string, imdbId: string) {
+    const reqId = ++detailReqIdRef.current;
+    streamsReqIdRef.current += 1;
     setSelected({ kind: targetKind, id: imdbId });
     setDetail(null);
     setStreams([]);
+    setStreamsError(null);
+    setStreamsLoading(false);
     setDubFilter("all");
     setPreferredDubId(null);
     setActiveStream(null);
     setDetailLoading(true);
     try {
       const d = await fetchCinemaDetail(targetKind, imdbId, offlineMode);
+      if (reqId !== detailReqIdRef.current) return;
       setDetail(d);
       const firstSeason = d.seasons[0] ?? 1;
       setSeason(firstSeason);
@@ -155,9 +177,9 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
       setEpisode(firstEp);
       await loadStreamsFor(targetKind, imdbId, d.summary.name, firstSeason, firstEp, false);
     } catch (e) {
-      onNotify(String(e), "error");
+      if (reqId === detailReqIdRef.current) onNotify(String(e), "error");
     } finally {
-      setDetailLoading(false);
+      if (reqId === detailReqIdRef.current) setDetailLoading(false);
     }
   }
 
@@ -169,6 +191,9 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
     ep: number,
     autoPlay: boolean
   ) {
+    const reqId = ++streamsReqIdRef.current;
+    setStreamsLoading(true);
+    setStreamsError(null);
     try {
       const list = await fetchCinemaStreams(
         targetKind,
@@ -176,19 +201,29 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
         targetKind === "series" ? s : undefined,
         targetKind === "series" ? ep : undefined
       );
+      if (reqId !== streamsReqIdRef.current) return;
       setStreams(list);
       if (autoPlay && list.length > 0) {
         const picked =
           (preferredDubId && list.find((x) => x.id === preferredDubId)) ||
           list[0];
-        launchOption(picked, titleName, targetKind === "series" ? `S${s}E${ep}` : "");
+        launchOption(picked, titleName, targetKind === "series" ? `S${s}E${ep}` : "", ep);
       }
     } catch (e) {
+      if (reqId !== streamsReqIdRef.current) return;
+      setStreamsError(String(e));
       onNotify(String(e), "error");
+    } finally {
+      if (reqId === streamsReqIdRef.current) setStreamsLoading(false);
     }
   }
 
-  function launchOption(opt: CinemaStreamOption, titleName: string, epTag: string) {
+  function launchOption(
+    opt: CinemaStreamOption,
+    titleName: string,
+    epTag: string,
+    epNumber: number
+  ) {
     setPreferredDubId(opt.id);
     setActiveStream({
       url: opt.url,
@@ -196,7 +231,7 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
       quality: opt.quality,
       mimeType: opt.mimeType,
       headers: {},
-      episode,
+      episode: epNumber,
       title: epTag ? `${titleName} — ${epTag}` : titleName,
       providerId: opt.sourceName,
       voiceoverName: opt.label,
@@ -206,6 +241,25 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
       isLocal: false,
     });
   }
+
+  const filteredStreams = useMemo(
+    () =>
+      streams.filter((st) => {
+        const l = st.label.toLowerCase();
+        if (dubFilter === "ru") return l.includes("[ru]");
+        if (dubFilter === "ua") return l.includes("[ua]") || l.includes("укр");
+        if (dubFilter === "orig") {
+          return (
+            l.includes("оригинал") ||
+            l.includes("original") ||
+            l.includes("vidsrc") ||
+            l.includes("multiembed")
+          );
+        }
+        return true;
+      }),
+    [streams, dubFilter]
+  );
 
   const seasonEpisodes = useMemo(
     () => detail?.episodes.filter((e) => e.season === season) ?? [],
@@ -252,6 +306,8 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                 <button
                   type="button"
                   onClick={() => {
+                    detailReqIdRef.current += 1;
+                    streamsReqIdRef.current += 1;
                     setSelected(null);
                     setActiveStream(null);
                   }}
@@ -323,7 +379,8 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                               detail.summary.name,
                               detail.summary.kind === "series"
                                 ? `S${season}E${episode}`
-                                : ""
+                                : "",
+                              episode
                             )
                           }
                           className="inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-accent-ink hover:bg-accent-strong"
@@ -448,23 +505,58 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                     )}
                   </div>
 
-                  <div className="flex flex-wrap gap-1.5">
-                    {streams
-                      .filter((st) => {
-                        const l = st.label.toLowerCase();
-                        if (dubFilter === "ru") return l.includes("[ru]");
-                        if (dubFilter === "ua") return l.includes("[ua]") || l.includes("укр");
-                        if (dubFilter === "orig") {
-                          return (
-                            l.includes("оригинал") ||
-                            l.includes("original") ||
-                            l.includes("vidsrc") ||
-                            l.includes("multiembed")
-                          );
+                  {streamsLoading ? (
+                    <div className="flex items-center gap-2 py-2 text-xs text-muted">
+                      <Loader2 size={15} className="animate-spin text-accent" />
+                      <span>Поиск источников…</span>
+                    </div>
+                  ) : streamsError ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rosewarn/40 bg-rosewarn/10 px-3 py-2.5 text-xs text-ink">
+                      <span>{streamsError}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void loadStreamsFor(
+                            detail.summary.kind,
+                            detail.summary.id,
+                            detail.summary.name,
+                            season,
+                            episode,
+                            false
+                          )
                         }
-                        return true;
-                      })
-                      .map((st) => {
+                        className="rounded border border-rosewarn/50 bg-elevated px-2.5 py-1 font-medium text-ink hover:border-accent"
+                      >
+                        Повторить
+                      </button>
+                    </div>
+                  ) : streams.length === 0 ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-line bg-canvas/50 px-3 py-3 text-xs text-muted">
+                      <span>Источники не найдены. Попробуйте повторить или подключить аддон Stremio.</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void loadStreamsFor(
+                            detail.summary.kind,
+                            detail.summary.id,
+                            detail.summary.name,
+                            season,
+                            episode,
+                            false
+                          )
+                        }
+                        className="rounded border border-line bg-elevated px-2.5 py-1 font-medium text-ink hover:border-accent"
+                      >
+                        Повторить
+                      </button>
+                    </div>
+                  ) : filteredStreams.length === 0 ? (
+                    <p className="rounded-md border border-dashed border-line bg-canvas/50 px-3 py-3 text-xs text-muted">
+                      Нет озвучек по выбранному фильтру.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {filteredStreams.map((st) => {
                         const isDirect = st.streamKind === "directVideo";
                         return (
                           <button
@@ -476,7 +568,8 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                                 detail.summary.name,
                                 detail.summary.kind === "series"
                                   ? `S${season}E${episode}`
-                                  : ""
+                                  : "",
+                                episode
                               )
                             }
                             className={`rounded-md border px-3 py-1.5 text-xs transition-colors ${
@@ -491,7 +584,8 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                           </button>
                         );
                       })}
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Seasons & Episodes for Series */}
@@ -594,25 +688,31 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                 </section>
               )}
 
-              {profile && (
-                <ReviewsSection
-                  targetType="cinema"
-                  targetId={detail.summary.id}
-                  targetTitle={detail.summary.name}
-                  targetCover={detail.summary.poster}
-                  profile={profile}
-                  onNotify={onNotify}
-                />
-              )}
+              <ReviewsSection
+                targetType="cinema"
+                targetId={detail.summary.id}
+                targetTitle={detail.summary.name}
+                targetCover={detail.summary.poster}
+                profile={profile ?? null}
+                onRequestAuth={onRequestAuth}
+                onNotify={onNotify}
+              />
             </div>
           </>
         )}
 
         {/* Stremio Addons Modal */}
         {addonsOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-            <div className="flex w-full max-w-xl flex-col rounded-lg border border-line bg-surface shadow-md">
-              <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setAddonsOpen(false);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          >
+            <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-md">
+              <div className="flex shrink-0 items-center justify-between border-b border-line px-5 py-3.5">
                 <div>
                   <h2 className="text-lg font-semibold text-ink">
                     {t.cinemaAddons}
@@ -631,11 +731,11 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                   <X size={18} />
                 </button>
               </div>
-              <div className="space-y-2.5 p-5">
+              <div className="space-y-2.5 overflow-y-auto p-5">
                 {addons.map((ad, idx) => (
                   <div
-                    key={idx}
-                    className="grid grid-cols-12 items-center gap-2 rounded border border-line bg-canvas/60 p-2.5"
+                    key={ad.id || `addon-${idx}`}
+                    className="flex flex-col gap-2 rounded border border-line bg-canvas/60 p-2.5 sm:flex-row sm:items-center"
                   >
                     <input
                       type="text"
@@ -648,32 +748,34 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                         )
                       }
                       placeholder="Название"
-                      className="col-span-4 rounded border border-line bg-elevated px-2 py-1.5 text-xs text-ink"
+                      className="w-full rounded border border-line bg-elevated px-2 py-1.5 text-xs text-ink sm:w-40 sm:shrink-0"
                     />
-                    <input
-                      type="url"
-                      value={ad.manifestOrBaseUrl}
-                      onChange={(e) =>
-                        setAddons((prev) =>
-                          prev.map((x, i) =>
-                            i === idx
-                              ? { ...x, manifestOrBaseUrl: e.target.value }
-                              : x
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <input
+                        type="url"
+                        value={ad.manifestOrBaseUrl}
+                        onChange={(e) =>
+                          setAddons((prev) =>
+                            prev.map((x, i) =>
+                              i === idx
+                                ? { ...x, manifestOrBaseUrl: e.target.value }
+                                : x
+                            )
                           )
-                        )
-                      }
-                      placeholder="https://.../manifest.json"
-                      className="col-span-7 rounded border border-line bg-elevated px-2 py-1.5 text-xs text-ink"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAddons((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      className="col-span-1 flex justify-center text-muted hover:text-rosewarn"
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                        }
+                        placeholder="https://.../manifest.json"
+                        className="min-w-0 flex-1 rounded border border-line bg-elevated px-2 py-1.5 text-xs text-ink"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAddons((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="shrink-0 p-1 text-muted hover:text-rosewarn"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
                   </div>
                 ))}
                 <button
@@ -682,7 +784,7 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                     setAddons((prev) => [
                       ...prev,
                       {
-                        id: `addon-${prev.length + 1}`,
+                        id: `addon-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                         name: "Stremio Addon",
                         manifestOrBaseUrl: "https://",
                         enabled: true,
@@ -695,7 +797,7 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                   <span>Добавить аддон</span>
                 </button>
               </div>
-              <div className="flex justify-end gap-2 border-t border-line px-5 py-3">
+              <div className="flex shrink-0 justify-end gap-2 border-t border-line px-5 py-3">
                 <button
                   type="button"
                   onClick={() => setAddonsOpen(false)}
@@ -800,8 +902,15 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
         </div>
 
         {error && (
-          <div className="rounded-lg border border-rosewarn/40 bg-surface p-4 text-xs text-ink">
-            {error}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rosewarn/40 bg-surface p-4 text-xs text-ink">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void loadCatalog()}
+              className="rounded-md border border-rosewarn/50 bg-elevated px-3 py-1.5 font-medium text-ink hover:border-accent"
+            >
+              Повторить
+            </button>
           </div>
         )}
 
@@ -815,6 +924,13 @@ export function CinemaView({ lang, offlineMode, profile, onNotify }: CinemaViewP
                 </div>
               </div>
             ))}
+          </div>
+        ) : !error && items.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-line bg-surface/50 px-5 py-14 text-center">
+            <p className="text-sm font-medium text-ink">Ничего не найдено</p>
+            <p className="mt-1 text-xs text-muted">
+              Попробуйте изменить поисковый запрос или повторить загрузку каталога.
+            </p>
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">

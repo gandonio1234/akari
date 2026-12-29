@@ -1,25 +1,25 @@
 {
-  "version": "5.2.2",
-  "tag": "v5.2.2",
-  "releaseName": "Akari v5.2.2 — Вход через Google в браузере, защита 1 почта = 1 аккаунт и фикс Discord RPC",
-  "publishedAt": "2026-12-29T21:25:00Z",
-  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.2.2",
-  "changelog": "• Исправлена ошибка Discord Rich Presence (os error 11 / Ресурс временно недоступен) на Linux и Vesktop/arRPC: увеличены таймауты IPC, добавлена обработка OP_PING/OP_PONG, убран двойной SET_ACTIVITY и расширен поиск сокетов.\n• Вход через Google на ПК (Windows и Linux) теперь открывает ваш настоящий системный браузер со списком всех ваших почт — выбираете аккаунт в один клик и возвращаетесь в Akari.\n• Жёсткая защита «1 почта = 1 аккаунт»: повторная регистрация на ту же почту (включая псевдонимы Gmail с точками и +тегами) блокируется на уровне Firebase Auth и серверного реестра emailRegistry в Firestore Rules.\n• Вкладка «Регистрация» через Google не создаёт дубликатов и перенаправляет уже зарегистрированных пользователей во «Вход».",
+  "version": "5.2.3",
+  "tag": "v5.2.3",
+  "releaseName": "Akari v5.2.3 — Фикс зависания входа на Linux, стабильный Discord RPC и полировка всех вкладок",
+  "publishedAt": "2026-12-29T21:48:00Z",
+  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.2.3",
+  "changelog": "• Полностью исправлено зависание спиннера после входа через Google / почту на Linux WebKitGTK (browserLocalPersistence вместо IndexedDB, experimentalForceLongPolling, таймауты на все вызовы Auth/Firestore, неблокирующая телеметрия и отдельные спиннеры на кнопках).\n• Исправлен вход через Google в браузере на Windows (rundll32 вместо cmd /C start с &), добавлены защита от зависания keep-alive и отмена.\n• Безопасный реестр почты emailRegistry: защита от повторной регистрации (включая Gmail-алиасы), регистронезависимая сверка email и защита от удаления существующих аккаунтов.\n• Discord Rich Presence: строгая проверка nonce, разделение ошибок сети и логических ответов Discord, защита от двойной отправки, улучшена работа с Vesktop/arRPC.\n• Безопасность автообновлений: строгий allowlist HTTPS-хостов, Bearer-токен только для api.github.com, проверка точного размера файла и фикс перезапуска на Linux.\n• Полировка UI на всех вкладках: удалены все оставшиеся белые нативные <select> (заменены на тёмный SelectMenu), сброс syncSeq в комнатах «Вместе», фикс скролла Stremio-аддонов и закреплённый футер ProfileModal, закрытие всех модалок по Escape и клику по фону, фикс stale closures в плеере и гонок в CinemaView/MangaView/AnimePage.",
   "assets": {
     "android": {
       "name": "Akari-Android.apk",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.2/Akari-Android.apk",
-      "size": 21633985
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.3/Akari-Android.apk",
+      "size": 21651701
     },
     "windows": {
       "name": "Akari-Windows-x64.exe",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.2/Akari-Windows-x64.exe",
-      "size": 21065216
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.3/Akari-Windows-x64.exe",
+      "size": 21122048
     },
     "linux": {
       "name": "akari-linux-x86_64",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.2/akari-linux-x86_64",
-      "size": 17191016
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.3/akari-linux-x86_64",
+      "size": 17234216
     }
   }
 }

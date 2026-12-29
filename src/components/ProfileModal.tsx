@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Gamepad2,
@@ -24,6 +24,7 @@ import {
   resendVerificationEmail,
   updateMyProfile,
 } from "../cloud/cloudService";
+import { getCloudHandle } from "../cloud/firebase";
 import { CREATOR_UID } from "../cloud/firebaseConfig";
 import type { AkariUserProfile } from "../cloud/types";
 
@@ -37,6 +38,7 @@ interface ProfileModalProps {
   onOpenDiscordStudio: () => void;
   onClose: () => void;
   onUpdated: (profile: AkariUserProfile) => void;
+  onEmailVerified?: (verified: boolean) => void;
   onNotify: (msg: string, kind?: "info" | "error") => void;
 }
 
@@ -50,6 +52,7 @@ export function ProfileModal({
   onOpenDiscordStudio,
   onClose,
   onUpdated,
+  onEmailVerified,
   onNotify,
 }: ProfileModalProps) {
   const [displayName, setDisplayName] = useState(profile.displayName);
@@ -64,7 +67,17 @@ export function ProfileModal({
   );
   const [saving, setSaving] = useState(false);
   const [checkingVerify, setCheckingVerify] = useState(false);
+  const [resendingVerify, setResendingVerify] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setResendCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
 
   async function handleFilePick(file: File | undefined) {
     if (!file) return;
@@ -74,6 +87,8 @@ export function ProfileModal({
       onNotify("Аватарка подготовлена — нажмите «Сохранить».");
     } catch (e) {
       onNotify(String(e), "error");
+    } finally {
+      if (fileRef.current) fileRef.current.value = "";
     }
   }
 
@@ -102,16 +117,36 @@ export function ProfileModal({
     }
   }
 
+  async function handleResendVerify() {
+    if (resendingVerify || resendCooldown > 0) return;
+    setResendingVerify(true);
+    try {
+      await resendVerificationEmail();
+      setResendCooldown(60);
+      onNotify("Письмо отправлено повторно.");
+    } catch (e) {
+      onNotify(String(e), "error");
+    } finally {
+      setResendingVerify(false);
+    }
+  }
+
   async function handleVerifyCheck() {
     setCheckingVerify(true);
     try {
       const next = await reloadCurrentUserAndPromote(appVersion);
+      const verified = Boolean(getCloudHandle()?.auth.currentUser?.emailVerified);
+      if (verified) {
+        onEmailVerified?.(true);
+      }
       if (next) {
         onUpdated(next);
         onNotify(
           next.role === "creator"
             ? "Почта подтверждена! Права Создателя активированы."
-            : "Статус почты обновлён."
+            : verified
+              ? "Почта подтверждена!"
+              : "Почта ещё не подтверждена. Проверьте письмо и перейдите по ссылке."
         );
       }
     } catch (e) {
@@ -131,9 +166,12 @@ export function ProfileModal({
       role="dialog"
       aria-modal="true"
       aria-label="Профиль пользователя"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
+        <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3.5">
           <div className="flex items-center gap-3">
             <UserAvatar
               avatarId={avatarId}
@@ -176,19 +214,23 @@ export function ProfileModal({
                 </span>
               </div>
               <p className="text-[11px] text-muted">
-                Мы отправили ссылку подтверждения на {userEmail}.
+                {userEmail
+                  ? `Мы отправили ссылку подтверждения на ${userEmail}.`
+                  : "Мы отправили ссылку подтверждения на вашу почту."}
               </p>
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    void resendVerificationEmail()
-                      .then(() => onNotify("Письмо отправлено повторно."))
-                      .catch((e) => onNotify(String(e), "error"))
-                  }
-                  className="rounded border border-line bg-surface px-2.5 py-1 text-[11px] text-ink"
+                  disabled={resendingVerify || resendCooldown > 0}
+                  onClick={() => void handleResendVerify()}
+                  className="inline-flex items-center gap-1 rounded border border-line bg-surface px-2.5 py-1 text-[11px] text-ink disabled:opacity-50"
                 >
-                  Отправить снова
+                  {resendingVerify && <Loader2 size={11} className="animate-spin" />}
+                  <span>
+                    {resendCooldown > 0
+                      ? `Отправить снова (${resendCooldown}с)`
+                      : "Отправить снова"}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -365,31 +407,35 @@ export function ProfileModal({
               <span className="text-[11px] text-accent">Настроить</span>
             </button>
           </div>
+        </div>
 
-          <div className="flex items-center gap-2 border-t border-line pt-3">
-            <button
-              type="button"
-              onClick={() => void logoutCloud().then(onClose)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rosewarn/40 bg-rosewarn/10 px-3 py-2 text-xs font-medium text-rosewarn hover:bg-rosewarn/20"
-            >
-              <LogOut size={14} />
-              <span>Выйти</span>
-            </button>
+        <div className="flex shrink-0 items-center gap-2 border-t border-line bg-surface px-4 py-3">
+          <button
+            type="button"
+            onClick={() =>
+              void logoutCloud()
+                .then(onClose)
+                .catch((e) => onNotify(String(e), "error"))
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rosewarn/40 bg-rosewarn/10 px-3 py-2 text-xs font-medium text-rosewarn hover:bg-rosewarn/20"
+          >
+            <LogOut size={14} />
+            <span>Выйти</span>
+          </button>
 
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void handleSave()}
-              className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong disabled:opacity-50"
-            >
-              {saving ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <Save size={14} />
-              )}
-              <span>Сохранить</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSave()}
+            className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong disabled:opacity-50"
+          >
+            {saving ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <Save size={14} />
+            )}
+            <span>Сохранить</span>
+          </button>
         </div>
       </div>
     </div>

@@ -1,11 +1,16 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+#[cfg(not(target_os = "android"))]
+use std::io::Read;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(not(target_os = "android"))]
 use tracing::warn;
+
+static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(not(target_os = "android"))]
 const OP_HANDSHAKE: u32 = 0;
@@ -216,11 +221,20 @@ impl DiscordRpcService {
         next.details = next.details.trim().chars().take(128).collect();
         next.state = next.state.trim().chars().take(128).collect();
         next.large_image = next.large_image.trim().chars().take(512).collect();
+        if !next.large_image.is_empty() && !is_valid_asset_image(&next.large_image) {
+            next.large_image.clear();
+        }
         next.large_text = next.large_text.trim().chars().take(128).collect();
         next.small_image = next.small_image.trim().chars().take(512).collect();
+        if !next.small_image.is_empty() && !is_valid_asset_image(&next.small_image) {
+            next.small_image.clear();
+        }
         next.small_text = next.small_text.trim().chars().take(128).collect();
         next.button_label = next.button_label.trim().chars().take(32).collect();
         next.button_url = next.button_url.trim().chars().take(512).collect();
+        if !next.button_url.is_empty() && !is_valid_http_url(&next.button_url) {
+            next.button_url.clear();
+        }
         if next.mode != "custom" {
             next.mode = "auto".into();
         }
@@ -259,6 +273,7 @@ impl DiscordRpcService {
         self.update_status(|st| {
             st.enabled = true;
             st.has_client_id = is_valid_client_id(&next.client_id);
+            st.last_error = None;
         });
 
         Ok(next)
@@ -397,15 +412,32 @@ impl DiscordRpcService {
                 Err(_) => return self.get_status(),
             };
 
-            // Try existing socket first; reconnect once if Discord restarted
+            // Try existing socket first; reconnect once ONLY on transport/disconnect errors
             let mut send_result: Result<String, String> = Err("not connected".into());
+            let mut should_reconnect = true;
             if let Some(ref mut active) = *guard {
                 if active.client_id == cfg.client_id {
                     match send_activity_frame(&mut active.stream, &frame) {
                         Ok(()) => {
                             send_result = Ok(active.socket_path.clone());
+                            should_reconnect = false;
                         }
-                        Err(_) => {
+                        Err(IpcReadError::Logical(msg)) => {
+                            warn!("Discord rejected SET_ACTIVITY: {msg}");
+                            send_result = Err(msg);
+                            should_reconnect = false;
+                        }
+                        Err(IpcReadError::ServerClose(msg)) => {
+                            warn!("Discord closed IPC on SET_ACTIVITY: {msg}");
+                            *guard = None;
+                            send_result = Err(msg);
+                            should_reconnect = false;
+                        }
+                        Err(IpcReadError::Timeout) => {
+                            send_result = Ok(active.socket_path.clone());
+                            should_reconnect = false;
+                        }
+                        Err(IpcReadError::Closed(_)) | Err(IpcReadError::Io(_)) => {
                             *guard = None;
                         }
                     }
@@ -414,17 +446,22 @@ impl DiscordRpcService {
                 }
             }
 
-            if send_result.is_err() {
+            if should_reconnect {
                 match connect_and_handshake(&cfg.client_id) {
                     Ok(mut fresh) => match send_activity_frame(&mut fresh.stream, &frame) {
-                        Ok(()) => {
+                        Ok(()) | Err(IpcReadError::Timeout) => {
                             let sp = fresh.socket_path.clone();
                             *guard = Some(fresh);
                             send_result = Ok(sp);
                         }
+                        Err(IpcReadError::Logical(msg)) => {
+                            warn!("Discord SET_ACTIVITY rejected: {msg}");
+                            *guard = Some(fresh);
+                            send_result = Err(msg);
+                        }
                         Err(e) => {
                             warn!("Discord SET_ACTIVITY failed: {e}");
-                            send_result = Err(e);
+                            send_result = Err(e.to_string());
                         }
                     },
                     Err(e) => {
@@ -487,6 +524,30 @@ pub fn is_valid_client_id(id: &str) -> bool {
     trimmed.len() >= 17 && trimmed.len() <= 22 && trimmed.chars().all(|c| c.is_ascii_digit())
 }
 
+pub fn is_valid_http_url(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 512 || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    reqwest::Url::parse(s)
+        .ok()
+        .is_some_and(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some())
+}
+
+/// Accepts either a safe `https://` / `http://` image URL or a Discord Developer Portal asset key
+/// with no whitespace, control characters, or arbitrary URI schemes.
+pub fn is_valid_asset_image(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 512 || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if s.contains(':') {
+        is_valid_http_url(s)
+    } else {
+        true
+    }
+}
+
 fn now_epoch_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -509,24 +570,32 @@ pub fn send_ipc_frame<W: Write>(writer: &mut W, opcode: u32, payload: &Value) ->
     writer.flush().map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[derive(Debug)]
 enum IpcReadError {
     Timeout,
     Closed(String),
+    ServerClose(String),
+    Logical(String),
     Io(String),
 }
 
+#[cfg(not(target_os = "android"))]
 impl std::fmt::Display for IpcReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             IpcReadError::Timeout => {
                 write!(f, "Discord не ответил вовремя (проверьте, что Discord открыт и выполнен вход)")
             }
-            IpcReadError::Closed(m) | IpcReadError::Io(m) => write!(f, "{m}"),
+            IpcReadError::Closed(m)
+            | IpcReadError::ServerClose(m)
+            | IpcReadError::Logical(m)
+            | IpcReadError::Io(m) => write!(f, "{m}"),
         }
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn read_exact_retry<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<(), IpcReadError> {
     let mut offset = 0;
     while offset < buf.len() {
@@ -552,6 +621,7 @@ fn read_exact_retry<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<(), IpcRe
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 fn read_ipc_frame_typed<R: Read>(reader: &mut R) -> Result<(u32, Value), IpcReadError> {
     let mut header = [0u8; 8];
     read_exact_retry(reader, &mut header)?;
@@ -572,6 +642,7 @@ fn read_ipc_frame_typed<R: Read>(reader: &mut R) -> Result<(u32, Value), IpcRead
     Ok((opcode, val))
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn read_ipc_frame<R: Read>(reader: &mut R) -> Result<(u32, Value), String> {
     read_ipc_frame_typed(reader).map_err(|e| e.to_string())
 }
@@ -596,23 +667,25 @@ fn send_and_read_frame<S: Read + Write>(
                 .get("message")
                 .and_then(|v| v.as_str())
                 .unwrap_or("Discord закрыл соединение (проверьте Application ID)");
-            return Err(IpcReadError::Closed(msg.to_string()));
+            return Err(IpcReadError::ServerClose(msg.to_string()));
         }
         if resp_val.get("evt").and_then(|v| v.as_str()) == Some("ERROR") {
             let msg = resp_val
                 .pointer("/data/message")
                 .and_then(|v| v.as_str())
                 .unwrap_or("Discord отклонил статус");
-            return Err(IpcReadError::Closed(msg.to_string()));
+            return Err(IpcReadError::Logical(msg.to_string()));
         }
         if let Some(want) = expected_nonce {
-            if let Some(got) = resp_val.get("nonce").and_then(|v| v.as_str()) {
-                if got != want {
-                    continue;
-                }
+            if resp_val.get("nonce").and_then(|v| v.as_str()) != Some(want) {
+                continue;
             }
+            return Ok(resp_val);
         }
-        return Ok(resp_val);
+        // Handshake (no nonce): wait strictly for READY dispatch
+        if resp_val.get("evt").and_then(|v| v.as_str()) == Some("READY") {
+            return Ok(resp_val);
+        }
     }
     Err(IpcReadError::Timeout)
 }
@@ -623,11 +696,13 @@ fn send_and_read_frame<S: Read + Write>(
 /// an ack frame — so a pure read timeout after a clean write is treated as accepted
 /// instead of throwing raw Linux `os error 11` (EAGAIN / WouldBlock).
 #[cfg(not(target_os = "android"))]
-fn send_activity_frame<S: Read + Write>(stream: &mut S, payload: &Value) -> Result<(), String> {
+fn send_activity_frame<S: Read + Write>(
+    stream: &mut S,
+    payload: &Value,
+) -> Result<(), IpcReadError> {
     match send_and_read_frame(stream, OP_FRAME, payload) {
-        Ok(_) => Ok(()),
-        Err(IpcReadError::Timeout) => Ok(()),
-        Err(e) => Err(e.to_string()),
+        Ok(_) | Err(IpcReadError::Timeout) => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -657,7 +732,7 @@ pub fn build_set_activity_frame(pid: u32, input: &DiscordPresenceInput) -> Value
     let mut assets = serde_json::Map::new();
     if let Some(ref img) = input.large_image {
         let s = img.trim();
-        if !s.is_empty() {
+        if !s.is_empty() && is_valid_asset_image(s) {
             assets.insert("large_image".into(), json!(s));
         }
     }
@@ -669,7 +744,7 @@ pub fn build_set_activity_frame(pid: u32, input: &DiscordPresenceInput) -> Value
     }
     if let Some(ref img) = input.small_image {
         let s = img.trim();
-        if !s.is_empty() {
+        if !s.is_empty() && is_valid_asset_image(s) {
             assets.insert("small_image".into(), json!(s));
         }
     }
@@ -686,7 +761,7 @@ pub fn build_set_activity_frame(pid: u32, input: &DiscordPresenceInput) -> Value
     if let (Some(ref label), Some(ref url)) = (&input.button_label, &input.button_url) {
         let l = label.trim();
         let u = url.trim();
-        if !l.is_empty() && (u.starts_with("https://") || u.starts_with("http://")) {
+        if !l.is_empty() && is_valid_http_url(u) {
             activity.insert(
                 "buttons".into(),
                 json!([{ "label": l.chars().take(32).collect::<String>(), "url": u }]),
@@ -694,7 +769,12 @@ pub fn build_set_activity_frame(pid: u32, input: &DiscordPresenceInput) -> Value
         }
     }
 
-    let nonce = format!("akari-{}-{}", pid, now_epoch_secs());
+    let nonce = format!(
+        "akari-{}-{}-{}",
+        pid,
+        now_epoch_secs(),
+        NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
     json!({
         "cmd": "SET_ACTIVITY",
         "args": {
@@ -709,7 +789,11 @@ pub fn build_clear_activity_frame(pid: u32) -> Value {
     json!({
         "cmd": "SET_ACTIVITY",
         "args": { "pid": pid, "activity": Value::Null },
-        "nonce": format!("akari-clear-{}", now_epoch_secs())
+        "nonce": format!(
+            "akari-clear-{}-{}",
+            now_epoch_secs(),
+            NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        )
     })
 }
 
@@ -862,6 +946,7 @@ mod tests {
         assert!(!is_valid_client_id("abc1234567890123456"));
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn encodes_and_decodes_ipc_binary_frames() {
         let payload = build_set_activity_frame(
@@ -893,6 +978,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn generates_unique_nonces_and_validates_image_schemes() {
+        let input = DiscordPresenceInput {
+            details: "Test".into(),
+            state: None,
+            large_image: Some("javascript:alert(1)".into()),
+            large_text: None,
+            small_image: Some("akari_icon".into()),
+            small_text: None,
+            activity_type: Some(3),
+            start_timestamp: None,
+            button_label: Some("Bad".into()),
+            button_url: Some("data:text/html,hi".into()),
+        };
+        let f1 = build_set_activity_frame(100, &input);
+        let f2 = build_set_activity_frame(100, &input);
+        assert_ne!(f1["nonce"], f2["nonce"]);
+        assert!(f1["args"]["activity"]["assets"]["large_image"].is_null());
+        assert_eq!(f1["args"]["activity"]["assets"]["small_image"], "akari_icon");
+        assert!(f1["args"]["activity"]["buttons"].is_null());
+
+        assert!(is_valid_asset_image("https://akari-anime-cloud.web.app/avatars/a.png"));
+        assert!(is_valid_asset_image("http://example.com/a.png"));
+        assert!(is_valid_asset_image("kaneki_key-1"));
+        assert!(!is_valid_asset_image("javascript:alert(1)"));
+        assert!(!is_valid_asset_image("data:image/png;base64,abc"));
+        assert!(!is_valid_asset_image("bad key with space"));
+    }
+
     #[cfg(all(unix, not(target_os = "android")))]
     #[test]
     fn completes_handshake_and_activity_over_mock_unix_socket() {
@@ -911,7 +1025,14 @@ mod tests {
             let (op1, act) = read_ipc_frame(&mut conn).expect("read act");
             assert_eq!(op1, OP_FRAME);
             assert_eq!(act["args"]["activity"]["details"], "Tokyo Ghoul · Серия 1");
-            send_ipc_frame(&mut conn, OP_FRAME, &json!({"cmd":"SET_ACTIVITY","evt":null})).unwrap();
+            // Unsolicited dispatch without matching nonce must be ignored
+            send_ipc_frame(&mut conn, OP_FRAME, &json!({"cmd":"DISPATCH","evt":"SPEAKING_START"})).unwrap();
+            send_ipc_frame(
+                &mut conn,
+                OP_FRAME,
+                &json!({"cmd":"SET_ACTIVITY","evt":null,"nonce": act["nonce"]}),
+            )
+            .unwrap();
         });
 
         let mut client = UnixStream::connect(&sock).expect("connect");

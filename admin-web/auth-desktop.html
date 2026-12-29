@@ -236,6 +236,14 @@
             const res = await signInWithPopup(auth, provider);
             await completeFromResult(res);
           } catch (popupErr) {
+            const code = popupErr?.code || "";
+            if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+              spinner.classList.add("hide");
+              statusEl.textContent = "Окно выбора Google закрыто. Нажмите кнопку ниже или отмените вход.";
+              pickBtn.classList.remove("hide");
+              cancelBtn.classList.remove("hide");
+              return;
+            }
             // Fallback to full-page redirect if popup blocked
             try {
               sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...ctx, started: true }));
