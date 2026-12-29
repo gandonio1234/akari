@@ -25,3 +25,9 @@ akari_backup.json
 *.log
 .DS_Store
 Thumbs.db
+
+# Private ops / admin / server config (keep local only, never in public repo)
+.firebase/
+admin-web/admin.html
+firestore.rules
+firestore.indexes.json
