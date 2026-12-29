@@ -178,7 +178,7 @@ export function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   // Cloud Auth, Profile, Sync & Announcement
-  const [appVersion, setAppVersion] = useState<string>("5.0.0");
+  const [appVersion, setAppVersion] = useState<string>("5.1.0");
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
   const [authEmailVerified, setAuthEmailVerified] = useState<boolean>(false);
@@ -1060,6 +1060,7 @@ export function App() {
             >
               <WatchTogetherView
                 profile={userProfile}
+                emailVerified={authEmailVerified}
                 initialRoomAnime={pendingPartyAnime}
                 onClearInitialAnime={() => setPendingPartyAnime(null)}
                 onNotify={notify}

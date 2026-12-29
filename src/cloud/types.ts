@@ -65,6 +65,18 @@ export interface WatchRoom {
   memberCount: number;
   status: "active" | "closed";
   createdAt: number;
+  /** Missing == "room" (legacy rooms). Immutable after creation. */
+  kind?: "room" | "stream";
+  voiceEnabled?: boolean;
+  chatLocked?: boolean;
+}
+
+export interface VoicePeer {
+  uid: string;
+  displayName: string;
+  muted: boolean;
+  joinedAt: number;
+  updatedAt: number;
 }
 
 export interface RoomMember {

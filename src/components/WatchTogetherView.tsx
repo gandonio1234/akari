@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
 import {
   ArrowLeft,
@@ -9,10 +9,12 @@ import {
   Loader2,
   Lock,
   MessageCircle,
+  Mic,
   MicOff,
   Pause,
   Play,
   Plus,
+  Radio,
   Search,
   Send,
   Settings2,
@@ -32,7 +34,10 @@ import {
 } from "../api/tauri";
 import { RoleBadge, UserAvatar } from "../cloud/avatars";
 import {
+  closeAndDeleteStream,
   createWatchRoom,
+  STREAM_MIN_ACCOUNT_AGE_DAYS,
+  streamEligibility,
   findRoomByCode,
   hostKickMember,
   hostToggleMuteMember,
@@ -54,6 +59,7 @@ import type {
   RoomMessage,
   WatchRoom,
 } from "../cloud/types";
+import { VoicePanel } from "./VoicePanel";
 import {
   formatTimecode,
   type SearchSuggestion,
@@ -65,6 +71,7 @@ const REACTIONS = ["🔥", "😂", "❤️", "🤯", "👏", "😭"];
 
 interface WatchTogetherViewProps {
   profile: AkariUserProfile;
+  emailVerified?: boolean;
   initialRoomAnime?: {
     anilistId: number;
     malId: number | null;
@@ -90,10 +97,14 @@ interface FloatingEmoji {
 
 export function WatchTogetherView({
   profile,
+  emailVerified = false,
   initialRoomAnime,
   onClearInitialAnime,
   onNotify,
 }: WatchTogetherViewProps) {
+  const [lobbyTab, setLobbyTab] = useState<"rooms" | "streams">("rooms");
+  const [createKind, setCreateKind] = useState<"room" | "stream">("room");
+  const streamGate = streamEligibility(profile, emailVerified);
   const [publicRooms, setPublicRooms] = useState<WatchRoom[]>([]);
   const [joinCode, setJoinCode] = useState("");
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
@@ -145,7 +156,13 @@ export function WatchTogetherView({
   const [localTime, setLocalTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [muted, setMuted] = useState(false);
-  const [sideTab, setSideTab] = useState<"chat" | "members" | "admin">("chat");
+  const [sideTab, setSideTab] = useState<"chat" | "members" | "voice" | "admin">("chat");
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const handleVoiceActiveChange = useCallback((active: boolean, isMuted: boolean) => {
+    setVoiceActive(active);
+    setVoiceMuted(isMuted);
+  }, []);
   const [floating, setFloating] = useState<FloatingEmoji[]>([]);
   const [hostVoices, setHostVoices] = useState<VoiceoverInfo[]>([]);
 
@@ -162,6 +179,11 @@ export function WatchTogetherView({
   );
   const canAdmin = isHost || isStaff;
   const amMuted = Boolean(room && room.mutedUids?.includes(profile.uid));
+  const shownRooms = publicRooms.filter((r) =>
+    lobbyTab === "streams" ? r.kind === "stream" : r.kind !== "stream"
+  );
+  const chatBlocked = Boolean(room?.chatLocked && !canAdmin);
+  const isStream = room?.kind === "stream";
 
   useEffect(() => {
     const unsub = subscribePublicRooms(setPublicRooms);
@@ -398,6 +420,10 @@ export function WatchTogetherView({
       onNotify("Выберите аниме для совместного просмотра.", "error");
       return;
     }
+    if (createKind === "stream" && !streamGate.ok) {
+      onNotify(streamGate.reason || "Стримы пока недоступны.", "error");
+      return;
+    }
     const voice = pickedVoices.find((v) => v.id === pickedVoiceId) || pickedVoices[0];
     if (!voice) {
       onNotify("Для этого аниме не найдена прямая озвучка.", "error");
@@ -409,7 +435,9 @@ export function WatchTogetherView({
         host: profile,
         title: roomTitle,
         description: roomDesc,
-        isPublic: roomPublic,
+        isPublic: createKind === "stream" ? true : roomPublic,
+        kind: createKind,
+        voiceEnabled: true,
         controlMode,
         anilistId: pickedAnime.id,
         malId: initialRoomAnime?.anilistId === pickedAnime.id ? initialRoomAnime.malId : null,
@@ -427,7 +455,11 @@ export function WatchTogetherView({
       onClearInitialAnime?.();
       setActiveRoomId(created.id);
       setRoom(created);
-      onNotify(`Комната создана! Код: ${created.code}`);
+      onNotify(
+        createKind === "stream"
+          ? `Стрим запущен! Код: ${created.code}`
+          : `Комната создана! Код: ${created.code}`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -502,8 +534,8 @@ export function WatchTogetherView({
   async function handleSendChat(e: React.FormEvent) {
     e.preventDefault();
     if (!room || !chatInput.trim()) return;
-    if (amMuted || profile.muted) {
-      onNotify("Вам ограничена отправка сообщений в этой комнате.", "error");
+    if (amMuted || profile.muted || chatBlocked) {
+      onNotify(chatBlocked ? "Хост закрыл чат в этом стриме." : "Вам ограничена отправка сообщений в этой комнате.", "error");
       return;
     }
     const text = chatInput;
@@ -545,6 +577,11 @@ export function WatchTogetherView({
                   {room.title}
                 </h1>
                 {room.locked && <Lock size={13} className="shrink-0 text-rosewarn" />}
+                {isStream && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-rosewarn/20 px-1.5 py-0.5 text-[10px] font-bold text-rosewarn">
+                    <Radio size={10} /> LIVE
+                  </span>
+                )}
               </div>
               <p className="truncate text-[11px] text-muted">
                 {room.animeTitle} · сер. {room.episode} · {room.voiceoverName}
@@ -706,11 +743,11 @@ export function WatchTogetherView({
 
           {/* Right Sidebar: Chat / Participants / Host Mini-Admin */}
           <aside className="flex h-[320px] flex-col border-t border-line bg-surface lg:h-auto lg:w-80 lg:border-l lg:border-t-0">
-            <div className="grid shrink-0 grid-cols-3 border-b border-line text-xs font-semibold">
+            <div className="flex shrink-0 border-b border-line text-xs font-semibold">
               <button
                 type="button"
                 onClick={() => setSideTab("chat")}
-                className={`flex items-center justify-center gap-1 py-2.5 ${
+                className={`flex flex-1 items-center justify-center gap-1 py-2.5 ${
                   sideTab === "chat"
                     ? "border-b-2 border-accent text-accent"
                     : "text-muted hover:text-ink"
@@ -722,7 +759,7 @@ export function WatchTogetherView({
               <button
                 type="button"
                 onClick={() => setSideTab("members")}
-                className={`flex items-center justify-center gap-1 py-2.5 ${
+                className={`flex flex-1 items-center justify-center gap-1 py-2.5 ${
                   sideTab === "members"
                     ? "border-b-2 border-accent text-accent"
                     : "text-muted hover:text-ink"
@@ -731,11 +768,35 @@ export function WatchTogetherView({
                 <Users size={13} />
                 <span>{members.length}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setSideTab("voice")}
+                className={`flex flex-1 items-center justify-center gap-1 py-2.5 ${
+                  sideTab === "voice"
+                    ? "border-b-2 border-accent text-accent"
+                    : voiceActive
+                      ? "text-emerald-400 hover:text-emerald-300"
+                      : "text-muted hover:text-ink"
+                }`}
+                title="Голосовой чат"
+              >
+                <span className="relative flex items-center">
+                  {voiceActive && voiceMuted ? <MicOff size={13} /> : <Mic size={13} />}
+                  {voiceActive && (
+                    <span
+                      className={`absolute -right-1 -top-1 h-2 w-2 rounded-full ${
+                        voiceMuted ? "bg-rosewarn" : "bg-emerald-400"
+                      }`}
+                    />
+                  )}
+                </span>
+                <span>Голос</span>
+              </button>
               {canAdmin ? (
                 <button
                   type="button"
                   onClick={() => setSideTab("admin")}
-                  className={`flex items-center justify-center gap-1 py-2.5 ${
+                  className={`flex flex-1 items-center justify-center gap-1 py-2.5 ${
                     sideTab === "admin"
                       ? "border-b-2 border-accent text-accent"
                       : "text-muted hover:text-ink"
@@ -794,14 +855,14 @@ export function WatchTogetherView({
                   <input
                     type="text"
                     value={chatInput}
-                    disabled={amMuted || profile.muted}
+                    disabled={amMuted || profile.muted || chatBlocked}
                     onChange={(e) => setChatInput(e.target.value)}
-                    placeholder={amMuted ? "Чат отключён" : "Написать сообщение..."}
+                    placeholder={chatBlocked ? "Чат закрыт хостом" : amMuted ? "Чат отключён" : "Написать сообщение..."}
                     className="min-w-0 flex-1 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
                   />
                   <button
                     type="submit"
-                    disabled={amMuted || profile.muted || !chatInput.trim()}
+                    disabled={amMuted || profile.muted || chatBlocked || !chatInput.trim()}
                     className="rounded-md bg-accent p-1.5 text-accent-ink disabled:opacity-40"
                   >
                     <Send size={14} />
@@ -881,6 +942,19 @@ export function WatchTogetherView({
                 })}
               </div>
             )}
+
+            {/* Keep VoicePanel mounted across sidebar tab switches so voice chat never drops when typing in chat */}
+            <div className={sideTab === "voice" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+              <VoicePanel
+                room={room}
+                profile={profile}
+                members={members}
+                mutedByHost={amMuted}
+                canAdmin={canAdmin}
+                onToggleVoice={(on) => void hostUpdateRoom(room.id, { voiceEnabled: on })}
+                onActiveChange={handleVoiceActiveChange}
+              />
+            </div>
 
             {sideTab === "admin" && canAdmin && (
               <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
@@ -988,14 +1062,31 @@ export function WatchTogetherView({
 
                 <button
                   type="button"
+                  onClick={() => void hostUpdateRoom(room.id, { chatLocked: !room.chatLocked })}
+                  className={`flex w-full items-center justify-center gap-1.5 rounded-md border py-2 font-medium ${
+                    room.chatLocked
+                      ? "border-rosewarn bg-rosewarn/15 text-rosewarn"
+                      : "border-line bg-canvas text-ink"
+                  }`}
+                >
+                  <MessageCircle size={13} />
+                  <span>{room.chatLocked ? "Чат закрыт (только хост)" : "Закрыть чат для зрителей"}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => {
-                    void hostUpdateRoom(room.id, { status: "closed" });
+                    if (isStream) {
+                      void closeAndDeleteStream(room.id);
+                    } else {
+                      void hostUpdateRoom(room.id, { status: "closed" });
+                    }
                     setActiveRoomId(null);
                     setRoom(null);
                   }}
                   className="w-full rounded-md border border-rosewarn/50 bg-rosewarn/15 py-2 font-semibold text-rosewarn hover:bg-rosewarn/25"
                 >
-                  Закрыть комнату для всех
+                  {isStream ? "Завершить стрим" : "Закрыть комнату для всех"}
                 </button>
               </div>
             )}
@@ -1044,35 +1135,76 @@ export function WatchTogetherView({
             </form>
             <button
               type="button"
-              onClick={() => setCreateOpen(true)}
+              onClick={() => {
+                setCreateKind("room");
+                setCreateOpen(true);
+              }}
               className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
             >
               <Plus size={15} />
               <span>Создать комнату</span>
             </button>
+            <button
+              type="button"
+              disabled={!streamGate.ok}
+              title={streamGate.reason ?? "Открыть публичный стрим"}
+              onClick={() => {
+                setCreateKind("stream");
+                setControlMode("host_only");
+                setRoomPublic(true);
+                setCreateOpen(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-rosewarn/60 bg-rosewarn/10 px-4 py-2 text-xs font-semibold text-rosewarn hover:bg-rosewarn/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Radio size={15} />
+              <span>Начать стрим</span>
+            </button>
           </div>
         </section>
 
-        {/* Active Public Rooms */}
+        {!streamGate.ok && (
+          <p className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-xs text-muted">
+            <Radio size={14} className="shrink-0 text-rosewarn" />
+            <span>{streamGate.reason} Смотреть стримы других можно уже сейчас.</span>
+          </p>
+        )}
+
+        {/* Active Public Rooms / Streams */}
         <section className="space-y-3">
-          <div className="flex items-center gap-2">
-            <Globe size={17} className="text-accent" />
-            <h2 className="text-base font-bold text-ink">Открытые комнаты сейчас</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs font-semibold">
+              {(["rooms", "streams"] as const).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setLobbyTab(k)}
+                  className={`rounded-md px-3 py-1.5 ${
+                    lobbyTab === k ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"
+                  }`}
+                >
+                  {k === "rooms" ? "Комнаты" : "Стримы"}
+                </button>
+              ))}
+            </div>
             <span className="rounded bg-elevated px-2 py-0.5 text-xs tabular-nums text-muted">
-              {publicRooms.length}
+              {shownRooms.length}
             </span>
           </div>
 
-          {publicRooms.length === 0 ? (
+          {shownRooms.length === 0 ? (
             <div className="rounded-xl border border-dashed border-line bg-surface/50 px-5 py-12 text-center">
-              <p className="text-sm font-medium text-ink">Открытых комнат пока нет</p>
+              <p className="text-sm font-medium text-ink">
+                {lobbyTab === "rooms" ? "Открытых комнат пока нет" : "Сейчас никто не стримит"}
+              </p>
               <p className="mt-1 text-xs text-muted">
-                Создайте первую комнату и отправьте код другу или откройте её для всех!
+                {lobbyTab === "rooms"
+                  ? "Создайте первую комнату и отправьте код другу или откройте её для всех!"
+                  : `Стримы могут вести аккаунты старше ${STREAM_MIN_ACCOUNT_AGE_DAYS} дней с подтверждённой почтой.`}
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {publicRooms.map((rm) => (
+              {shownRooms.map((rm) => (
                 <div
                   key={rm.id}
                   className="flex flex-col justify-between gap-3 rounded-xl border border-line bg-surface p-3.5 transition-colors hover:border-accent/60"
@@ -1089,6 +1221,11 @@ export function WatchTogetherView({
                       <div className="flex items-center gap-1.5">
                         <p className="truncate text-sm font-bold text-ink">{rm.title}</p>
                         {rm.locked && <Lock size={12} className="shrink-0 text-rosewarn" />}
+                        {rm.kind === "stream" && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-rosewarn/20 px-1 py-0.5 text-[9px] font-bold text-rosewarn">
+                            <Radio size={9} /> LIVE
+                          </span>
+                        )}
                       </div>
                       <p className="truncate text-xs text-accent">{rm.animeTitle}</p>
                       <p className="text-[11px] text-muted">
@@ -1139,7 +1276,7 @@ export function WatchTogetherView({
           >
             <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
               <h2 className="text-sm font-bold text-ink sm:text-base">
-                Новая комната совместного просмотра
+                Новая {createKind === "stream" ? "стрим-трансляция" : "комната совместного просмотра"}
               </h2>
               <button
                 type="button"
@@ -1346,7 +1483,7 @@ export function WatchTogetherView({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong disabled:opacity-50"
               >
                 {creating && <Loader2 size={14} className="animate-spin" />}
-                <span>Открыть комнату</span>
+                <span>{createKind === "stream" ? "В эфир" : "Открыть комнату"}</span>
               </button>
             </div>
           </form>

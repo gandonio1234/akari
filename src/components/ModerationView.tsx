@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { RoleBadge, UserAvatar } from "../cloud/avatars";
 import {
+  closeAndDeleteStream,
   deleteReview,
   hostUpdateRoom,
   moderateReview,
@@ -385,6 +386,11 @@ export function ModerationView({ profile, onNotify }: ModerationViewProps) {
                 >
                   <div>
                     <p className="font-semibold text-ink">
+                      {rm.kind === "stream" && (
+                        <span className="mr-1.5 rounded bg-rosewarn/20 px-1.5 py-0.5 text-[9px] font-bold text-rosewarn">
+                          СТРИМ
+                        </span>
+                      )}
                       {rm.title} <span className="font-mono text-accent">#{rm.code}</span>
                     </p>
                     <p className="text-[11px] text-muted">
@@ -394,9 +400,10 @@ export function ModerationView({ profile, onNotify }: ModerationViewProps) {
                   <button
                     type="button"
                     onClick={() =>
-                      void hostUpdateRoom(rm.id, { status: "closed" }).then(() =>
-                        onNotify("Комната закрыта")
-                      )
+                      void (rm.kind === "stream"
+                        ? closeAndDeleteStream(rm.id)
+                        : hostUpdateRoom(rm.id, { status: "closed" })
+                      ).then(() => onNotify(rm.kind === "stream" ? "Стрим завершён" : "Комната закрыта"))
                     }
                     className="rounded border border-rosewarn/50 bg-rosewarn/15 px-3 py-1.5 text-xs font-semibold text-rosewarn"
                   >

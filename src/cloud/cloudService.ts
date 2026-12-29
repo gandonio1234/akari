@@ -591,14 +591,33 @@ export async function createWatchRoom(params: {
   voiceoverName: string;
   episode: number;
   quality: string;
+  kind?: "room" | "stream";
+  voiceEnabled?: boolean;
 }): Promise<WatchRoom> {
   const handle = getCloudHandle();
   if (!handle) throw new Error("Облако не подключено.");
 
   const now = Date.now();
   const code = generateRoomCode();
-  const roomRef = doc(collection(handle.db, "rooms"));
+  const kind = params.kind === "stream" ? "stream" : "room";
+  // One stream per user: deterministic doc id enforced by firestore.rules
+  const roomRef =
+    kind === "stream"
+      ? doc(handle.db, "rooms", `stream_${params.host.uid}`)
+      : doc(collection(handle.db, "rooms"));
+  if (kind === "stream") {
+    const prev = await getDoc(roomRef).catch(() => null);
+    if (prev?.exists()) {
+      if (prev.data()?.status === "active") {
+        throw new Error("У вас уже есть активный стрим. Завершите его, чтобы начать новый.");
+      }
+      await deleteDoc(roomRef).catch(() => {});
+    }
+  }
   const room: WatchRoom = {
+    kind,
+    voiceEnabled: params.voiceEnabled ?? kind === "stream",
+    chatLocked: false,
     id: roomRef.id,
     code,
     title: params.title.trim().slice(0, 80) || params.animeTitle,
@@ -634,7 +653,20 @@ export async function createWatchRoom(params: {
     createdAt: now,
   };
 
-  await setDoc(roomRef, room);
+  try {
+    await setDoc(roomRef, room);
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (
+      kind === "stream" &&
+      (raw.includes("permission-denied") || raw.includes("Missing or insufficient permissions"))
+    ) {
+      throw new Error(
+        `Сервер отклонил запуск стрима: нужен аккаунт старше ${STREAM_MIN_ACCOUNT_AGE_DAYS} дней с подтверждённой почтой (или роль модератора).`
+      );
+    }
+    throw err;
+  }
   await setDoc(doc(handle.db, "rooms", room.id, "members", params.host.uid), {
     uid: params.host.uid,
     displayName: params.host.displayName,
@@ -650,10 +682,45 @@ export async function createWatchRoom(params: {
   await sendRoomMessage(
     room.id,
     params.host,
-    `Комната создана! Код приглашения: ${code}`,
+    `${kind === "stream" ? "Стрим начался" : "Комната создана"}! Код приглашения: ${code}`,
     "system"
   );
   return room;
+}
+
+export const STREAM_MIN_ACCOUNT_AGE_DAYS = 10;
+
+/** Mirrors the server-side gate in firestore.rules (the rules are the real enforcement). */
+export function streamEligibility(
+  profile: AkariUserProfile,
+  emailVerified: boolean
+): { ok: boolean; daysLeft: number; reason: string | null } {
+  if (profile.role === "creator" || profile.role === "moderator") {
+    return { ok: true, daysLeft: 0, reason: null };
+  }
+  if (profile.banned || profile.muted) {
+    return { ok: false, daysLeft: 0, reason: "Аккаунт ограничен модерацией." };
+  }
+  if (!emailVerified) {
+    return { ok: false, daysLeft: 0, reason: "Подтвердите почту, чтобы вести стримы." };
+  }
+  const ageMs = Date.now() - Number(profile.createdAt || Date.now());
+  const need = STREAM_MIN_ACCOUNT_AGE_DAYS * 86_400_000;
+  if (ageMs < need) {
+    const daysLeft = Math.max(1, Math.ceil((need - ageMs) / 86_400_000));
+    return {
+      ok: false,
+      daysLeft,
+      reason: `Стримы откроются через ${daysLeft} дн. (нужно ${STREAM_MIN_ACCOUNT_AGE_DAYS} дней в Akari).`,
+    };
+  }
+  return { ok: true, daysLeft: 0, reason: null };
+}
+
+export async function closeAndDeleteStream(roomId: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "rooms", roomId));
 }
 
 export function subscribePublicRooms(
@@ -884,7 +951,15 @@ export async function hostUpdateRoom(
   patch: Partial<
     Pick<
       WatchRoom,
-      "title" | "isPublic" | "locked" | "controlMode" | "hostUid" | "hostName" | "status"
+      | "title"
+      | "isPublic"
+      | "locked"
+      | "controlMode"
+      | "hostUid"
+      | "hostName"
+      | "status"
+      | "voiceEnabled"
+      | "chatLocked"
     >
   >
 ): Promise<void> {
