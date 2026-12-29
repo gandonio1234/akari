@@ -192,6 +192,9 @@ export function DiscordRpcModal({
       role="dialog"
       aria-modal="true"
       aria-label="Discord Rich Presence Студия"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
         {/* Header */}
@@ -610,33 +613,35 @@ export function DiscordRpcModal({
                 </div>
               </div>
             </div>
+          </div>
+        )}
 
-            {/* Footer Actions */}
-            <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleClear()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-2 text-xs font-medium text-muted hover:border-rosewarn/50 hover:text-rosewarn disabled:opacity-50"
-              >
-                <Trash2 size={14} />
-                <span>Очистить статус</span>
-              </button>
+        {/* Always-visible pinned Footer Actions */}
+        {!loading && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line bg-surface px-4 py-3 sm:px-5">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleClear()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-2 text-xs font-medium text-muted hover:border-rosewarn/50 hover:text-rosewarn disabled:opacity-50"
+            >
+              <Trash2 size={14} />
+              <span>Очистить статус</span>
+            </button>
 
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSaveAndApply()}
-                className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong disabled:opacity-50"
-              >
-                {saving ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Save size={14} />
-                )}
-                <span>Применить в Discord</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSaveAndApply()}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong disabled:opacity-50"
+            >
+              {saving ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Save size={14} />
+              )}
+              <span>Применить в Discord</span>
+            </button>
           </div>
         )}
       </div>

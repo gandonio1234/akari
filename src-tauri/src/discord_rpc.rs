@@ -7,8 +7,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(not(target_os = "android"))]
 use tracing::warn;
 
+#[cfg(not(target_os = "android"))]
 const OP_HANDSHAKE: u32 = 0;
+#[cfg(not(target_os = "android"))]
 const OP_FRAME: u32 = 1;
+#[cfg(not(target_os = "android"))]
 const OP_CLOSE: u32 = 2;
 
 pub const DEFAULT_AVATAR_BASE: &str = "https://akari-anime-cloud.web.app/avatars";
@@ -145,10 +148,7 @@ struct ActiveConn {
 }
 
 #[cfg(target_os = "android")]
-struct ActiveConn {
-    client_id: String,
-    socket_path: String,
-}
+struct ActiveConn;
 
 pub struct DiscordRpcService {
     config_path: PathBuf,

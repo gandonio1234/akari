@@ -58,6 +58,7 @@ export function ListsView({
   const [importUser, setImportUser] = useState("");
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [openStatusId, setOpenStatusId] = useState<number | null>(null);
 
   const counts = useMemo(() => {
     const map: Record<string, number> = {
@@ -263,24 +264,53 @@ export function ListsView({
                       </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <select
-                        value={item.status}
-                        aria-label="Статус просмотра"
-                        onChange={(e) =>
-                          void onUpsertItem({
-                            ...item,
-                            status: e.target.value as UserListStatus,
-                            updatedAt: Math.floor(Date.now() / 1000),
-                          })
-                        }
-                        className="rounded-md border border-line bg-canvas px-2 py-1 text-[11px] text-ink focus:border-accent focus:outline-none"
-                      >
-                        <option value="watching">Смотрю</option>
-                        <option value="planned">В планах</option>
-                        <option value="completed">Просмотрено</option>
-                        <option value="dropped">Брошено</option>
-                      </select>
+                    <div className="relative flex flex-wrap items-center gap-1.5">
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenStatusId((cur) =>
+                              cur === item.anilistId ? null : item.anilistId
+                            )
+                          }
+                          className="rounded-md border border-line bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink transition-colors hover:border-accent"
+                        >
+                          {STATUS_LABELS[item.status]}
+                        </button>
+                        {openStatusId === item.anilistId && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-20"
+                              onClick={() => setOpenStatusId(null)}
+                            />
+                            <div className="absolute bottom-full left-0 z-30 mb-1 w-36 rounded-lg border border-line bg-surface p-1 shadow-xl">
+                              {(["watching", "planned", "completed", "dropped"] as const).map(
+                                (st) => (
+                                  <button
+                                    key={st}
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenStatusId(null);
+                                      void onUpsertItem({
+                                        ...item,
+                                        status: st,
+                                        updatedAt: Math.floor(Date.now() / 1000),
+                                      });
+                                    }}
+                                    className={`block w-full rounded px-2 py-1 text-left text-[11px] ${
+                                      item.status === st
+                                        ? "bg-accent/15 font-semibold text-accent"
+                                        : "text-ink hover:bg-elevated"
+                                    }`}
+                                  >
+                                    {STATUS_LABELS[st]}
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
 
                       <button
                         type="button"

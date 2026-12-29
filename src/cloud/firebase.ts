@@ -3,11 +3,13 @@ import { getAuth, type Auth } from "firebase/auth";
 import {
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
-  persistentMultipleTabManager,
+  persistentSingleTabManager,
   type Firestore,
 } from "firebase/firestore";
 import { loadActiveFirebaseConfig, type AkariFirebaseConfig } from "./firebaseConfig";
+import type { AkariUserProfile } from "./types";
 
 export interface AkariCloudHandle {
   app: FirebaseApp;
@@ -16,10 +18,42 @@ export interface AkariCloudHandle {
   config: AkariFirebaseConfig;
 }
 
+const CACHED_PROFILE_KEY = "akari_cached_profile_v1";
+
 let cachedHandle: AkariCloudHandle | null = null;
 
 export function isCloudConfigured(): boolean {
   return loadActiveFirebaseConfig() !== null;
+}
+
+export function loadCachedProfile(): AkariUserProfile | null {
+  try {
+    const raw = localStorage.getItem(CACHED_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AkariUserProfile;
+    if (parsed && typeof parsed.uid === "string" && parsed.uid.length > 0) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedProfile(profile: AkariUserProfile): void {
+  try {
+    localStorage.setItem(CACHED_PROFILE_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function clearCachedProfile(): void {
+  try {
+    localStorage.removeItem(CACHED_PROFILE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export function getCloudHandle(): AkariCloudHandle | null {
@@ -29,12 +63,20 @@ export function getCloudHandle(): AkariCloudHandle | null {
 
   const app = getApps().length > 0 ? getApps()[0] : initializeApp(config);
   const auth = getAuth(app);
+  const platform = detectPlatform();
   let db: Firestore;
   try {
+    // On Linux WebKitGTK (tauri://localhost), IndexedDB multi-tab leases and raw WebChannel
+    // frequently deadlock on startup. SQLite already persists all local progress/lists on disk,
+    // so memoryLocalCache + autoDetectLongPolling gives instant (<100ms) startup with zero hangs!
     db = initializeFirestore(app, {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
+      experimentalAutoDetectLongPolling: true,
+      localCache:
+        platform === "linux"
+          ? memoryLocalCache()
+          : persistentLocalCache({
+              tabManager: persistentSingleTabManager({ forceOwnership: true }),
+            }),
     });
   } catch {
     db = getFirestore(app);

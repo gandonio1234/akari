@@ -1,25 +1,25 @@
 {
-  "version": "5.2.0",
-  "tag": "v5.2.0",
-  "releaseName": "Akari v5.2.0 — Автообновление, Списки, Друзья, Discord Статус и Иконки",
-  "publishedAt": "2026-12-29T17:30:00Z",
-  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.2.0",
-  "changelog": "• Полностью переработан автообновлятор (CDN без лимитов GitHub API + резервные каналы, проверка целостности файла, чистая автозамена на Windows/Linux, автозапуск установщика APK на Android).\n• Гостевой режим: аниме, манга, кино и закладки работают сразу без регистрации.\n• Закладки и списки («Смотрю / В планах / Просмотрено / Брошено / Избранное») + импорт с Shikimori и AniList в один клик.\n• Колокольчик новых серий для отслеживаемых онгоингов.\n• Друзья по @нику со статусом «В сети» и приглашения в комнаты/стримы в один клик.\n• Discord Rich Presence Студия (Windows и Linux): авто-статус или кастомный статус (Канеки Кен, Создатель Akari, любой текст, аватарка, таймер и кнопка).\n• Смена иконки приложения (6 вариантов: Gold, Канеки, Годжо, Изумруд, Сакура, Обсидиан) на Android, Windows и Linux.\n• 100% обратная совместимость со старыми версиями Akari.",
+  "version": "5.2.1",
+  "tag": "v5.2.1",
+  "releaseName": "Akari v5.2.1 — Быстрый запуск на Linux, чистый интерфейс, Discord Статус и Иконки",
+  "publishedAt": "2026-12-29T18:00:00Z",
+  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.2.1",
+  "changelog": "• Исправлен долгий/бесконечный запуск на Linux (WebKitGTK IndexedDB/DMA-BUF): теперь приложение открывается за ~1 секунду.\n• Починен мобильный хедер — строка поиска снова широкая, второстепенные пункты убраны в аккуратное меню ⋮.\n• Убрана дублирующая кнопка гостевого входа на экране авторизации.\n• Исправлена прокрутка окна Discord Rich Presence — кнопки «Применить в Discord» и «Очистить статус» закреплены внизу.\n• Заменены системные белые выпадающие списки закладок на тёмные кастомные (WebKitGTK/Linux), добавлен быстрый переключатель 6 иконок приложения в меню тем.\n• Плюс все новинки v5.2: автообновление без лимитов, гостевой режим, «Списки» + импорт Shikimori/AniList, колокольчик онгоингов, друзья по @нику и приглашения в комнаты.",
   "assets": {
     "android": {
       "name": "Akari-Android.apk",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.0/Akari-Android.apk",
-      "size": 21620369
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.1/Akari-Android.apk",
+      "size": 21619973
     },
     "windows": {
       "name": "Akari-Windows-x64.exe",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.0/Akari-Windows-x64.exe",
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.1/Akari-Windows-x64.exe",
       "size": 20887552
     },
     "linux": {
       "name": "akari-linux-x86_64",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.0/akari-linux-x86_64",
-      "size": 17072168
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.2.1/akari-linux-x86_64",
+      "size": 17069160
     }
   }
 }

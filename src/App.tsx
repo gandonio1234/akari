@@ -20,6 +20,7 @@ import {
   LogIn,
   LogOut,
   Megaphone,
+  MoreVertical,
   Palette,
   RefreshCw,
   Shield,
@@ -51,6 +52,7 @@ import {
   upsertUserListItem,
 } from "./api/tauri";
 import { UserAvatar } from "./cloud/avatars";
+import { loadCachedProfile } from "./cloud/firebase";
 import {
   dismissRoomInvite,
   ensureUserProfile,
@@ -94,9 +96,10 @@ import {
   type LangCode,
   type ThemeId,
 } from "./i18n/translations";
-import type {
-  AppIconId,
-  CatalogFilter,
+import {
+  APP_ICONS,
+  type AppIconId,
+  type CatalogFilter,
   CatalogResponse,
   DiscordRpcConfig,
   HomeShowcase,
@@ -175,6 +178,7 @@ export function App() {
   );
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [filter, setFilter] = useState<CatalogFilter>(INITIAL_FILTER);
   const [showcase, setShowcase] = useState<HomeShowcase | null>(null);
@@ -228,12 +232,17 @@ export function App() {
   );
   const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig | null>(null);
 
-  // Cloud Auth, Profile, Sync & Announcement
-  const [appVersion, setAppVersion] = useState<string>("5.2.0");
-  const [authReady, setAuthReady] = useState<boolean>(false);
+  // Cloud Auth, Profile, Sync & Announcement (instant boot from cached profile — never hangs on spinner!)
+  const [appVersion, setAppVersion] = useState<string>("5.2.1");
+  const appVersionRef = useRef<string>("5.2.1");
+  const [userProfile, setUserProfile] = useState<AkariUserProfile | null>(() =>
+    loadCachedProfile()
+  );
+  const [authReady, setAuthReady] = useState<boolean>(() =>
+    Boolean(loadCachedProfile() || localStorage.getItem("akari_guest_mode") === "1")
+  );
   const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
   const [authEmailVerified, setAuthEmailVerified] = useState<boolean>(false);
-  const [userProfile, setUserProfile] = useState<AkariUserProfile | null>(null);
   const [announcement, setAnnouncement] = useState<AkariAnnouncement | null>(null);
   const [annDismissed, setAnnDismissed] = useState<boolean>(false);
   const [pendingPartyAnime, setPendingPartyAnime] = useState<{
@@ -281,6 +290,7 @@ export function App() {
         setThemeMenuOpen(false);
         setLangMenuOpen(false);
         setBellOpen(false);
+        setMobileMenuOpen(false);
       }
     }
     document.addEventListener("mousedown", onOutside);
@@ -313,7 +323,12 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void getAppVersion().then(setAppVersion).catch(() => {});
+    void getAppVersion()
+      .then((v) => {
+        appVersionRef.current = v;
+        setAppVersion(v);
+      })
+      .catch(() => {});
     void getAppIcon()
       .then((ic) => {
         setAppIcon(ic);
@@ -424,12 +439,22 @@ export function App() {
     };
   }, [offlineMode, runCheckTrackedEpisodes]);
 
-  // Global F11 native OS fullscreen toggle for desktop (Windows & Linux)
+  // Global F11 native OS fullscreen toggle + Escape closes open modals
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "F11") {
         e.preventDefault();
         void toggleWindowFullscreen().catch(() => {});
+      } else if (e.key === "Escape") {
+        setDiscordOpen(false);
+        setUpdateOpen(false);
+        setProfileOpen(false);
+        setSourcesOpen(false);
+        setAuthModalOpen(false);
+        setThemeMenuOpen(false);
+        setLangMenuOpen(false);
+        setBellOpen(false);
+        setMobileMenuOpen(false);
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -441,11 +466,14 @@ export function App() {
     let progressUnsub: (() => void) | null = null;
     let friendsUnsub: (() => void) | null = null;
     let invitesUnsub: (() => void) | null = null;
+    // Hard 2.2s failsafe so authReady NEVER hangs on an infinite spinner on any OS/network
+    const authTimeout = window.setTimeout(() => setAuthReady(true), 2200);
     const annUnsub = subscribeAnnouncement((a) => {
       setAnnouncement(a);
       setAnnDismissed(false);
     });
     const unsub = subscribeAuth((user, profile) => {
+      window.clearTimeout(authTimeout);
       setAuthReady(true);
       setAuthUserEmail(user?.email ?? null);
       setAuthEmailVerified(Boolean(user?.emailVerified));
@@ -464,7 +492,7 @@ export function App() {
       if (user && profile) {
         setUserProfile(profile);
         setAuthModalOpen(false);
-        void touchUserSession(user, profile, appVersion);
+        void touchUserSession(user, profile, appVersionRef.current);
         void loadWatchProgress()
           .then((localItems) =>
             mergeProgressWithCloud(user.uid, localItems, saveWatchProgress)
@@ -489,7 +517,7 @@ export function App() {
         friendsUnsub = subscribeFriends(user.uid, setFriends);
         invitesUnsub = subscribeRoomInvites(user.uid, setRoomInvites);
       } else if (user && !profile) {
-        void ensureUserProfile(user, appVersion)
+        void ensureUserProfile(user, appVersionRef.current)
           .then(setUserProfile)
           .catch(() => {});
       } else {
@@ -499,13 +527,14 @@ export function App() {
       }
     });
     return () => {
+      window.clearTimeout(authTimeout);
       unsub();
       annUnsub();
       if (progressUnsub) progressUnsub();
       if (friendsUnsub) friendsUnsub();
       if (invitesUnsub) invitesUnsub();
     };
-  }, [appVersion]);
+  }, []);
 
   // Sync theme & language changes up to cloud
   useEffect(() => {
@@ -696,10 +725,11 @@ export function App() {
         setSourcesOpen(false);
         return true;
       }
-      if (themeMenuOpen || langMenuOpen || bellOpen) {
+      if (themeMenuOpen || langMenuOpen || bellOpen || mobileMenuOpen) {
         setThemeMenuOpen(false);
         setLangMenuOpen(false);
         setBellOpen(false);
+        setMobileMenuOpen(false);
         return true;
       }
       if (filtersOpen && window.innerWidth < 768) {
@@ -729,6 +759,7 @@ export function App() {
     themeMenuOpen,
     langMenuOpen,
     bellOpen,
+    mobileMenuOpen,
     filtersOpen,
     selectedAnime,
     activeTab,
@@ -1048,25 +1079,8 @@ export function App() {
               )}
             </div>
 
-            {/* Right Controls: Lists(mobile) + Bell + Discord + Update + Refresh + Theme + Lang + Profile/Login */}
+            {/* Right Controls: Clean & spacious on mobile (Bell + Menu + Avatar), full controls on desktop */}
             <div ref={headerMenusRef} className="relative flex shrink-0 items-center gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedAnime(null);
-                  setActiveTab("lists");
-                }}
-                title="Мои списки и закладки"
-                aria-label="Списки"
-                className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors md:hidden ${
-                  activeTab === "lists" && selectedAnime === null
-                    ? "border-accent bg-accent/20 text-accent"
-                    : "border-line bg-surface text-muted hover:border-accent/60 hover:text-ink"
-                }`}
-              >
-                <Bookmark size={14} />
-              </button>
-
               {/* Ongoing New Episode Bell */}
               <div className="relative">
                 <button
@@ -1075,6 +1089,7 @@ export function App() {
                     setBellOpen((v) => !v);
                     setThemeMenuOpen(false);
                     setLangMenuOpen(false);
+                    setMobileMenuOpen(false);
                   }}
                   title="Новые серии онгоингов"
                   aria-label="Уведомления о сериях"
@@ -1084,7 +1099,7 @@ export function App() {
                       : "border-line bg-surface text-muted hover:border-accent/60 hover:text-ink"
                   }`}
                 >
-                  <Bell size={14} />
+                  <Bell size={15} />
                   {trackedAlerts.length > 0 && (
                     <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold tabular-nums text-accent-ink">
                       {trackedAlerts.length}
@@ -1152,73 +1167,199 @@ export function App() {
                 )}
               </div>
 
-              {isStaff && (
+              {/* Mobile Compact Overflow Menu (keeps mobile SearchBar wide and uncrushed!) */}
+              <div className="relative md:hidden">
                 <button
                   type="button"
                   onClick={() => {
-                    setSelectedAnime(null);
-                    setActiveTab("moderation");
+                    setMobileMenuOpen((v) => !v);
+                    setBellOpen(false);
+                    setThemeMenuOpen(false);
+                    setLangMenuOpen(false);
                   }}
-                  title="Панель модерации"
-                  className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors md:hidden ${
-                    activeTab === "moderation"
-                      ? "border-accent bg-accent/20 text-accent"
-                      : "border-line bg-surface text-accent hover:border-accent"
+                  aria-label="Меню и настройки"
+                  className={`relative inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors ${
+                    mobileMenuOpen || availableUpdate
+                      ? "border-accent/60 bg-accent/15 text-accent"
+                      : "border-line bg-surface text-muted hover:text-ink"
                   }`}
                 >
-                  <Shield size={14} />
+                  <MoreVertical size={15} />
+                  {availableUpdate && (
+                    <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-accent" />
+                  )}
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setUpdateOpen(true)}
-                title={
-                  availableUpdate
-                    ? `Доступна версия v${availableUpdate.latestVersion}`
-                    : "Проверить обновления и резервная копия"
-                }
-                aria-label="Обновления"
-                className={`relative inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors md:hidden ${
-                  availableUpdate
-                    ? "border-accent bg-accent/20 text-accent"
-                    : "border-line bg-surface text-muted hover:border-accent/60 hover:text-ink"
-                }`}
-              >
-                <ArrowDownToLine size={14} />
-                {availableUpdate && (
-                  <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-accent" />
+
+                {mobileMenuOpen && (
+                  <div className="absolute right-0 top-full z-50 mt-1.5 w-60 space-y-2 rounded-xl border border-line bg-surface p-2.5 shadow-2xl">
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          setSelectedAnime(null);
+                          setActiveTab("lists");
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-ink hover:bg-elevated"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Bookmark size={14} className="text-accent" />
+                          <span>Мои списки</span>
+                        </span>
+                        {userLists.length > 0 && (
+                          <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-accent">
+                            {userLists.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          setSelectedAnime(null);
+                          setActiveTab("cinema");
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-ink hover:bg-elevated"
+                      >
+                        <Clapperboard size={14} className="text-accent" />
+                        <span>{t.navCinema}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          setUpdateOpen(true);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-ink hover:bg-elevated"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <ArrowDownToLine size={14} className="text-accent" />
+                          <span>
+                            {availableUpdate
+                              ? `Обновить v${availableUpdate.latestVersion}`
+                              : "Обновления"}
+                          </span>
+                        </span>
+                      </button>
+
+                      {isStaff && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            setSelectedAnime(null);
+                            setActiveTab("moderation");
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-accent hover:bg-elevated"
+                        >
+                          <Shield size={14} />
+                          <span>Модерация</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="border-t border-line pt-2">
+                      <p className="mb-1.5 px-1 text-[10px] font-medium text-muted">Тема</p>
+                      <div className="grid grid-cols-3 gap-1">
+                        {THEMES.map((th) => (
+                          <button
+                            key={th.id}
+                            type="button"
+                            onClick={() => setTheme(th.id)}
+                            className={`flex items-center gap-1.5 rounded-md border px-1.5 py-1 text-[10px] ${
+                              theme === th.id
+                                ? "border-accent bg-accent/15 font-semibold text-accent"
+                                : "border-line bg-canvas text-ink"
+                            }`}
+                          >
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: th.swatch }}
+                            />
+                            <span className="truncate">{th.name.split(" ")[0]}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-line pt-2">
+                      <p className="mb-1.5 px-1 text-[10px] font-medium text-muted">Иконка Akari</p>
+                      <div className="grid grid-cols-6 gap-1">
+                        {APP_ICONS.map((ic) => (
+                          <button
+                            key={ic.id}
+                            type="button"
+                            title={ic.label}
+                            onClick={() => {
+                              void handleSelectAppIcon(ic.id);
+                              setMobileMenuOpen(false);
+                            }}
+                            className={`flex items-center justify-center rounded-md border p-1 ${
+                              appIcon === ic.id
+                                ? "border-accent bg-accent/15"
+                                : "border-line bg-canvas"
+                            }`}
+                          >
+                            <img src={ic.src} alt={ic.label} className="h-5 w-5 rounded" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-line pt-2">
+                      <p className="mb-1.5 px-1 text-[10px] font-medium text-muted">Язык</p>
+                      <div className="grid grid-cols-4 gap-1">
+                        {LANGUAGES.map((l) => (
+                          <button
+                            key={l.code}
+                            type="button"
+                            onClick={() => setLang(l.code)}
+                            className={`rounded-md border py-1 text-[10px] font-semibold ${
+                              lang === l.code
+                                ? "border-accent bg-accent text-accent-ink"
+                                : "border-line bg-canvas text-muted"
+                            }`}
+                          >
+                            {l.short}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                 )}
-              </button>
+              </div>
 
               <button
                 type="button"
                 disabled={refreshing || offlineMode}
                 onClick={() => void handleManualRefresh()}
                 title={t.refreshNow}
-                className="hidden items-center justify-center rounded-lg border border-line bg-surface p-1.5 text-muted transition-colors hover:border-accent/60 hover:text-ink disabled:opacity-40 sm:inline-flex"
+                className="hidden items-center justify-center rounded-lg border border-line bg-surface p-1.5 text-muted transition-colors hover:border-accent/60 hover:text-ink disabled:opacity-40 md:inline-flex"
               >
                 <RefreshCw size={14} className={refreshing ? "animate-spin text-accent" : ""} />
               </button>
 
-              {/* Theme selector */}
-              <div className="relative">
+              {/* Desktop Theme selector */}
+              <div className="relative hidden md:block">
                 <button
                   type="button"
                   onClick={() => {
                     setThemeMenuOpen((v) => !v);
                     setLangMenuOpen(false);
+                    setBellOpen(false);
                   }}
                   aria-label="Тема оформления"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface p-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/60 sm:px-2.5"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/60"
                 >
                   <Palette size={14} className="text-accent" />
-                  <span className="hidden md:inline">
-                    {THEMES.find((th) => th.id === theme)?.name}
-                  </span>
+                  <span>{THEMES.find((th) => th.id === theme)?.name}</span>
                 </button>
 
                 {themeMenuOpen && (
-                  <div className="absolute right-0 top-full z-50 mt-1.5 w-48 rounded-lg border border-line bg-surface p-1.5 shadow-md">
+                  <div className="absolute right-0 top-full z-50 mt-1.5 w-56 rounded-xl border border-line bg-surface p-2 shadow-2xl">
+                    <p className="mb-1 px-2 text-[10px] font-medium text-muted">Тема оформления</p>
                     {THEMES.map((th) => (
                       <button
                         key={th.id}
@@ -1227,7 +1368,7 @@ export function App() {
                           setTheme(th.id);
                           setThemeMenuOpen(false);
                         }}
-                        className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors ${
+                        className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
                           theme === th.id
                             ? "bg-accent/15 font-semibold text-accent"
                             : "text-ink hover:bg-elevated"
@@ -1240,23 +1381,49 @@ export function App() {
                         <span>{th.name}</span>
                       </button>
                     ))}
+                    <div className="mt-2 border-t border-line pt-2">
+                      <p className="mb-1.5 px-2 text-[10px] font-medium text-muted">
+                        Иконка Akari
+                      </p>
+                      <div className="grid grid-cols-6 gap-1 px-1">
+                        {APP_ICONS.map((ic) => (
+                          <button
+                            key={ic.id}
+                            type="button"
+                            title={ic.label}
+                            onClick={() => {
+                              void handleSelectAppIcon(ic.id);
+                              setThemeMenuOpen(false);
+                            }}
+                            className={`flex items-center justify-center rounded-md border p-1 transition-colors ${
+                              appIcon === ic.id
+                                ? "border-accent bg-accent/15"
+                                : "border-line bg-canvas hover:border-accent/60"
+                            }`}
+                          >
+                            <img src={ic.src} alt={ic.label} className="h-5 w-5 rounded" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
 
-              {/* Language selector */}
-              <div className="relative">
+              {/* Desktop Language selector */}
+              <div className="relative hidden md:block">
                 <button
                   type="button"
                   onClick={() => {
                     setLangMenuOpen((v) => !v);
                     setThemeMenuOpen(false);
+                    setBellOpen(false);
                   }}
                   aria-label="Язык"
-                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface p-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/60 sm:gap-1.5 sm:px-2.5"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/60"
                 >
                   <Globe size={14} className="text-accent" />
-                  <span className="hidden sm:inline">{LANGUAGES.find((l) => l.code === lang)?.short}</span>
+                  <span>{LANGUAGES.find((l) => l.code === lang)?.short}</span>
                 </button>
 
                 {langMenuOpen && (

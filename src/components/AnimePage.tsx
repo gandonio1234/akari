@@ -7,6 +7,7 @@ import {
   BellOff,
   Bookmark,
   Check,
+  ChevronDown,
   Download,
   Heart,
   Layers,
@@ -151,6 +152,7 @@ export function AnimePage({
   const [launching, setLaunching] = useState(false);
   const [activeStream, setActiveStream] = useState<StreamResult | null>(null);
   const [mpvActive, setMpvActive] = useState(false);
+  const [listMenuOpen, setListMenuOpen] = useState(false);
   const playerAnchorRef = useRef<HTMLDivElement>(null);
 
   // Smoothly scroll CinemaPlayer into view whenever an episode stream starts
@@ -586,16 +588,18 @@ export function AnimePage({
       transition={{ duration: 0.18 }}
       className="flex-1 overflow-y-auto"
     >
-      {/* Top Cinematic Banner with crisp z-index separation so Title NEVER clips */}
-      <div className="relative w-full overflow-hidden border-b border-line bg-surface">
-        {(detail.bannerImage || detail.coverImage) && (
-          <img
-            src={detail.bannerImage ?? detail.coverImage ?? ""}
-            alt=""
-            className="absolute inset-0 h-full w-full object-cover object-center opacity-35"
-          />
-        )}
-        <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/75 to-canvas/35" />
+      {/* Top Cinematic Banner with crisp z-index separation so Title and dropdowns NEVER clip */}
+      <div className="relative z-20 w-full border-b border-line bg-surface">
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          {(detail.bannerImage || detail.coverImage) && (
+            <img
+              src={detail.bannerImage ?? detail.coverImage ?? ""}
+              alt=""
+              className="absolute inset-0 h-full w-full object-cover object-center opacity-35"
+            />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/75 to-canvas/35" />
+        </div>
 
         <div className="relative z-10 mx-auto max-w-6xl px-6 pb-7 pt-5">
           <button
@@ -731,39 +735,84 @@ export function AnimePage({
                   </span>
                 </button>
 
-                {/* Bookmarks / Status + Favorite + Ongoing Tracker */}
+                {/* Bookmarks / Status + Favorite + Ongoing Tracker (custom dark dropdown — zero WebKitGTK white <select>) */}
                 {onUpsertListItem && (
-                  <div className="inline-flex items-center gap-1.5">
-                    <div className="relative inline-flex items-center">
-                      <Bookmark
-                        size={13}
-                        className={`pointer-events-none absolute left-2.5 ${
-                          listItem ? "fill-accent text-accent" : "text-muted"
-                        }`}
-                      />
-                      <select
-                        aria-label="Статус в списке"
-                        value={listItem?.status ?? ""}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (!val) {
-                            void onRemoveListItem?.(detail.id);
-                          } else {
-                            void onUpsertListItem(makeBaseListItem(val as UserListStatus));
-                          }
-                        }}
-                        className={`rounded-lg border py-2.5 pl-7 pr-3 text-xs font-semibold transition-colors focus:border-accent focus:outline-none ${
+                  <div className="relative inline-flex items-center gap-1.5">
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setListMenuOpen((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2.5 text-xs font-semibold transition-colors ${
                           listItem
                             ? "border-accent/60 bg-accent/15 text-accent"
                             : "border-line bg-surface text-ink hover:border-accent"
                         }`}
                       >
-                        <option value="">В список</option>
-                        <option value="watching">Смотрю</option>
-                        <option value="planned">В планах</option>
-                        <option value="completed">Просмотрено</option>
-                        <option value="dropped">Брошено</option>
-                      </select>
+                        <Bookmark
+                          size={13}
+                          className={listItem ? "fill-accent text-accent" : "text-muted"}
+                        />
+                        <span>
+                          {listItem?.status === "watching"
+                            ? "Смотрю"
+                            : listItem?.status === "planned"
+                              ? "В планах"
+                              : listItem?.status === "completed"
+                                ? "Просмотрено"
+                                : listItem?.status === "dropped"
+                                  ? "Брошено"
+                                  : "В список"}
+                        </span>
+                        <ChevronDown size={13} className="opacity-70" />
+                      </button>
+
+                      {listMenuOpen && (
+                        <>
+                          <div
+                            className="fixed inset-0 z-30"
+                            onClick={() => setListMenuOpen(false)}
+                          />
+                          <div className="absolute left-0 top-full z-40 mt-1.5 w-44 rounded-lg border border-line bg-surface p-1 shadow-2xl">
+                          {(
+                            [
+                              { id: "watching", label: "Смотрю" },
+                              { id: "planned", label: "В планах" },
+                              { id: "completed", label: "Просмотрено" },
+                              { id: "dropped", label: "Брошено" },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                setListMenuOpen(false);
+                                void onUpsertListItem(makeBaseListItem(opt.id));
+                              }}
+                              className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                listItem?.status === opt.id
+                                  ? "bg-accent/15 font-semibold text-accent"
+                                  : "text-ink hover:bg-elevated"
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {listItem?.status === opt.id && <Check size={12} />}
+                            </button>
+                          ))}
+                          {listItem && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setListMenuOpen(false);
+                                void onRemoveListItem?.(detail.id);
+                              }}
+                              className="mt-1 flex w-full items-center rounded-md border-t border-line px-2.5 py-1.5 text-left text-xs text-rosewarn hover:bg-rosewarn/10"
+                            >
+                              Убрать из списка
+                            </button>
+                          )}
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     <button

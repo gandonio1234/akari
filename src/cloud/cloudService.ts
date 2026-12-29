@@ -31,7 +31,14 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 import type { MangaProgress, UserListItem, WatchProgress } from "../types/anime";
-import { detectPlatform, getCloudHandle, getOrCreateDeviceId } from "./firebase";
+import {
+  clearCachedProfile,
+  detectPlatform,
+  getCloudHandle,
+  getOrCreateDeviceId,
+  loadCachedProfile,
+  saveCachedProfile,
+} from "./firebase";
 import { CREATOR_UID } from "./firebaseConfig";
 import type {
   AkariAnnouncement,
@@ -115,23 +122,45 @@ export function subscribeAuth(
       profileUnsub = null;
     }
     if (!user) {
+      clearCachedProfile();
       onChange(null, null);
       return;
     }
+
+    // Immediately deliver cached profile (if present) so startup never blocks on Firestore WebChannel!
+    const cached = loadCachedProfile();
+    if (cached && cached.uid === user.uid) {
+      onChange(user, cached);
+    }
+
+    let emitted = Boolean(cached && cached.uid === user.uid);
+    const fallbackTimer = window.setTimeout(() => {
+      if (!emitted) {
+        emitted = true;
+        onChange(user, null);
+      }
+    }, 2500);
 
     const profileRef = doc(handle.db, "users", user.uid);
     profileUnsub = onSnapshot(
       profileRef,
       (snap) => {
+        window.clearTimeout(fallbackTimer);
+        emitted = true;
         if (snap.exists()) {
           const data = snap.data() as AkariUserProfile;
+          saveCachedProfile(data);
           onChange(user, data);
         } else {
           onChange(user, null);
         }
       },
       () => {
-        onChange(user, null);
+        window.clearTimeout(fallbackTimer);
+        if (!emitted) {
+          emitted = true;
+          onChange(user, null);
+        }
       }
     );
   });
@@ -265,6 +294,7 @@ export async function ensureUserProfile(
     { merge: true }
   ).catch(() => {});
 
+  saveCachedProfile(profile);
   return profile;
 }
 
@@ -403,6 +433,7 @@ export async function reloadCurrentUserAndPromote(
 }
 
 export async function logoutCloud(): Promise<void> {
+  clearCachedProfile();
   const handle = getCloudHandle();
   if (!handle) return;
   await signOut(handle.auth);

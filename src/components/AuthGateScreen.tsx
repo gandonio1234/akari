@@ -607,22 +607,6 @@ export function AuthGateScreen({
               </button>
             </div>
           )}
-
-          {onContinueAsGuest && (
-            <div className="mt-4 border-t border-line pt-3.5">
-              <button
-                type="button"
-                onClick={onContinueAsGuest}
-                className="flex w-full items-center justify-center rounded-lg border border-line bg-canvas py-2 text-xs font-medium text-muted transition-colors hover:border-accent/60 hover:text-ink"
-              >
-                Продолжить без аккаунта (Гость)
-              </button>
-              <p className="mt-1.5 text-center text-[10px] text-muted">
-                Аниме, манга, кино и закладки работают сразу. Войти можно позже для
-                облачной синхронизации и комнат с друзьями.
-              </p>
-            </div>
-          )}
         </div>
       </div>
     </div>
