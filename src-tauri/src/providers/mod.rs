@@ -256,6 +256,10 @@ pub struct ProviderRegistry {
     custom_configs: RwLock<Vec<CustomSourceConfig>>,
     /// Short in-memory cache (5 min) so reopening an anime on slow networks is instantaneous.
     vo_mem_cache: RwLock<HashMap<i64, (std::time::Instant, Vec<VoiceoverInfo>)>>,
+    /// In-memory AniSkip cache (30 min TTL) keyed by (mal_id, episode_int).
+    aniskip_cache: RwLock<
+        HashMap<(i64, i64), (std::time::Instant, Option<SkipInterval>, Option<SkipInterval>)>,
+    >,
 }
 
 impl ProviderRegistry {
@@ -279,6 +283,7 @@ impl ProviderRegistry {
             custom: RwLock::new(custom_providers),
             custom_configs: RwLock::new(configs),
             vo_mem_cache: RwLock::new(HashMap::new()),
+            aniskip_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -506,51 +511,86 @@ impl ProviderRegistry {
     }
 
     /// Queries AniSkip open API (`api.aniskip.com/v2`) to attach exact Opening & Ending
-    /// skip intervals to ANY direct anime video stream (even when the provider omits markers).
+    /// skip intervals to ANY direct anime video stream (cached 30 min in RAM).
     pub async fn fetch_aniskip_intervals(
         &self,
         mal_id: i64,
         episode: f32,
     ) -> (Option<SkipInterval>, Option<SkipInterval>) {
         let ep_int = episode.round() as i64;
-        if ep_int <= 0 {
+        if mal_id <= 0 || ep_int <= 0 {
             return (None, None);
         }
+        let cache_key = (mal_id, ep_int);
+        {
+            let guard = self.aniskip_cache.read().await;
+            if let Some((ts, cached_op, cached_ed)) = guard.get(&cache_key) {
+                let ttl = if cached_op.is_some() || cached_ed.is_some() {
+                    Duration::from_secs(1800)
+                } else {
+                    Duration::from_secs(600)
+                };
+                if ts.elapsed() < ttl {
+                    return (cached_op.clone(), cached_ed.clone());
+                }
+            }
+        }
         let url = format!(
-            "https://api.aniskip.com/v2/skip-times/{mal_id}/{ep_int}?types=op&types=ed&episodeLength=0"
+            "https://api.aniskip.com/v2/skip-times/{mal_id}/{ep_int}?types=op&types=ed&types=mixed-op&types=mixed-ed&types=recap&episodeLength=0"
         );
         let Ok(resp) = self
             .http
             .get(&url)
-            .timeout(Duration::from_millis(1400))
+            .timeout(Duration::from_millis(2800))
             .send()
             .await
         else {
             return (None, None);
         };
         if !resp.status().is_success() {
+            let mut guard = self.aniskip_cache.write().await;
+            if guard.len() > 256 {
+                guard.retain(|_, (ts, _, _)| ts.elapsed() < Duration::from_secs(1800));
+            }
+            guard.insert(cache_key, (std::time::Instant::now(), None, None));
             return (None, None);
         }
         let Ok(parsed) = resp.json::<AniSkipResp>().await else {
             return (None, None);
         };
-        let mut op = None;
-        let mut ed = None;
+        let mut op: Option<SkipInterval> = None;
+        let mut mixed_op: Option<SkipInterval> = None;
+        let mut ed: Option<SkipInterval> = None;
+        let mut mixed_ed: Option<SkipInterval> = None;
         for item in parsed.results {
             let span = SkipInterval {
                 start: item.interval.start_time,
                 end: item.interval.end_time,
             };
-            if span.end <= span.start {
+            if span.end <= span.start || span.end - span.start < 10.0 {
                 continue;
             }
-            if item.skip_type == "op" && op.is_none() {
-                op = Some(span);
-            } else if item.skip_type == "ed" && ed.is_none() {
-                ed = Some(span);
+            match item.skip_type.as_str() {
+                "op" if op.is_none() => op = Some(span),
+                "mixed-op" if mixed_op.is_none() => mixed_op = Some(span),
+                "ed" if ed.is_none() => ed = Some(span),
+                "mixed-ed" if mixed_ed.is_none() => mixed_ed = Some(span),
+                _ => {}
             }
         }
-        (op, ed)
+        let final_op = op.or(mixed_op);
+        let final_ed = ed.or(mixed_ed);
+        {
+            let mut guard = self.aniskip_cache.write().await;
+            if guard.len() > 256 {
+                guard.retain(|_, (ts, _, _)| ts.elapsed() < Duration::from_secs(1800));
+            }
+            guard.insert(
+                cache_key,
+                (std::time::Instant::now(), final_op.clone(), final_ed.clone()),
+            );
+        }
+        (final_op, final_ed)
     }
 
     pub async fn get_stream_url(

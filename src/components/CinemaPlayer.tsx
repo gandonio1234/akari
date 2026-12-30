@@ -11,6 +11,7 @@ import {
   Loader2,
   Maximize,
   Maximize2,
+  MessageSquarePlus,
   Minimize2,
   Pause,
   PictureInPicture2,
@@ -24,8 +25,9 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { fetchAniSkipIntervals } from "../api/tauri";
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
-import { formatTimecode, type StreamResult } from "../types/anime";
+import { formatTimecode, type SkipInterval, type StreamResult } from "../types/anime";
 
 export interface PlayerEpisodeItem {
   number: number;
@@ -41,6 +43,9 @@ interface CinemaPlayerProps {
   selectedQuality?: string;
   episodesList?: PlayerEpisodeItem[];
   currentEpisode?: number;
+  malId?: number | null;
+  externalSeek?: { sec: number; nonce: number } | null;
+  onCommentAtTimecode?: (sec: number) => void;
   nextVoiceoverLabel?: string;
   onSelectEpisode?: (epNumber: number) => void;
   onSelectQuality?: (q: string, resumeSec: number) => void;
@@ -88,6 +93,9 @@ export function CinemaPlayer({
   selectedQuality,
   episodesList,
   currentEpisode,
+  malId,
+  externalSeek,
+  onCommentAtTimecode,
   nextVoiceoverLabel,
   onSelectEpisode,
   onSelectQuality,
@@ -156,9 +164,16 @@ export function CinemaPlayer({
     label: string;
     targetSec: number;
   } | null>(null);
+  const [fetchedSkip, setFetchedSkip] = useState<{
+    opening: SkipInterval | null;
+    ending: SkipInterval | null;
+  }>({ opening: null, ending: null });
   const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(
     null
   );
+
+  const effectiveOpening = stream.opening ?? fetchedSkip.opening;
+  const effectiveEnding = stream.ending ?? fetchedSkip.ending;
 
   const autoSkipRef = useRef(autoSkip);
   autoSkipRef.current = autoSkip;
@@ -168,10 +183,10 @@ export function CinemaPlayer({
   onPlayNextRef.current = onPlayNext;
   const hasNextEpisodeRef = useRef(hasNextEpisode);
   hasNextEpisodeRef.current = hasNextEpisode;
-  const openingRef = useRef(stream.opening);
-  openingRef.current = stream.opening;
-  const endingRef = useRef(stream.ending);
-  endingRef.current = stream.ending;
+  const openingRef = useRef(effectiveOpening);
+  openingRef.current = effectiveOpening;
+  const endingRef = useRef(effectiveEnding);
+  endingRef.current = effectiveEnding;
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const mutedRef = useRef(muted);
@@ -1053,19 +1068,50 @@ export function CinemaPlayer({
     }
   }
 
+  useEffect(() => {
+    setFetchedSkip({ opening: null, ending: null });
+    if (
+      stream.streamKind === "embedIframe" ||
+      !malId ||
+      !currentEpisode ||
+      (stream.opening && stream.ending)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void fetchAniSkipIntervals(malId, currentEpisode).then((res) => {
+      if (!cancelled && (res.opening || res.ending)) {
+        setFetchedSkip(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [malId, currentEpisode, stream.url, stream.streamKind, stream.opening, stream.ending]);
+
+  useEffect(() => {
+    if (!externalSeek) return;
+    const v = videoRef.current;
+    if (!v) return;
+    const target = Math.max(0, externalSeek.sec);
+    seekTo(target, true);
+    flashHud(`Переход к ${formatTimecode(target)}`);
+    v.play().catch(() => {});
+  }, [externalSeek?.nonce]);
+
   const pct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const bufPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
   const opLeft =
-    stream.opening && duration > 0 ? (stream.opening.start / duration) * 100 : null;
+    effectiveOpening && duration > 0 ? (effectiveOpening.start / duration) * 100 : null;
   const opWidth =
-    stream.opening && duration > 0
-      ? ((stream.opening.end - stream.opening.start) / duration) * 100
+    effectiveOpening && duration > 0
+      ? ((effectiveOpening.end - effectiveOpening.start) / duration) * 100
       : null;
   const edLeft =
-    stream.ending && duration > 0 ? (stream.ending.start / duration) * 100 : null;
+    effectiveEnding && duration > 0 ? (effectiveEnding.start / duration) * 100 : null;
   const edWidth =
-    stream.ending && duration > 0
-      ? ((stream.ending.end - stream.ending.start) / duration) * 100
+    effectiveEnding && duration > 0
+      ? ((effectiveEnding.end - effectiveEnding.start) / duration) * 100
       : null;
 
   const fullViewport = expanded || isFullscreen;
@@ -1137,17 +1183,37 @@ export function CinemaPlayer({
                 <span>{skipAction ? "OP" : "+85с"}</span>
               </button>
 
-              {(stream.opening || stream.ending) && (
+              {(effectiveOpening || effectiveEnding) && (
                 <button
                   type="button"
                   onClick={() => setAutoSkip((v) => !v)}
-                  className={`hidden rounded-md border px-2 py-1 text-[11px] font-medium transition-colors sm:inline-flex ${
+                  title={
+                    effectiveOpening
+                      ? `AniSkip · OP ${formatTimecode(effectiveOpening.start)}–${formatTimecode(effectiveOpening.end)}`
+                      : "AniSkip автопропуск"
+                  }
+                  className={`hidden items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors sm:inline-flex ${
                     autoSkip
                       ? "border-accent bg-accent/20 text-accent"
                       : "border-white/15 bg-white/5 text-white/75 hover:text-white"
                   }`}
                 >
-                  {t.autoSkipOpEd}
+                  <span>AniSkip</span>
+                  <span className="text-[10px] opacity-80">{autoSkip ? "Авто" : "Ручн."}</span>
+                </button>
+              )}
+
+              {onCommentAtTimecode && (
+                <button
+                  type="button"
+                  onClick={() => onCommentAtTimecode(Math.floor(currentTime))}
+                  title={`Написать коммент с таймкодом ${formatTimecode(currentTime)}`}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/5 px-1.5 py-1 text-[11px] font-medium text-white/85 transition-colors hover:border-accent hover:text-accent sm:px-2"
+                >
+                  <MessageSquarePlus size={12} />
+                  <span className="hidden md:inline tabular-nums">
+                    {formatTimecode(currentTime)}
+                  </span>
                 </button>
               )}
             </>
@@ -1488,15 +1554,18 @@ export function CinemaPlayer({
               </div>
             )}
 
-            {/* Skip Opening / Ending floating button */}
+            {/* Skip Opening / Ending floating button (AniSkip) */}
             {skipAction && (
               <button
                 type="button"
                 onClick={handleSmartSkipOp}
-                className="absolute bottom-20 right-5 z-20 inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-xs font-semibold text-accent-ink shadow-md hover:bg-accent-strong"
+                className="absolute bottom-20 right-5 z-20 inline-flex items-center gap-2 rounded-lg border border-accent-strong/50 bg-accent px-4 py-2.5 text-xs font-bold text-accent-ink shadow-xl transition-transform hover:scale-[1.02] hover:bg-accent-strong"
               >
                 <FastForward size={14} />
                 <span>{skipAction.label}</span>
+                <kbd className="rounded bg-black/15 px-1.5 py-0.5 font-mono text-[10px]">
+                  S
+                </kbd>
               </button>
             )}
 
@@ -1553,17 +1622,17 @@ export function CinemaPlayer({
                   const sec = ratio * duration;
                   let tag: string | undefined;
                   if (
-                    stream.opening &&
-                    sec >= stream.opening.start &&
-                    sec <= stream.opening.end
+                    effectiveOpening &&
+                    sec >= effectiveOpening.start &&
+                    sec <= effectiveOpening.end
                   ) {
-                    tag = "Опенинг";
+                    tag = "Опенинг · AniSkip";
                   } else if (
-                    stream.ending &&
-                    sec >= stream.ending.start &&
-                    sec <= stream.ending.end
+                    effectiveEnding &&
+                    sec >= effectiveEnding.start &&
+                    sec <= effectiveEnding.end
                   ) {
-                    tag = "Эндинг";
+                    tag = "Эндинг · AniSkip";
                   }
                   setHoverSeek({ pct: ratio * 100, time: sec, tag });
                 }}

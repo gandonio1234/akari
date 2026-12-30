@@ -329,6 +329,26 @@ async fn play_episode(
         .map_err(|e| e.to_string())
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AniSkipResultPayload {
+    opening: Option<models::SkipInterval>,
+    ending: Option<models::SkipInterval>,
+}
+
+#[tauri::command]
+async fn get_aniskip_intervals(
+    state: State<'_, AppState>,
+    mal_id: i64,
+    episode: f32,
+) -> Result<AniSkipResultPayload, String> {
+    let (opening, ending) = state
+        .providers
+        .fetch_aniskip_intervals(mal_id, episode)
+        .await;
+    Ok(AniSkipResultPayload { opening, ending })
+}
+
 #[tauri::command]
 async fn play_local_file(
     state: State<'_, AppState>,
@@ -1325,6 +1345,7 @@ pub fn run() {
             delete_custom_app_icon,
             start_google_browser_sign_in,
             cancel_google_browser_sign_in,
+            get_aniskip_intervals,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Akari");

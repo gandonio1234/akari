@@ -1,28 +1,28 @@
 {
-  "version": "5.7.0",
-  "tag": "v5.7.0",
-  "releaseName": "Akari v5.7.0 — 3D-аксессуары профиля, живые GIF, иконка в трее, фикс «Вместе» на Linux и Hikka.io",
-  "publishedAt": "2026-12-30T15:10:00Z",
-  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.7.0",
-  "changelog": "• 3D-аксессуары на аву и профиль в стиле Discord: 10 3D/анимированных рамок (кошачьи ушки, нимб Akari, сакура, проклятая энергия, маска гуля, кибер-визор, крылья ангела, рожки демона, корона создателя), 6 анимированных эффектов профиля, 8 баннеров, загрузка своих баннеров/GIF и живая GIF-аватарка — отображаются везде (шапка, профиль, отзывы, комнаты «Вместе»).\n• Безопасные аниме-GIF (строго SFW, 0% 18+): встроенный подборщик гифок по настроениям и поиску — можно отправлять в отзывах под аниме, в чатах комнат «Вместе» и стримов, а также ставить на живую аву и баннер профиля.\n• Работа в фоне + красивая иконка в трее (Linux Waybar / AppIndicator и Windows): сворачивание в трей вместо закрытия, клик — развернуть, ПКМ — «Открыть / Свернуть в фон / Выйти». Иконка в трее автоматически меняется под выбранную иконку Akari.\n• Починен просмотр «Вместе» на Linux (в т.ч. когда вы один в комнате): плеер всегда смонтирован, авто-старт HLS и кнопка запуска по центру экрана.\n• Интеграция Hikka.io + авто-синхронизация в 1 клик (вместе с AniList и Shikimori) во вкладке «Списки».",
+  "version": "5.8.0",
+  "tag": "v5.8.0",
+  "releaseName": "Akari v5.8.0 — Таймкод-комментарии, Стрик + PNG Карточка итогов, AniSkip и версия под iPhone (iOS)",
+  "publishedAt": "2026-12-30T18:08:00Z",
+  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.8.0",
+  "changelog": "• Таймкод-комментарии к сериям: отдельная вкладка «К серии N» рядом с отзывами, авто-распознавание кликабельных таймкодов (например 12:40 — клик сразу перематывает плеер в этот момент), кнопка «+ Таймкод» прямо в плеере и редакторе, спойлер-блюр и безопасные SFW GIF.\n• Серия дней (Стрик просмотра) + HD Карточка итогов (PNG): автоматический подсчёт дней подряд + полоска активности за 7 дней + любимая озвучка и жанр + бейдж 🔥 в шапке. В профиле можно сгенерировать и скачать/скопировать стильную 1080px PNG-карточку итогов (4:5 Telegram или 9:16 TikTok/Reels, 3 темы).\n• Прокачанный автопропуск опенинга/эндинга (AniSkip): быстрая асинхронная подгрузка таймкодов OP/ED/mixed-OP/ED с 30-минутным RAM-кэшем (не тормозит старт видео), подсветка опенинга/эндинга на шкале времени, плавающая кнопка «Пропустить опенинг (S)» и режим автопропуска.\n• Версия под iPhone / iPad (iOS): запущено быстрое iOS Web-приложение (PWA) на akari-anime-cloud.web.app/app/ (ставится «На экран Домой» за 5 сек без ПК и App Store: 1080p без рекламы, AniSkip, календарь онгоингов, стрик) + добавлена автоматическая сборка нативного Akari-iOS-Unsigned.ipa для AltStore / SideStore через GitHub Actions.",
   "assets": {
     "android": {
       "name": "Akari-Android.apk",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.7.0/Akari-Android.apk",
-      "size": 23748449,
-      "sha256": "da57a18ef045bec5957e556bf3e66aff04b0bceb932fd388da507512c92147c3"
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.8.0/Akari-Android.apk",
+      "size": 23776513,
+      "sha256": "83f8a74d6c0ef81f36718e75bce00e51bef2d494fb7f6354add6f3bc867a085b"
     },
     "windows": {
       "name": "Akari-Windows-x64.exe",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.7.0/Akari-Windows-x64.exe",
-      "size": 24435712,
-      "sha256": "69fd5bad3af44b1859f8e82f0d7b359530aea1bdfc38bcd61032962ab1b64f34"
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.8.0/Akari-Windows-x64.exe",
+      "size": 24479232,
+      "sha256": "8251eeae62d499786d06012e883f7150583341dc2ff13ed754220ec29d3b310e"
     },
     "linux": {
       "name": "akari-linux-x86_64",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.7.0/akari-linux-x86_64",
-      "size": 20396936,
-      "sha256": "080bc772ef341202275ca463f4883cbcb9f5738dcf32d58eca9a19b6da734075"
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.8.0/akari-linux-x86_64",
+      "size": 20430664,
+      "sha256": "f721092994a3c1176cb8db751742fd1b2873fd5890c349f357a03f28a66791fa"
     }
   }
 }

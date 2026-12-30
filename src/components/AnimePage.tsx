@@ -38,6 +38,7 @@ import {
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
 import { pushWatchProgressToCloud } from "../cloud/cloudService";
 import type { AkariUserProfile } from "../cloud/types";
+import { recordWatchActivity } from "../utils/watchStreak";
 import {
   formatCountdown,
   formatTimecode,
@@ -174,6 +175,14 @@ export function AnimePage({
   const [selectedPlayer, setSelectedPlayer] = useState<PlayerKind>("webView");
   const [launching, setLaunching] = useState(false);
   const [activeStream, setActiveStream] = useState<StreamResult | null>(null);
+  const [currentPlayerSec, setCurrentPlayerSec] = useState<number>(0);
+  const [externalSeek, setExternalSeek] = useState<{ sec: number; nonce: number } | null>(null);
+  const [draftTimecodeSignal, setDraftTimecodeSignal] = useState<{
+    sec: number;
+    episode: number;
+    nonce: number;
+  } | null>(null);
+  const streakLoggedEpRef = useRef<string>("");
   const [mpvActive, setMpvActive] = useState(false);
   const [listMenuOpen, setListMenuOpen] = useState(false);
   const playerAnchorRef = useRef<HTMLDivElement>(null);
@@ -1021,6 +1030,15 @@ export function AnimePage({
                 number: e.number,
               }))}
               currentEpisode={selectedEpisode}
+              malId={detail.idMal}
+              externalSeek={externalSeek}
+              onCommentAtTimecode={(sec) => {
+                setDraftTimecodeSignal({
+                  sec,
+                  episode: selectedEpisode,
+                  nonce: Date.now(),
+                });
+              }}
               nextVoiceoverLabel={(() => {
                 if (voiceovers.length <= 1 || !activeVoiceover) return undefined;
                 const idx = voiceovers.findIndex((v) => v.id === activeVoiceover.id);
@@ -1070,6 +1088,15 @@ export function AnimePage({
               }}
               onProgress={(pos, dur) => {
                 if (!activeVoiceover) return;
+                setCurrentPlayerSec(pos);
+                const epStreakKey = `${detail.id}:${selectedEpisode}`;
+                if (pos >= 30 && streakLoggedEpRef.current !== epStreakKey) {
+                  streakLoggedEpRef.current = epStreakKey;
+                  recordWatchActivity({
+                    voiceoverName: activeVoiceover.name,
+                    genres: detail.genres,
+                  });
+                }
                 const completed = dur > 30 && pos / dur >= 0.9;
                 const now = Math.floor(Date.now() / 1000);
                 const updated: EpisodeProgress = {
@@ -1667,13 +1694,43 @@ export function AnimePage({
           )}
         </section>
 
-        {/* Community Reviews with Spoiler Blur (readable by Guests too!) */}
+        {/* Community Reviews & Per-Episode Timecode Comments */}
         <ReviewsSection
           targetType="anime"
           targetId={String(detail.id)}
           targetTitle={displayTitle}
           targetCover={detail.coverImage}
           profile={profile ?? null}
+          currentEpisode={selectedEpisode}
+          totalEpisodes={detail.episodes}
+          currentPlayerSec={currentPlayerSec}
+          draftTimecodeSignal={draftTimecodeSignal}
+          onJumpToTimecode={(sec, epNum) => {
+            const targetEp = epNum ?? selectedEpisode;
+            if (activeStream && targetEp === selectedEpisode) {
+              setExternalSeek({ sec, nonce: Date.now() });
+              playerAnchorRef.current?.scrollIntoView({
+                behavior: "smooth",
+                block: "center",
+              });
+              return;
+            }
+            const vo = activeVoiceover ?? voiceovers[0];
+            if (!vo) {
+              onNotify("Выберите озвучку выше, чтобы перейти к таймкоду.", "error");
+              return;
+            }
+            const found = vo.episodes.find((e) => Math.round(e.number) === Math.round(targetEp));
+            const epToPlay = found?.number ?? targetEp;
+            void startPlayback(
+              detail,
+              vo,
+              epToPlay,
+              found?.qualities[0] ?? selectedQuality,
+              undefined,
+              sec
+            );
+          }}
           onRequestAuth={onRequestAuth}
           onNotify={onNotify}
         />

@@ -99,6 +99,11 @@ export interface SafeGifItem {
   height: number;
 }
 
+export interface AniSkipIntervals {
+  opening: SkipInterval | null;
+  ending: SkipInterval | null;
+}
+
 export interface AnimeRelation {
   id: number;
   idMal: number | null;

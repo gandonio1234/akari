@@ -55,6 +55,7 @@ import {
   upsertUserListItem,
 } from "./api/tauri";
 import { UserAvatar } from "./cloud/avatars";
+import { computeStreakAndWrapped, pluralDaysRu } from "./utils/watchStreak";
 import {
   addCustomAppIcon,
   dataUrlToPngBytes,
@@ -1746,21 +1747,38 @@ export function App() {
               </div>
 
               {userProfile ? (
-                <button
-                  type="button"
-                  onClick={() => setProfileOpen(true)}
-                  title={`${userProfile.displayName} (@${userProfile.username})`}
-                  className="rounded-full transition-transform hover:scale-105"
-                >
-                  <UserAvatar
-                    avatarId={userProfile.avatarId}
-                    avatarDataUrl={userProfile.avatarDataUrl}
-                    avatarGifUrl={userProfile.avatarGifUrl}
-                    decoration={userProfile.avatarDecoration}
-                    displayName={userProfile.displayName}
-                    size="sm"
-                  />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {(() => {
+                    const streak = computeStreakAndWrapped(watchHistory, userLists).currentStreak;
+                    if (streak <= 0) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setProfileOpen(true)}
+                        title={`Серия дней: ${pluralDaysRu(streak)} подряд · Открыть карточку итогов`}
+                        className="hidden items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-bold tabular-nums text-accent transition-colors hover:bg-accent/20 sm:inline-flex"
+                      >
+                        <span>🔥</span>
+                        <span>{streak}</span>
+                      </button>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    onClick={() => setProfileOpen(true)}
+                    title={`${userProfile.displayName} (@${userProfile.username})`}
+                    className="rounded-full transition-transform hover:scale-105"
+                  >
+                    <UserAvatar
+                      avatarId={userProfile.avatarId}
+                      avatarDataUrl={userProfile.avatarDataUrl}
+                      avatarGifUrl={userProfile.avatarGifUrl}
+                      decoration={userProfile.avatarDecoration}
+                      displayName={userProfile.displayName}
+                      size="sm"
+                    />
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"

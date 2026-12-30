@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AiringScheduleEntry,
+  AniSkipIntervals,
   AnimeDetail,
   AnimeLookup,
   AppIconId,
@@ -476,4 +477,46 @@ export async function getMinimizeToTray(): Promise<boolean> {
 
 export async function setMinimizeToTray(enabled: boolean): Promise<boolean> {
   return invoke<boolean>("set_minimize_to_tray", { enabled });
+}
+
+export async function fetchAniSkipIntervals(
+  malId: number,
+  episode: number
+): Promise<AniSkipIntervals> {
+  if (!Number.isFinite(malId) || malId <= 0 || !Number.isFinite(episode) || episode <= 0) {
+    return { opening: null, ending: null };
+  }
+  try {
+    return await invoke<AniSkipIntervals>("get_aniskip_intervals", {
+      malId: Math.round(malId),
+      episode,
+    });
+  } catch {
+    // Web / fallback direct call to AniSkip open CORS API
+    try {
+      const epInt = Math.max(1, Math.round(episode));
+      const resp = await fetch(
+        `https://api.aniskip.com/v2/skip-times/${Math.round(malId)}/${epInt}?types=op&types=ed&types=mixed-op&types=mixed-ed&episodeLength=0`
+      );
+      if (!resp.ok) return { opening: null, ending: null };
+      const data = (await resp.json()) as {
+        results?: Array<{ skipType?: string; interval?: { startTime?: number; endTime?: number } }>;
+      };
+      let opening: AniSkipIntervals["opening"] = null;
+      let ending: AniSkipIntervals["ending"] = null;
+      for (const item of data.results || []) {
+        const s = Number(item.interval?.startTime);
+        const e = Number(item.interval?.endTime);
+        if (!Number.isFinite(s) || !Number.isFinite(e) || e - s < 10) continue;
+        if ((item.skipType === "op" || item.skipType === "mixed-op") && !opening) {
+          opening = { start: s, end: e };
+        } else if ((item.skipType === "ed" || item.skipType === "mixed-ed") && !ending) {
+          ending = { start: s, end: e };
+        }
+      }
+      return { opening, ending };
+    } catch {
+      return { opening: null, ending: null };
+    }
+  }
 }

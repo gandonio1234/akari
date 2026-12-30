@@ -1,0 +1,112 @@
+name: Build iOS IPA (AltStore / SideStore)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag to attach Akari-iOS-Unsigned.ipa (e.g. v5.8.0)"
+        required: false
+        default: ""
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Rust + iOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Install frontend dependencies & build dist
+        run: |
+          npm ci
+          npm run build
+
+      - name: Initialize Tauri iOS project
+        run: |
+          npx tauri ios init --ci
+
+      - name: Patch iOS Info.plist for HLS & ATS
+        run: |
+          PLIST="src-tauri/gen/apple/Akari_iOS/Info.plist"
+          if [ -f "$PLIST" ]; then
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PLIST"
+          fi
+
+      - name: Build Rust iOS static library (arm64)
+        working-directory: src-tauri
+        run: |
+          cargo build --release --target aarch64-apple-ios --lib
+
+      - name: Build unsigned Akari.app & package Akari-iOS-Unsigned.ipa
+        run: |
+          set -euo pipefail
+          PROJ=$(find src-tauri/gen/apple -maxdepth 2 -name "*.xcodeproj" | head -n 1)
+          echo "Using Xcode project: $PROJ"
+          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1;next}/^$/{flag=0}flag' | grep -i ios | head -n 1 | xargs)
+          if [ -z "$SCHEME" ]; then
+            SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1;next}/^$/{flag=0}flag' | head -n 1 | xargs)
+          fi
+          echo "Using Scheme: $SCHEME"
+          xcodebuild \
+            -project "$PROJ" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build-ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+          APP_PATH=$(find build-ios/Build/Products/Release-iphoneos -maxdepth 2 -name "*.app" | head -n 1)
+          test -n "$APP_PATH"
+          mkdir -p ipa-stage/Payload
+          cp -R "$APP_PATH" ipa-stage/Payload/
+          (cd ipa-stage && zip -qry "../Akari-iOS-Unsigned.ipa" Payload)
+          ls -lh Akari-iOS-Unsigned.ipa
+          shasum -a 256 Akari-iOS-Unsigned.ipa
+
+      - name: Upload IPA workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Akari-iOS-Unsigned-IPA
+          path: Akari-iOS-Unsigned.ipa
+
+      - name: Attach IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG" ] && [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          fi
+          if [ -n "$TAG" ]; then
+            gh release upload "$TAG" Akari-iOS-Unsigned.ipa --clobber
+          fi

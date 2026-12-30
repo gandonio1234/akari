@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   Award,
   CheckCircle2,
+  Flame,
   Gamepad2,
   ImagePlus,
   Loader2,
@@ -9,6 +10,7 @@ import {
   MailCheck,
   MonitorDown,
   Save,
+  Share2,
   SmilePlus,
   Sparkles,
   Trash2,
@@ -16,6 +18,11 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { computeStreakAndWrapped, pluralDaysRu } from "../utils/watchStreak";
+
+const WrappedCardModal = lazy(() =>
+  import("./WrappedCardModal").then((m) => ({ default: m.WrappedCardModal }))
+);
 import { getMinimizeToTray, setMinimizeToTray } from "../api/tauri";
 import { APP_ICONS, type AppIconId, type UserListItem, type WatchProgress } from "../types/anime";
 import {
@@ -115,6 +122,11 @@ export function ProfileModal({
     profile.bannerUrl || "preset:akari-night"
   );
   const [gifTarget, setGifTarget] = useState<"avatar" | "banner" | null>(null);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
+  const wrappedStats = useMemo(
+    () => computeStreakAndWrapped(watchHistory, userLists),
+    [watchHistory, userLists]
+  );
   const [minimizeToTray, setMinimizeToTrayState] = useState<boolean>(true);
   const isDesktop =
     typeof navigator !== "undefined" &&
@@ -384,44 +396,26 @@ export function ProfileModal({
             </div>
           )}
 
-          {/* Real Watch Stats, Level & Achievements */}
+          {/* Real Watch Streak, Stats, Level, Achievements & PNG Wrapped Card */}
           {(() => {
-            const watchedTitles = Math.max(
-              watchHistory.length,
-              userLists.filter((x) => x.status === "watching" || x.status === "completed").length
-            );
-            const completedCount = userLists.filter((x) => x.status === "completed").length;
-            const totalEpisodes = Math.max(
-              watchHistory.reduce((acc, item) => acc + Math.max(1, Math.floor(item.episode || 1)), 0),
-              userLists.reduce(
-                (acc, item) =>
-                  acc +
-                  (item.status === "completed"
-                    ? Math.max(item.totalEpisodes ?? 12, item.lastKnownEpisode || 0)
-                    : item.lastKnownEpisode || 0),
-                0
-              )
-            );
-            const estHours = Math.round((totalEpisodes * 24) / 60);
-            const xp = totalEpisodes * 15 + completedCount * 80 + userLists.length * 10;
-            const level = Math.max(1, Math.floor(Math.sqrt(xp / 45)) + 1);
-            const currLvlXp = (level - 1) * (level - 1) * 45;
-            const nextLvlXp = level * level * 45;
-            const levelPct = Math.min(
-              100,
-              Math.max(6, Math.round(((xp - currLvlXp) / Math.max(1, nextLvlXp - currLvlXp)) * 100))
-            );
-            const rankTitle =
-              level >= 15
-                ? "Легенда Akari"
-                : level >= 10
-                ? "Отаку"
-                : level >= 5
-                ? "Ценитель"
-                : level >= 2
-                ? "Зритель"
-                : "Новичок";
+            const {
+              currentStreak,
+              bestStreak,
+              watchedToday,
+              last7Days,
+              totalEpisodes,
+              estHours,
+              watchedTitles,
+              completedCount,
+              xp,
+              level,
+              levelPct,
+              rankTitle,
+              topVoiceover,
+              topGenre,
+            } = wrappedStats;
             const badges: string[] = [];
+            if (currentStreak >= 3) badges.push(`Стрик ${pluralDaysRu(currentStreak)}`);
             if (totalEpisodes >= 1) badges.push("Первая серия");
             if (totalEpisodes >= 12) badges.push("Марафонец");
             if (totalEpisodes >= 50) badges.push("50+ серий");
@@ -430,7 +424,54 @@ export function ProfileModal({
             if (customIcons.length > 0 || customAvatars.length > 0) badges.push("Свой стиль");
 
             return (
-              <div className="space-y-2.5 rounded-lg border border-line bg-canvas/60 p-3">
+              <div className="space-y-3 rounded-lg border border-line bg-canvas/60 p-3">
+                {/* Streak Banner */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent/10 px-3 py-2">
+                  <div className="flex items-center gap-2">
+                    <Flame size={18} className="shrink-0 text-accent" />
+                    <div>
+                      <div className="text-xs font-bold text-ink">
+                        {currentStreak > 0
+                          ? `Серия дней: ${pluralDaysRu(currentStreak)} подряд`
+                          : "Стрик не запущен — посмотри 1 серию!"}
+                      </div>
+                      <div className="text-[10px] text-muted">
+                        Рекорд: {pluralDaysRu(Math.max(bestStreak, currentStreak))} ·{" "}
+                        {watchedToday ? "Сегодня засчитано" : "Посмотри сегодня, чтобы продлить"}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setWrappedOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-accent px-2.5 py-1.5 text-[11px] font-bold text-accent-ink hover:bg-accent-strong"
+                  >
+                    <Share2 size={12} />
+                    <span>Карточка итогов (PNG)</span>
+                  </button>
+                </div>
+
+                {/* 7-day flame strip */}
+                <div className="grid grid-cols-7 gap-1">
+                  {last7Days.map((day) => (
+                    <div
+                      key={day.key}
+                      className={`flex flex-col items-center rounded-md border py-1 text-[10px] font-semibold ${
+                        day.active
+                          ? "border-accent/50 bg-accent/15 text-accent"
+                          : day.isToday
+                          ? "border-line bg-elevated/80 text-ink"
+                          : "border-line/60 bg-surface/50 text-muted/70"
+                      }`}
+                    >
+                      <span>{day.label}</span>
+                      <span className="mt-0.5 text-[10px]">
+                        {day.active ? "🔥" : "·"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Award size={15} className="text-accent" />
@@ -460,6 +501,16 @@ export function ProfileModal({
                   <div className="rounded-md bg-elevated/70 px-2 py-1.5">
                     <div className="text-sm font-bold tabular-nums text-ink">{watchedTitles}</div>
                     <div className="text-[10px] text-muted">Тайтлов</div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="truncate rounded-md border border-line/70 bg-surface/60 px-2.5 py-1.5">
+                    <span className="text-[10px] text-muted">Топ озвучка: </span>
+                    <strong className="text-ink">{topVoiceover}</strong>
+                  </div>
+                  <div className="truncate rounded-md border border-line/70 bg-surface/60 px-2.5 py-1.5">
+                    <span className="text-[10px] text-muted">Топ жанр: </span>
+                    <strong className="text-ink">{topGenre}</strong>
                   </div>
                 </div>
                 {badges.length > 0 && (
@@ -1030,6 +1081,22 @@ export function ProfileModal({
           </button>
         </div>
       </div>
+
+      {wrappedOpen && (
+        <Suspense fallback={null}>
+          <WrappedCardModal
+            profile={{
+              ...profile,
+              displayName: displayName || profile.displayName,
+              avatarId,
+              avatarDataUrl,
+            }}
+            stats={wrappedStats}
+            onClose={() => setWrappedOpen(false)}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
