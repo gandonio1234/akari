@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Gamepad2,
+  ImagePlus,
   Loader2,
   LogOut,
   MailCheck,
   Save,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
@@ -18,6 +20,14 @@ import {
   compressAvatarFile,
   type AvatarCategory,
 } from "../cloud/avatars";
+import {
+  addCustomAvatar,
+  compressCustomIconFile,
+  deleteCustomAvatar,
+  loadCustomAvatars,
+  type CustomAppIconItem,
+  type CustomAvatarItem,
+} from "../cloud/customMedia";
 import {
   logoutCloud,
   reloadCurrentUserAndPromote,
@@ -34,7 +44,10 @@ interface ProfileModalProps {
   emailVerified: boolean;
   appVersion: string;
   appIcon: AppIconId;
+  customIcons: CustomAppIconItem[];
   onSelectAppIcon: (iconId: AppIconId) => void;
+  onUploadCustomIcon: (slug: string, label: string, dataUrl: string, pngBytes: number[]) => Promise<void>;
+  onDeleteCustomIcon: (iconId: string) => Promise<void>;
   onOpenDiscordStudio: () => void;
   onClose: () => void;
   onUpdated: (profile: AkariUserProfile) => void;
@@ -48,7 +61,10 @@ export function ProfileModal({
   emailVerified,
   appVersion,
   appIcon,
+  customIcons,
   onSelectAppIcon,
+  onUploadCustomIcon,
+  onDeleteCustomIcon,
   onOpenDiscordStudio,
   onClose,
   onUpdated,
@@ -58,18 +74,32 @@ export function ProfileModal({
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [bio, setBio] = useState(profile.bio || "");
   const [avatarId, setAvatarId] = useState(profile.avatarId || "anime-gojo");
-  const [avatarTab, setAvatarTab] = useState<AvatarCategory>(() => {
+  const [avatarTab, setAvatarTab] = useState<AvatarCategory | "custom">(() => {
+    if (profile.avatarDataUrl) return "custom";
     const found = PRESET_AVATARS.find((p) => p.id === profile.avatarId);
     return found?.category ?? "anime";
   });
   const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(
     profile.avatarDataUrl || null
   );
+  const [customAvatars, setCustomAvatars] = useState<CustomAvatarItem[]>(() => {
+    const existing = loadCustomAvatars();
+    if (
+      profile.avatarDataUrl &&
+      profile.avatarDataUrl.startsWith("data:image/") &&
+      !existing.some((x) => x.dataUrl === profile.avatarDataUrl)
+    ) {
+      return addCustomAvatar(profile.avatarDataUrl, "Текущее фото");
+    }
+    return existing;
+  });
+  const [uploadingIcon, setUploadingIcon] = useState(false);
   const [saving, setSaving] = useState(false);
   const [checkingVerify, setCheckingVerify] = useState(false);
   const [resendingVerify, setResendingVerify] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
+  const iconFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -83,12 +113,39 @@ export function ProfileModal({
     if (!file) return;
     try {
       const compressed = await compressAvatarFile(file);
+      const label = file.name.replace(/\.[^.]+$/, "").trim().slice(0, 20) || undefined;
+      const nextList = addCustomAvatar(compressed, label);
+      setCustomAvatars(nextList);
       setAvatarDataUrl(compressed);
-      onNotify("Аватарка подготовлена — нажмите «Сохранить».");
+      setAvatarTab("custom");
+      onNotify("Аватарка сохранена в «Мои фото» — нажмите «Сохранить» для профиля.");
     } catch (e) {
       onNotify(String(e), "error");
     } finally {
       if (fileRef.current) fileRef.current.value = "";
+    }
+  }
+
+  function handleDeleteSavedAvatar(item: CustomAvatarItem) {
+    const nextList = deleteCustomAvatar(item.id);
+    setCustomAvatars(nextList);
+    if (avatarDataUrl === item.dataUrl) {
+      setAvatarDataUrl(null);
+    }
+    onNotify("Аватарка удалена из сохранённых.");
+  }
+
+  async function handleCustomIconPick(file: File | undefined) {
+    if (!file) return;
+    setUploadingIcon(true);
+    try {
+      const { slug, label, dataUrl, pngBytes } = await compressCustomIconFile(file);
+      await onUploadCustomIcon(slug, label, dataUrl, pngBytes);
+    } catch (e) {
+      onNotify(String(e), "error");
+    } finally {
+      setUploadingIcon(false);
+      if (iconFileRef.current) iconFileRef.current.value = "";
     }
   }
 
@@ -319,6 +376,13 @@ export function ProfileModal({
                     { id: "anime", label: "Аниме" },
                     { id: "tv", label: "Сериалы" },
                     { id: "symbol", label: "Символы" },
+                    {
+                      id: "custom",
+                      label:
+                        customAvatars.length > 0
+                          ? `Мои (${customAvatars.length})`
+                          : "Мои фото",
+                    },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -336,58 +400,223 @@ export function ProfileModal({
                 ))}
               </div>
 
-              <div className="grid max-h-44 grid-cols-5 gap-2 overflow-y-auto pr-1 sm:grid-cols-6">
-                {PRESET_AVATARS.filter((av) => av.category === avatarTab).map((av) => (
-                  <button
-                    key={av.id}
-                    type="button"
-                    title={av.label}
-                    onClick={() => {
-                      setAvatarId(av.id);
-                      setAvatarDataUrl(null);
-                    }}
-                    className={`flex flex-col items-center gap-1 rounded-lg p-1 transition-all ${
-                      !avatarDataUrl && avatarId === av.id
-                        ? "bg-accent/15 ring-2 ring-accent"
-                        : "opacity-80 hover:bg-elevated hover:opacity-100"
-                    }`}
-                  >
-                    <UserAvatar avatarId={av.id} size="sm" />
-                    <span className="max-w-full truncate text-[9px] text-muted">
-                      {av.label}
-                    </span>
-                  </button>
-                ))}
-              </div>
+              {avatarTab === "custom" ? (
+                <div className="space-y-2">
+                  {customAvatars.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => fileRef.current?.click()}
+                      className="flex w-full flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-line bg-canvas/60 py-6 text-center text-xs text-muted transition-colors hover:border-accent hover:text-ink"
+                    >
+                      <ImagePlus size={20} className="text-accent" />
+                      <span>Загрузите свою аватарку — она останется здесь, пока не удалите</span>
+                    </button>
+                  ) : (
+                    <div className="grid max-h-44 grid-cols-4 gap-2 overflow-y-auto pr-1 sm:grid-cols-5">
+                      {customAvatars.map((item) => {
+                        const active = avatarDataUrl === item.dataUrl;
+                        return (
+                          <div
+                            key={item.id}
+                            className={`group relative flex flex-col items-center gap-1 rounded-lg p-1.5 transition-all ${
+                              active
+                                ? "bg-accent/15 ring-2 ring-accent"
+                                : "bg-canvas/60 hover:bg-elevated"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setAvatarDataUrl(item.dataUrl)}
+                              className="flex flex-col items-center gap-1"
+                              title={item.label}
+                            >
+                              <img
+                                src={item.dataUrl}
+                                alt={item.label}
+                                className="h-10 w-10 rounded-full border border-line object-cover"
+                              />
+                              <span className="max-w-[58px] truncate text-[9px] text-muted">
+                                {item.label}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              title="Удалить аватарку"
+                              aria-label="Удалить аватарку"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteSavedAvatar(item);
+                              }}
+                              className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full border border-line bg-surface text-muted opacity-90 hover:border-rosewarn hover:text-rosewarn"
+                            >
+                              <Trash2 size={9} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => fileRef.current?.click()}
+                        className="flex flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line bg-canvas/50 p-1.5 text-muted hover:border-accent hover:text-accent"
+                        title="Добавить ещё фото"
+                      >
+                        <ImagePlus size={18} />
+                        <span className="text-[9px]">Ещё</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="grid max-h-44 grid-cols-5 gap-2 overflow-y-auto pr-1 sm:grid-cols-6">
+                  {PRESET_AVATARS.filter((av) => av.category === avatarTab).map((av) => (
+                    <button
+                      key={av.id}
+                      type="button"
+                      title={av.label}
+                      onClick={() => {
+                        setAvatarId(av.id);
+                        setAvatarDataUrl(null);
+                      }}
+                      className={`flex flex-col items-center gap-1 rounded-lg p-1 transition-all ${
+                        !avatarDataUrl && avatarId === av.id
+                          ? "bg-accent/15 ring-2 ring-accent"
+                          : "opacity-80 hover:bg-elevated hover:opacity-100"
+                      }`}
+                    >
+                      <UserAvatar avatarId={av.id} size="sm" />
+                      <span className="max-w-full truncate text-[9px] text-muted">
+                        {av.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
-            {/* Custom App Icon Switcher (Desktop taskbar + Android launcher + in-app logo) */}
-            <div className="space-y-2 border-t border-line pt-3">
-              <div className="flex items-center justify-between">
+            {/* Custom App Icon Switcher (12 Built-in + Persistent User Uploads) */}
+            <div className="space-y-2.5 border-t border-line pt-3">
+              <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted">
                   <Sparkles size={12} className="text-accent" />
                   <span>Иконка приложения Akari</span>
                 </span>
-                <span className="text-[10px] text-muted">ПК и Android</span>
+                <button
+                  type="button"
+                  disabled={uploadingIcon}
+                  onClick={() => iconFileRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded border border-line bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink hover:border-accent disabled:opacity-50"
+                >
+                  {uploadingIcon ? (
+                    <Loader2 size={11} className="animate-spin text-accent" />
+                  ) : (
+                    <Upload size={11} className="text-accent" />
+                  )}
+                  <span>Своя иконка</span>
+                </button>
+                <input
+                  ref={iconFileRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => void handleCustomIconPick(e.target.files?.[0])}
+                />
               </div>
-              <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-                {APP_ICONS.map((ic) => (
-                  <button
-                    key={ic.id}
-                    type="button"
-                    onClick={() => onSelectAppIcon(ic.id)}
-                    className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-colors ${
-                      appIcon === ic.id
-                        ? "border-accent bg-accent/15"
-                        : "border-line bg-canvas/70 opacity-80 hover:border-accent/50 hover:opacity-100"
-                    }`}
-                  >
-                    <img src={ic.src} alt={ic.label} className="h-8 w-8 rounded-md" />
-                    <span className="max-w-full truncate text-[9px] text-ink">
-                      {ic.label}
-                    </span>
-                  </button>
-                ))}
+
+              {customIcons.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-[10px] text-muted">
+                    Мои загруженные иконки (хранятся пока не удалите)
+                  </p>
+                  <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+                    {customIcons.map((ci) => {
+                      const active = appIcon === ci.id;
+                      return (
+                        <div
+                          key={ci.id}
+                          className={`relative flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-colors ${
+                            active
+                              ? "border-accent bg-accent/15"
+                              : "border-line bg-canvas/70 hover:border-accent/50"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectAppIcon(ci.id as AppIconId)}
+                            className="flex flex-col items-center gap-1"
+                            title={ci.label}
+                          >
+                            <img
+                              src={ci.dataUrl}
+                              alt={ci.label}
+                              className="h-8 w-8 rounded-md object-cover"
+                            />
+                            <span className="max-w-[52px] truncate text-[9px] text-ink">
+                              {ci.label}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            title="Удалить иконку"
+                            aria-label="Удалить иконку"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onDeleteCustomIcon(ci.id);
+                            }}
+                            className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full border border-line bg-surface text-muted hover:border-rosewarn hover:text-rosewarn"
+                          >
+                            <Trash2 size={9} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <p className="text-[10px] text-muted">С персонажами (ПК и Android)</p>
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                  {APP_ICONS.filter((ic) => ic.group === "character").map((ic) => (
+                    <button
+                      key={ic.id}
+                      type="button"
+                      onClick={() => onSelectAppIcon(ic.id)}
+                      className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-colors ${
+                        appIcon === ic.id
+                          ? "border-accent bg-accent/15"
+                          : "border-line bg-canvas/70 opacity-85 hover:border-accent/50 hover:opacity-100"
+                      }`}
+                    >
+                      <img src={ic.src} alt={ic.label} className="h-8 w-8 rounded-md object-cover" />
+                      <span className="max-w-full truncate text-[9px] text-ink">
+                        {ic.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-[10px] text-muted">Минимализм (ПК и Android)</p>
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                  {APP_ICONS.filter((ic) => ic.group === "symbol").map((ic) => (
+                    <button
+                      key={ic.id}
+                      type="button"
+                      onClick={() => onSelectAppIcon(ic.id)}
+                      className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-colors ${
+                        appIcon === ic.id
+                          ? "border-accent bg-accent/15"
+                          : "border-line bg-canvas/70 opacity-85 hover:border-accent/50 hover:opacity-100"
+                      }`}
+                    >
+                      <img src={ic.src} alt={ic.label} className="h-8 w-8 rounded-md" />
+                      <span className="max-w-full truncate text-[9px] text-ink">
+                        {ic.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 

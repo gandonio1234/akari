@@ -1,6 +1,6 @@
 [package]
 name = "anime-launcher"
-version = "5.3.0"
+version = "5.4.0"
 description = "Akari — ad-free cross-platform anime catalog & cinema player (Rust, Tauri 2, AniList, Shikimori, AniLibria, AnimeVost, AnimeLib)"
 authors = ["Akari Contributors"]
 edition = "2021"

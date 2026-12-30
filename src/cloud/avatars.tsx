@@ -31,6 +31,16 @@ export const PRESET_AVATARS: PresetAvatar[] = [
   { id: "anime-denji", label: "Дэндзи", category: "anime", bg: "#24180F", accent: "#F59E0B", glyph: "鋸", src: "/avatars/anime-denji.jpg" },
   { id: "anime-killua", label: "Киллуа", category: "anime", bg: "#111A29", accent: "#38BDF8", glyph: "奇", src: "/avatars/anime-killua.jpg" },
   { id: "anime-zerotwo", label: "Zero Two", category: "anime", bg: "#261522", accent: "#FB7185", glyph: "02", src: "/avatars/anime-zerotwo.jpg" },
+  { id: "anime-frieren", label: "Фрирен", category: "anime", bg: "#0F172A", accent: "#93C5FD", glyph: "葬", src: "/avatars/anime-frieren.jpg" },
+  { id: "anime-sukuna", label: "Сукуна", category: "anime", bg: "#1F0D12", accent: "#F43F5E", glyph: "宿", src: "/avatars/anime-sukuna.jpg" },
+  { id: "anime-jinwoo", label: "Джин-Ву", category: "anime", bg: "#101228", accent: "#818CF8", glyph: "影", src: "/avatars/anime-jinwoo.jpg" },
+  { id: "anime-saitama", label: "Сайтама", category: "anime", bg: "#231B0E", accent: "#FACC15", glyph: "拳", src: "/avatars/anime-saitama.jpg" },
+  { id: "anime-lelouch", label: "Лелуш", category: "anime", bg: "#171124", accent: "#C084FC", glyph: "零", src: "/avatars/anime-lelouch.jpg" },
+  { id: "anime-guts", label: "Гатс", category: "anime", bg: "#181414", accent: "#DC2626", glyph: "剣", src: "/avatars/anime-guts.jpg" },
+  { id: "anime-zoro", label: "Зоро", category: "anime", bg: "#0E1F18", accent: "#34D399", glyph: "斬", src: "/avatars/anime-zoro.jpg" },
+  { id: "anime-power", label: "Пауэр", category: "anime", bg: "#26121A", accent: "#FB7185", glyph: "血", src: "/avatars/anime-power.jpg" },
+  { id: "anime-rem", label: "Рем", category: "anime", bg: "#0F1C2E", accent: "#60A5FA", glyph: "藍", src: "/avatars/anime-rem.jpg" },
+  { id: "anime-dio", label: "Дио", category: "anime", bg: "#231E0C", accent: "#EAB308", glyph: "時", src: "/avatars/anime-dio.jpg" },
 
   // Popular TV series
   { id: "tv-breaking-bad", label: "Breaking Bad", category: "tv", bg: "#1A1C11", accent: "#EAB308", glyph: "Br", src: "/avatars/tv-breaking-bad.jpg" },
@@ -41,6 +51,10 @@ export const PRESET_AVATARS: PresetAvatar[] = [
   { id: "tv-stranger-things", label: "Stranger Things", category: "tv", bg: "#1F1013", accent: "#FB7185", glyph: "ST", src: "/avatars/tv-stranger-things.jpg" },
   { id: "tv-wednesday", label: "Wednesday", category: "tv", bg: "#15151B", accent: "#94A3B8", glyph: "W", src: "/avatars/tv-wednesday.jpg" },
   { id: "tv-got", label: "Game of Thrones", category: "tv", bg: "#121822", accent: "#60A5FA", glyph: "GT", src: "/avatars/tv-got.jpg" },
+  { id: "tv-squid-game", label: "Squid Game", category: "tv", bg: "#1E1118", accent: "#F43F5E", glyph: "SG", src: "/avatars/tv-squid-game.jpg" },
+  { id: "tv-fallout", label: "Fallout", category: "tv", bg: "#171C12", accent: "#FACC15", glyph: "FO", src: "/avatars/tv-fallout.jpg" },
+  { id: "tv-arcane", label: "Arcane", category: "tv", bg: "#131728", accent: "#38BDF8", glyph: "AR", src: "/avatars/tv-arcane.jpg" },
+  { id: "tv-sherlock", label: "Sherlock", category: "tv", bg: "#141820", accent: "#94A3B8", glyph: "SH", src: "/avatars/tv-sherlock.jpg" },
 
   // Classic kanji / minimalist symbol avatars (kept for backwards compatibility!)
   { id: "akari-moon", label: "Акари", category: "symbol", bg: "#141822", accent: "#F5B74B", glyph: "月" },

@@ -67,19 +67,82 @@ fn embedded_app_icon_bytes(icon_id: &str) -> &'static [u8] {
         "emerald" => include_bytes!("../icons/variants/icon-emerald.png"),
         "sakura" => include_bytes!("../icons/variants/icon-sakura.png"),
         "obsidian" => include_bytes!("../icons/variants/icon-obsidian.png"),
+        "frieren" => include_bytes!("../icons/variants/icon-frieren.png"),
+        "sukuna" => include_bytes!("../icons/variants/icon-sukuna.png"),
+        "jinwoo" => include_bytes!("../icons/variants/icon-jinwoo.png"),
+        "makima" => include_bytes!("../icons/variants/icon-makima.png"),
+        "luffy" => include_bytes!("../icons/variants/icon-luffy.png"),
+        "zerotwo" => include_bytes!("../icons/variants/icon-zerotwo.png"),
         _ => include_bytes!("../icons/variants/icon-classic.png"),
     }
 }
 
-fn normalize_icon_id(icon_id: &str) -> &'static str {
-    match icon_id.trim().to_lowercase().as_str() {
+fn sanitize_custom_icon_slug(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn normalize_icon_id(icon_id: &str) -> String {
+    let trimmed = icon_id.trim().to_lowercase();
+    if let Some(rest) = trimmed.strip_prefix("custom:") {
+        if let Some(slug) = sanitize_custom_icon_slug(rest) {
+            return format!("custom:{slug}");
+        }
+        return "classic".to_string();
+    }
+    match trimmed.as_str() {
         "kaneki" => "kaneki",
         "gojo" => "gojo",
         "emerald" => "emerald",
         "sakura" => "sakura",
         "obsidian" => "obsidian",
+        "frieren" => "frieren",
+        "sukuna" => "sukuna",
+        "jinwoo" => "jinwoo",
+        "makima" => "makima",
+        "luffy" => "luffy",
+        "zerotwo" => "zerotwo",
         _ => "classic",
     }
+    .to_string()
+}
+
+fn validate_custom_png_bytes(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 32 {
+        return Err("Файл иконки слишком маленький или повреждён.".into());
+    }
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err("Файл иконки слишком большой (максимум 2 МБ).".into());
+    }
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Err("Иконка должна быть в формате PNG.".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn load_desktop_icon_bytes(data_dir: &std::path::Path, icon_id: &str) -> Vec<u8> {
+    if let Some(slug) = icon_id.strip_prefix("custom:") {
+        if let Some(clean) = sanitize_custom_icon_slug(slug) {
+            let path = data_dir.join("custom_icons").join(format!("{clean}.png"));
+            if let Ok(bytes) = std::fs::read(&path) {
+                if validate_custom_png_bytes(&bytes).is_ok() {
+                    return bytes;
+                }
+            }
+        }
+    }
+    embedded_app_icon_bytes(icon_id).to_vec()
 }
 
 #[tauri::command]
@@ -826,7 +889,7 @@ fn cancel_google_browser_sign_in(state: State<'_, AppState>) {
 fn get_app_icon(state: State<'_, AppState>) -> Result<String, String> {
     let p = state.data_dir.join("app_icon.txt");
     let raw = std::fs::read_to_string(p).unwrap_or_else(|_| "classic".into());
-    Ok(normalize_icon_id(&raw).to_string())
+    Ok(normalize_icon_id(&raw))
 }
 
 #[tauri::command]
@@ -838,12 +901,12 @@ fn set_app_icon(
     let norm = normalize_icon_id(&icon_id);
     std::fs::create_dir_all(&state.data_dir)
         .map_err(|e| format!("Не удалось создать папку настроек: {e}"))?;
-    std::fs::write(state.data_dir.join("app_icon.txt"), norm)
+    std::fs::write(state.data_dir.join("app_icon.txt"), &norm)
         .map_err(|e| format!("Не удалось сохранить выбранную иконку: {e}"))?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let bytes = embedded_app_icon_bytes(norm);
-        if let Ok(img) = tauri::image::Image::from_bytes(bytes) {
+        let bytes = load_desktop_icon_bytes(&state.data_dir, &norm);
+        if let Ok(img) = tauri::image::Image::from_bytes(&bytes) {
             let _ = window.set_icon(img);
         }
     }
@@ -851,7 +914,72 @@ fn set_app_icon(
     {
         let _ = window;
     }
-    Ok(norm.to_string())
+    Ok(norm)
+}
+
+#[tauri::command]
+fn set_custom_app_icon(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    custom_id: String,
+    png_bytes: Vec<u8>,
+) -> Result<String, String> {
+    validate_custom_png_bytes(&png_bytes)?;
+    let slug = sanitize_custom_icon_slug(&custom_id)
+        .ok_or_else(|| "Некорректный идентификатор пользовательской иконки.".to_string())?;
+    let icons_dir = state.data_dir.join("custom_icons");
+    std::fs::create_dir_all(&icons_dir)
+        .map_err(|e| format!("Не удалось создать папку custom_icons: {e}"))?;
+    let file_path = icons_dir.join(format!("{slug}.png"));
+    std::fs::write(&file_path, &png_bytes)
+        .map_err(|e| format!("Не удалось сохранить пользовательскую иконку: {e}"))?;
+    let full_id = format!("custom:{slug}");
+    std::fs::write(state.data_dir.join("app_icon.txt"), &full_id)
+        .map_err(|e| format!("Не удалось сохранить активную иконку: {e}"))?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Ok(img) = tauri::image::Image::from_bytes(&png_bytes) {
+            let _ = window.set_icon(img);
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = window;
+    }
+    Ok(full_id)
+}
+
+#[tauri::command]
+fn delete_custom_app_icon(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    custom_id: String,
+) -> Result<String, String> {
+    let slug = sanitize_custom_icon_slug(custom_id.strip_prefix("custom:").unwrap_or(&custom_id))
+        .ok_or_else(|| "Некорректный идентификатор иконки.".to_string())?;
+    let file_path = state.data_dir.join("custom_icons").join(format!("{slug}.png"));
+    let _ = std::fs::remove_file(file_path);
+
+    let active_path = state.data_dir.join("app_icon.txt");
+    let current = std::fs::read_to_string(&active_path)
+        .map(|s| normalize_icon_id(&s))
+        .unwrap_or_else(|_| "classic".into());
+    if current == format!("custom:{slug}") {
+        let _ = std::fs::write(&active_path, "classic");
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let bytes = embedded_app_icon_bytes("classic");
+            if let Ok(img) = tauri::image::Image::from_bytes(bytes) {
+                let _ = window.set_icon(img);
+            }
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let _ = window;
+        }
+        return Ok("classic".to_string());
+    }
+    Ok(current)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -957,9 +1085,8 @@ pub fn run() {
                     let norm = normalize_icon_id(&saved_icon);
                     if norm != "classic" {
                         if let Some(win) = app.get_webview_window("main") {
-                            if let Ok(img) =
-                                tauri::image::Image::from_bytes(embedded_app_icon_bytes(norm))
-                            {
+                            let bytes = load_desktop_icon_bytes(&data_dir, &norm);
+                            if let Ok(img) = tauri::image::Image::from_bytes(&bytes) {
                                 let _ = win.set_icon(img);
                             }
                         }
@@ -1039,9 +1166,34 @@ pub fn run() {
             clear_discord_presence,
             get_app_icon,
             set_app_icon,
+            set_custom_app_icon,
+            delete_custom_app_icon,
             start_google_browser_sign_in,
             cancel_google_browser_sign_in,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Akari");
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_builtin_and_custom_icon_ids_safely() {
+        assert_eq!(normalize_icon_id("frieren"), "frieren");
+        assert_eq!(normalize_icon_id("SUKUNA"), "sukuna");
+        assert_eq!(normalize_icon_id("custom:My_Icon-01"), "custom:my_icon-01");
+        assert_eq!(normalize_icon_id("custom:../../etc/passwd"), "custom:etcpasswd");
+        assert_eq!(normalize_icon_id("custom:!!!"), "classic");
+        assert_eq!(normalize_icon_id("unknown"), "classic");
+    }
+
+    #[test]
+    fn validates_png_magic_and_bounds() {
+        assert!(validate_custom_png_bytes(b"not a png").is_err());
+        let mut fake_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        fake_png.extend_from_slice(&[0u8; 64]);
+        assert!(validate_custom_png_bytes(&fake_png).is_ok());
+    }
 }

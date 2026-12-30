@@ -511,15 +511,41 @@ export interface DiscordRpcStatus {
   lastUpdatedAt: number;
 }
 
-export type AppIconId = "classic" | "kaneki" | "gojo" | "emerald" | "sakura" | "obsidian";
+export type BuiltInAppIconId =
+  | "classic"
+  | "kaneki"
+  | "gojo"
+  | "emerald"
+  | "sakura"
+  | "obsidian"
+  | "frieren"
+  | "sukuna"
+  | "jinwoo"
+  | "makima"
+  | "luffy"
+  | "zerotwo";
 
-export const APP_ICONS: { id: AppIconId; label: string; src: string; accent: string }[] = [
-  { id: "classic", label: "Akari Gold", src: "/icons/icon-classic.svg", accent: "#EEAC48" },
-  { id: "kaneki", label: "Канеки", src: "/icons/icon-kaneki.svg", accent: "#EF4444" },
-  { id: "gojo", label: "Годжо", src: "/icons/icon-gojo.svg", accent: "#60A5FA" },
-  { id: "emerald", label: "Изумруд", src: "/icons/icon-emerald.svg", accent: "#34D399" },
-  { id: "sakura", label: "Сакура", src: "/icons/icon-sakura.svg", accent: "#F472B6" },
-  { id: "obsidian", label: "Обсидиан", src: "/icons/icon-obsidian.svg", accent: "#E2E8F0" },
+export type AppIconId = BuiltInAppIconId | `custom:${string}`;
+
+export const APP_ICONS: {
+  id: BuiltInAppIconId;
+  label: string;
+  src: string;
+  accent: string;
+  group: "symbol" | "character";
+}[] = [
+  { id: "classic", label: "Akari Gold", src: "/icons/icon-classic.svg", accent: "#EEAC48", group: "symbol" },
+  { id: "kaneki", label: "Канеки", src: "/icons/icon-kaneki.svg", accent: "#EF4444", group: "symbol" },
+  { id: "gojo", label: "Годжо", src: "/icons/icon-gojo.svg", accent: "#60A5FA", group: "symbol" },
+  { id: "emerald", label: "Изумруд", src: "/icons/icon-emerald.svg", accent: "#34D399", group: "symbol" },
+  { id: "sakura", label: "Сакура", src: "/icons/icon-sakura.svg", accent: "#F472B6", group: "symbol" },
+  { id: "obsidian", label: "Обсидиан", src: "/icons/icon-obsidian.svg", accent: "#E2E8F0", group: "symbol" },
+  { id: "frieren", label: "Фрирен", src: "/icons/icon-frieren.png", accent: "#93C5FD", group: "character" },
+  { id: "sukuna", label: "Сукуна", src: "/icons/icon-sukuna.png", accent: "#F43F5E", group: "character" },
+  { id: "jinwoo", label: "Джин-Ву", src: "/icons/icon-jinwoo.png", accent: "#818CF8", group: "character" },
+  { id: "makima", label: "Макима", src: "/icons/icon-makima.png", accent: "#FB7185", group: "character" },
+  { id: "luffy", label: "Луффи", src: "/icons/icon-luffy.png", accent: "#FBBF24", group: "character" },
+  { id: "zerotwo", label: "Zero Two", src: "/icons/icon-zerotwo.png", accent: "#F472B6", group: "character" },
 ];
 
 export function pickDisplayTitle(

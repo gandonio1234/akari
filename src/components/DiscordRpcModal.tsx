@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  BookmarkPlus,
   CheckCircle2,
   ExternalLink,
   Gamepad2,
@@ -19,6 +20,12 @@ import {
   saveDiscordRpcConfig,
 } from "../api/tauri";
 import { PRESET_AVATARS } from "../cloud/avatars";
+import {
+  deleteCustomDiscordPreset,
+  loadCustomDiscordPresets,
+  saveCustomDiscordPreset,
+  type CustomDiscordPreset,
+} from "../cloud/customMedia";
 import { APP_ICONS, type DiscordRpcConfig, type DiscordRpcStatus } from "../types/anime";
 
 const CDN_AVATARS_BASE = "https://akari-anime-cloud.web.app/avatars";
@@ -51,7 +58,7 @@ function makeDefaultCfg(appVersion: string): DiscordRpcConfig {
 
 export function DiscordRpcModal({
   isCreator,
-  appVersion = "5.3.0",
+  appVersion = "5.4.0",
   onClose,
   onConfigSaved,
   onNotify,
@@ -65,6 +72,11 @@ export function DiscordRpcModal({
   const [guideOpen, setGuideOpen] = useState(false);
   const [smallImgBroken, setSmallImgBroken] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [customPresets, setCustomPresets] = useState<CustomDiscordPreset[]>(() =>
+    loadCustomDiscordPresets()
+  );
+  const [newPresetName, setNewPresetName] = useState("");
+  const [addingPreset, setAddingPreset] = useState(false);
 
   useEffect(() => {
     setSmallImgBroken(false);
@@ -112,7 +124,7 @@ export function DiscordRpcModal({
         smallText: `Akari v${appVersion}`,
         showTimer: true,
         buttonLabel: "Скачать Akari",
-        buttonUrl: "https://github.com/gandonio1234/akari",
+        buttonUrl: "https://akari-anime-cloud.web.app",
       },
     },
     {
@@ -130,18 +142,162 @@ export function DiscordRpcModal({
       },
     },
     {
-      id: "online-chill",
-      label: "В сети · Свободен",
+      id: "frieren-journey",
+      label: "Фрирен · Онгоинги 1080p",
+      patch: {
+        enabled: true,
+        mode: "custom",
+        activityType: 3,
+        details: "Провожающая в последний путь",
+        state: "Фрирен · 1080p HD без рекламы",
+        largeImage: `${CDN_AVATARS_BASE}/anime-frieren.jpg`,
+        largeText: "Фрирен · Akari",
+        smallImage: `${CDN_AVATARS_BASE}/icon-frieren.png`,
+        smallText: "Full HD",
+        showTimer: true,
+        buttonLabel: "Скачать Akari",
+        buttonUrl: "https://akari-anime-cloud.web.app",
+      },
+    },
+    {
+      id: "gojo-infinity",
+      label: "Годжо · Бесконечность",
       patch: {
         enabled: true,
         mode: "custom",
         activityType: 0,
-        details: "В сети",
-        state: "Залетай смотреть аниме",
+        details: "В сети · Бесконечность",
+        state: "Залетай смотреть аниме в Akari",
         largeImage: `${CDN_AVATARS_BASE}/anime-gojo.jpg`,
-        largeText: "Akari",
+        largeText: "Сатору Годжо",
         smallImage: `${CDN_AVATARS_BASE}/icon-gojo.png`,
         smallText: "Онлайн",
+        showTimer: true,
+        buttonLabel: "Скачать Akari",
+        buttonUrl: "https://akari-anime-cloud.web.app",
+      },
+    },
+    {
+      id: "sukuna-night",
+      label: "Сукуна · Ночной марафон",
+      patch: {
+        enabled: true,
+        mode: "custom",
+        activityType: 3,
+        details: "Ночной марафон аниме",
+        state: "Рёмен Сукуна · Не беспокоить",
+        largeImage: `${CDN_AVATARS_BASE}/anime-sukuna.jpg`,
+        largeText: "Сукуна · Akari",
+        smallImage: `${CDN_AVATARS_BASE}/icon-sukuna.png`,
+        smallText: "Марафон",
+        showTimer: true,
+        buttonLabel: "",
+        buttonUrl: "",
+      },
+    },
+    {
+      id: "jinwoo-solo",
+      label: "Джин-Ву · Поднятие уровня",
+      patch: {
+        enabled: true,
+        mode: "custom",
+        activityType: 0,
+        details: "Поднятие уровня в одиночку",
+        state: "Сон Джин-Ву · В сети",
+        largeImage: `${CDN_AVATARS_BASE}/anime-jinwoo.jpg`,
+        largeText: "Сон Джин-Ву",
+        smallImage: `${CDN_AVATARS_BASE}/icon-jinwoo.png`,
+        smallText: `Akari v${appVersion}`,
+        showTimer: true,
+        buttonLabel: "Скачать Akari",
+        buttonUrl: "https://akari-anime-cloud.web.app",
+      },
+    },
+    {
+      id: "makima-manga",
+      label: "Макима · Читаю мангу",
+      patch: {
+        enabled: true,
+        mode: "custom",
+        activityType: 3,
+        details: "Читаю мангу в Akari",
+        state: "Макима · Тихий вечер",
+        largeImage: `${CDN_AVATARS_BASE}/anime-makima.jpg`,
+        largeText: "Макима · Манга",
+        smallImage: `${CDN_AVATARS_BASE}/icon-makima.png`,
+        smallText: "Манга",
+        showTimer: true,
+        buttonLabel: "",
+        buttonUrl: "",
+      },
+    },
+    {
+      id: "luffy-together",
+      label: "Луффи · Вместе с друзьями",
+      patch: {
+        enabled: true,
+        mode: "custom",
+        activityType: 3,
+        details: "Комната «Смотреть вместе»",
+        state: "Луффи · Заходи в голос!",
+        largeImage: `${CDN_AVATARS_BASE}/anime-luffy.jpg`,
+        largeText: "Вместе в Akari",
+        smallImage: `${CDN_AVATARS_BASE}/icon-luffy.png`,
+        smallText: "1080p HD",
+        showTimer: true,
+        buttonLabel: "Скачать Akari",
+        buttonUrl: "https://akari-anime-cloud.web.app",
+      },
+    },
+    {
+      id: "zerotwo-chill",
+      label: "Zero Two · Чилл и OST",
+      patch: {
+        enabled: true,
+        mode: "custom",
+        activityType: 2,
+        details: "Аниме OST & Lo-Fi",
+        state: "Zero Two · На расслабоне",
+        largeImage: `${CDN_AVATARS_BASE}/anime-zerotwo.jpg`,
+        largeText: "Zero Two",
+        smallImage: `${CDN_AVATARS_BASE}/icon-zerotwo.png`,
+        smallText: "Чилл",
+        showTimer: true,
+        buttonLabel: "",
+        buttonUrl: "",
+      },
+    },
+    {
+      id: "itachi-stealth",
+      label: "Итачи · Тихий режим",
+      patch: {
+        enabled: true,
+        mode: "custom",
+        activityType: 0,
+        details: "В тени · Akari",
+        state: "Итачи Учиха · Без лишнего шума",
+        largeImage: `${CDN_AVATARS_BASE}/anime-itachi.jpg`,
+        largeText: "Итачи",
+        smallImage: `${CDN_AVATARS_BASE}/icon-kaneki.png`,
+        smallText: "Ночь",
+        showTimer: true,
+        buttonLabel: "",
+        buttonUrl: "",
+      },
+    },
+    {
+      id: "guts-cinema",
+      label: "Гатс · Кино и сериалы",
+      patch: {
+        enabled: true,
+        mode: "custom",
+        activityType: 3,
+        details: "Смотрю сериалы в Akari",
+        state: "Гатс · Кинозал без рекламы",
+        largeImage: `${CDN_AVATARS_BASE}/anime-guts.jpg`,
+        largeText: "Гатс · Кино",
+        smallImage: `${CDN_AVATARS_BASE}/icon-obsidian.png`,
+        smallText: "Кинозал",
         showTimer: true,
         buttonLabel: "",
         buttonUrl: "",
@@ -149,7 +305,7 @@ export function DiscordRpcModal({
     },
     {
       id: "dev-work",
-      label: "Разработка / Занят",
+      label: "L · Разработка / Занят",
       patch: {
         enabled: true,
         mode: "custom",
@@ -357,11 +513,87 @@ export function DiscordRpcModal({
               </div>
             </div>
 
-            {/* 1-Click Presets */}
-            <div>
-              <p className="mb-1.5 text-[11px] font-medium text-muted">
-                Быстрые пресеты
-              </p>
+            {/* 1-Click Presets + User's Saved Custom Activities */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-medium text-muted">
+                  Активности с персонажами ({presets.length})
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setAddingPreset((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2 py-1 text-[11px] font-medium text-accent hover:border-accent"
+                >
+                  <BookmarkPlus size={12} />
+                  <span>Сохранить свой пресет</span>
+                </button>
+              </div>
+
+              {addingPreset && (
+                <div className="flex items-center gap-1.5 rounded-lg border border-accent/40 bg-canvas p-2">
+                  <input
+                    type="text"
+                    maxLength={32}
+                    value={newPresetName}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    placeholder="Название активности (напр. Фрирен вечером)"
+                    className="flex-1 rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = saveCustomDiscordPreset(
+                        newPresetName || cfg.details || "Мой статус",
+                        cfg
+                      );
+                      setCustomPresets(next);
+                      setNewPresetName("");
+                      setAddingPreset(false);
+                      onNotify("Своя активность сохранена — останется здесь пока не удалите!");
+                    }}
+                    className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+                  >
+                    Сохранить
+                  </button>
+                </div>
+              )}
+
+              {customPresets.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-[10px] text-accent">Мои сохранённые активности</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {customPresets.map((cp) => (
+                      <div
+                        key={cp.id}
+                        className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-1 text-xs text-ink"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCfg((prev) => ({ ...prev, ...cp.patch }))
+                          }
+                          className="font-medium hover:text-accent"
+                        >
+                          {cp.label}
+                        </button>
+                        <button
+                          type="button"
+                          title="Удалить пресет"
+                          aria-label="Удалить пресет"
+                          onClick={() => {
+                            setCustomPresets(deleteCustomDiscordPreset(cp.id));
+                            onNotify("Сохранённая активность удалена.");
+                          }}
+                          className="ml-0.5 text-muted hover:text-rosewarn"
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-1.5">
                 {presets.map((p) => (
                   <button
@@ -627,7 +859,7 @@ export function DiscordRpcModal({
                             : "border-line bg-canvas opacity-75 hover:opacity-100"
                         }`}
                       >
-                        <img src={ic.src} alt={ic.label} className="h-6 w-6" />
+                        <img src={ic.src} alt={ic.label} className="h-6 w-6 rounded object-cover" />
                       </button>
                     );
                   })}

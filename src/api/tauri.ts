@@ -395,6 +395,19 @@ export async function setAppIconNative(iconId: AppIconId): Promise<AppIconId> {
   return invoke<AppIconId>("set_app_icon", { iconId });
 }
 
+export async function setCustomAppIconNative(
+  customId: string,
+  pngBytes: number[]
+): Promise<AppIconId> {
+  return invoke<AppIconId>("set_custom_app_icon", { customId, pngBytes });
+}
+
+export async function deleteCustomAppIconNative(
+  customId: string
+): Promise<AppIconId> {
+  return invoke<AppIconId>("delete_custom_app_icon", { customId });
+}
+
 // --- Desktop System-Browser Google Sign-In ---
 
 export interface DesktopGoogleAuthResult {

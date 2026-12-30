@@ -1664,6 +1664,12 @@ export async function moderateUser(
   await updateDoc(doc(handle.db, "users", uid), patch);
 }
 
+export async function deleteUserProfileAsCreator(uid: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "users", uid));
+}
+
 export async function moderateReview(
   reviewId: string,
   patch: Partial<Pick<AkariReview, "hidden" | "pinned">>

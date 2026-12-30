@@ -9,6 +9,7 @@ import {
   Loader2,
   Play,
   Radio,
+  Shuffle,
   Trash2,
   Trophy,
 } from "lucide-react";
@@ -269,6 +270,28 @@ export function HomeView({
                   >
                     <Info size={16} />
                     <span>{t.details}</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Случайное аниме с высоким рейтингом"
+                    onClick={() => {
+                      const pool = [
+                        ...showcase.hero,
+                        ...showcase.topRanked,
+                        ...showcase.trending,
+                        ...showcase.genreChampions.map((g) => g.anime),
+                      ];
+                      const unique = Array.from(
+                        new Map(pool.map((a) => [a.id, a])).values()
+                      ).filter((a) => a.id !== activeHero.id);
+                      const pick =
+                        unique[Math.floor(Math.random() * unique.length)] ?? activeHero;
+                      if (pick) onSelectAnime(pick.id, false);
+                    }}
+                    className="inline-flex items-center gap-2 rounded-lg border border-accent/40 bg-black/55 px-3.5 py-2.5 text-sm font-medium text-accent transition-colors hover:bg-accent/15"
+                  >
+                    <Shuffle size={15} />
+                    <span>Что посмотреть?</span>
                   </button>
 
                   {activeHero.mainCharacters.length > 0 && (

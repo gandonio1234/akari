@@ -3,73 +3,797 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Akari — Официальный портал приложения</title>
+    <title>Akari — Скачать лаунчер аниме, манги и кино без рекламы</title>
+    <meta
+      name="description"
+      content="Бесплатный лаунчер аниме, манги и сериалов без рекламы в 1080p Full HD для Android, Windows и Linux. Комнаты «Вместе», Discord-статус и свои иконки."
+    />
+    <link rel="icon" type="image/png" href="/avatars/icon-classic.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
     <style>
-      :root { color-scheme: dark; --bg: #0e1015; --surface: #141822; --line: #232a3b; --ink: #f1f5f9; --muted: #94a3b8; --accent: #f5b74b; }
-      * { box-sizing: border-box; }
-      body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.55; }
-      .wrap { max-width: 820px; margin: 0 auto; padding: 32px 20px 60px; }
-      .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
-      .logo { width: 42px; height: 42px; border-radius: 12px; background: #171c28; border: 1px solid rgba(245,183,75,.35); display: flex; align-items: center; justify-content: center; font-size: 20px; color: var(--accent); font-weight: 700; }
-      h1 { margin: 0; font-size: 28px; }
-      h2 { margin: 0 0 8px; font-size: 17px; }
-      p { margin: 0 0 10px; color: var(--muted); font-size: 14px; }
-      .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px; margin-top: 16px; }
-      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 16px; }
-      .badge { display: inline-block; padding: 3px 9px; border-radius: 99px; font-size: 11px; font-weight: 600; background: rgba(245,183,75,.14); color: var(--accent); border: 1px solid rgba(245,183,75,.35); }
-      a.btn { display: inline-block; margin-top: 10px; padding: 9px 16px; border-radius: 9px; background: var(--accent); color: #111; font-weight: 600; text-decoration: none; font-size: 13px; }
-      a.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); margin-left: 8px; }
-      ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
-      li { margin-bottom: 5px; }
-      .foot { margin-top: 28px; text-align: center; font-size: 12px; color: var(--muted); }
+      :root {
+        color-scheme: dark;
+        --canvas: #0a0c12;
+        --surface: #121621;
+        --elevated: #181d2b;
+        --line: #22293a;
+        --ink: #f2f4f8;
+        --muted: #94a0b8;
+        --accent: #eeac48;
+        --accent-hover: #f6bc63;
+        --accent-ink: #11131a;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        background: var(--canvas);
+        color: var(--ink);
+        font-family: "Fira Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        line-height: 1.55;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: inherit;
+      }
+
+      a:focus-visible,
+      button:focus-visible,
+      summary:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      .container {
+        width: 100%;
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 0 20px;
+      }
+
+      /* Top navigation */
+      .topbar {
+        border-bottom: 1px solid var(--line);
+      }
+
+      .topbar-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 64px;
+        gap: 16px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        text-decoration: none;
+        font-weight: 800;
+        font-size: 18px;
+        letter-spacing: -0.02em;
+      }
+
+      .brand img {
+        width: 30px;
+        height: 30px;
+        border-radius: 7px;
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      .nav-links a {
+        text-decoration: none;
+      }
+
+      .nav-links a:hover {
+        color: var(--ink);
+      }
+
+      /* Hero split */
+      .hero {
+        padding: 56px 0 64px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .hero-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+        gap: 44px;
+        align-items: center;
+      }
+
+      .version-note {
+        display: inline-block;
+        margin-bottom: 14px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--accent);
+      }
+
+      h1 {
+        margin: 0 0 16px;
+        font-size: clamp(2rem, 4.2vw, 3.15rem);
+        font-weight: 800;
+        line-height: 1.08;
+        letter-spacing: -0.03em;
+      }
+
+      .lead {
+        margin: 0 0 28px;
+        max-width: 48ch;
+        font-size: 16px;
+        color: var(--muted);
+      }
+
+      .cta-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .btn-primary {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 14px 24px;
+        border-radius: 10px;
+        background: var(--accent);
+        color: var(--accent-ink);
+        font-size: 15px;
+        font-weight: 700;
+        text-decoration: none;
+        border: 0;
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+      }
+
+      .btn-secondary {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 13px 18px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--ink);
+        font-size: 14px;
+        font-weight: 600;
+        text-decoration: none;
+        transition: border-color 0.15s ease;
+      }
+
+      .btn-secondary:hover {
+        border-color: var(--accent);
+      }
+
+      .platform-row {
+        margin-top: 18px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .platform-row a {
+        color: var(--muted);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+
+      .platform-row a:hover {
+        color: var(--ink);
+      }
+
+      .hero-shot {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--surface);
+      }
+
+      .hero-shot img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+
+      /* Interactive Preview Section */
+      .section {
+        padding: 56px 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .section-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 18px;
+        margin-bottom: 24px;
+      }
+
+      h2 {
+        margin: 0;
+        font-size: clamp(1.5rem, 2.8vw, 2.1rem);
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .section-sub {
+        margin: 6px 0 0;
+        color: var(--muted);
+        font-size: 15px;
+        max-width: 60ch;
+      }
+
+      .tabs {
+        display: inline-flex;
+        gap: 6px;
+        padding: 4px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--surface);
+      }
+
+      .tab-btn {
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        padding: 8px 14px;
+        border-radius: 7px;
+        cursor: pointer;
+      }
+
+      .tab-btn[aria-selected="true"] {
+        background: var(--accent);
+        color: var(--accent-ink);
+      }
+
+      .stage-frame {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--surface);
+      }
+
+      .stage-frame img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+
+      .stage-caption {
+        padding: 14px 18px;
+        border-top: 1px solid var(--line);
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      /* Feature matrix (clean typographic grid, no nested card slop) */
+      .features-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 28px 44px;
+        margin-top: 28px;
+      }
+
+      .feature-item {
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+      }
+
+      .feature-item h3 {
+        margin: 0 0 6px;
+        font-size: 17px;
+        font-weight: 700;
+      }
+
+      .feature-item p {
+        margin: 0;
+        font-size: 14px;
+        color: var(--muted);
+        max-width: 52ch;
+      }
+
+      /* Downloads Table */
+      .downloads-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+        margin-top: 24px;
+      }
+
+      .dl-box {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 14px;
+        padding: 20px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+      }
+
+      .dl-box.recommended {
+        border-color: var(--accent);
+      }
+
+      .dl-box h3 {
+        margin: 0 0 4px;
+        font-size: 17px;
+      }
+
+      .dl-meta {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .dl-box a {
+        display: inline-flex;
+        justify-content: center;
+        padding: 10px 14px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-size: 14px;
+        font-weight: 600;
+        border: 1px solid var(--line);
+        background: var(--elevated);
+      }
+
+      .dl-box.recommended a {
+        background: var(--accent);
+        color: var(--accent-ink);
+        border-color: var(--accent);
+      }
+
+      .dl-box a:hover {
+        border-color: var(--accent);
+      }
+
+      /* FAQ */
+      .faq-list {
+        margin-top: 24px;
+        max-width: 780px;
+        border-top: 1px solid var(--line);
+      }
+
+      .faq-list details {
+        border-bottom: 1px solid var(--line);
+        padding: 16px 0;
+      }
+
+      .faq-list summary {
+        cursor: pointer;
+        font-size: 15px;
+        font-weight: 600;
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .faq-list summary::-webkit-details-marker {
+        display: none;
+      }
+
+      .faq-list summary::after {
+        content: "+";
+        color: var(--accent);
+        font-size: 18px;
+        font-weight: 700;
+      }
+
+      .faq-list details[open] summary::after {
+        content: "−";
+      }
+
+      .faq-list p {
+        margin: 10px 0 0;
+        font-size: 14px;
+        color: var(--muted);
+        max-width: 68ch;
+      }
+
+      /* Footer */
+      footer {
+        padding: 32px 0 48px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .footer-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+      }
+
+      .footer-links a {
+        text-decoration: none;
+      }
+
+      .footer-links a:hover {
+        color: var(--ink);
+      }
+
+      @media (max-width: 860px) {
+        .hero-grid {
+          grid-template-columns: 1fr;
+          gap: 28px;
+        }
+
+        .hero {
+          padding: 36px 0 44px;
+        }
+
+        .features-grid,
+        .downloads-grid {
+          grid-template-columns: 1fr;
+        }
+
+        .nav-links {
+          gap: 14px;
+          font-size: 13px;
+        }
+      }
+
+      @media (max-width: 520px) {
+        .nav-links a[href="#preview"],
+        .nav-links a[href="#faq"] {
+          display: none;
+        }
+      }
     </style>
   </head>
   <body>
-    <main class="wrap">
-      <div class="brand">
-        <div class="logo">月</div>
-        <div>
-          <h1>Akari</h1>
-          <span class="badge">Официальный портал · v5.1.0</span>
-        </div>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="/">
+          <img src="/avatars/icon-classic.png" alt="Логотип Akari" width="30" height="30" />
+          <span>Akari</span>
+        </a>
+        <nav class="nav-links" aria-label="Навигация">
+          <a href="#preview">Интерфейс</a>
+          <a href="#downloads">Скачать</a>
+          <a href="#faq">Частые вопросы</a>
+          <a href="https://github.com/gandonio1234/akari" target="_blank" rel="noreferrer">GitHub</a>
+        </nav>
       </div>
+    </header>
 
-      <p>
-        Кроссплатформенный лаунчер аниме, манги и кино без рекламы для
-        <b>Android</b>, <b>Windows x64</b> и <b>Linux</b> с синхронизацией
-        прогресса, комнатами совместного просмотра и отзывами сообщества.
-      </p>
+    <main>
+      <section class="hero">
+        <div class="container hero-grid">
+          <div>
+            <span class="version-note" id="releaseVersion">Актуальная сборка v5.4.0</span>
+            <h1>Аниме, манга и кино без рекламы</h1>
+            <p class="lead">
+              Выбирайте любую из 35+ озвучек в 1080p Full HD, смотрите серии в комнатах с друзьями,
+              настраивайте живой статус Discord и ставьте свои иконки. Бесплатно на Android, Windows и Linux.
+            </p>
+            <div class="cta-group">
+              <a class="btn-primary" id="primaryDownloadBtn" href="https://github.com/gandonio1234/akari/releases/latest">
+                Скачать Akari
+              </a>
+              <a
+                class="btn-secondary"
+                href="https://github.com/gandonio1234/akari/releases/latest"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Все файлы и SHA-256
+              </a>
+            </div>
+            <div class="platform-row" id="otherPlatforms">
+              <span>Другие системы:</span>
+              <a id="altAndroid" href="#downloads">Android APK</a>
+              <a id="altWindows" href="#downloads">Windows x64</a>
+              <a id="altLinux" href="#downloads">Linux x86_64</a>
+            </div>
+          </div>
 
-      <div class="grid">
-        <div class="card">
-          <h2>Безопасность и приватность</h2>
-          <ul>
-            <li>Вся авторизация работает через официальный <b>Firebase Auth</b> (Google OAuth 2.0 + шифрование паролей).</li>
-            <li>Жёсткие серверные правила <b>Firestore Rules</b> защищают роли, почты и личный прогресс.</li>
-            <li>Без рекламы, скрытых майнеров, сторонних трекеров и скрытых скриптов установки.</li>
-          </ul>
+          <div class="hero-shot">
+            <img
+              src="/screens/home.jpg"
+              alt="Главный экран лаунчера Akari с каталогом и продолжением просмотра"
+              width="1280"
+              height="809"
+            />
+          </div>
         </div>
-        <div class="card">
-          <h2>Проверка подлинности сборок</h2>
-          <ul>
-            <li>Каждая сборка сопровождается контрольными суммами <b>SHA-256</b> (файл <code>SHA256SUMS.txt</code> в релизе).</li>
-            <li>Android APK подписан постоянным релиз-ключом разработчика Akari (обновление без потери данных).</li>
-            <li>Исходный код и связь: <a href="https://github.com/gandonio1234/akari" style="color:var(--accent)">github.com/gandonio1234/akari</a></li>
-          </ul>
+      </section>
+
+      <section class="section" id="preview">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2>Внутри лаунчера</h2>
+              <p class="section-sub">
+                Реальные скриншоты рабочего приложения на тёмной теме без всплывающих баннеров.
+              </p>
+            </div>
+            <div class="tabs" role="tablist" aria-label="Экраны приложения">
+              <button class="tab-btn" type="button" role="tab" aria-selected="true" data-tab="player">
+                1080p и озвучки
+              </button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="discord">
+                Discord и иконки
+              </button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="cinema">
+                Фильмы и сериалы
+              </button>
+            </div>
+          </div>
+
+          <div class="stage-frame">
+            <img
+              id="stageImage"
+              src="/screens/player1080.jpg"
+              alt="Выбор 1080p Full HD и 38 озвучек в Akari"
+              width="1280"
+              height="809"
+            />
+            <div class="stage-caption" id="stageCaption">
+              AniLibria, Studio Band, AnimeVost и ещё десятки студий. Качество 1080p включается сразу, а если его нет у старого тайтла, плеер сам откатится на 720p.
+            </div>
+          </div>
+
+          <div class="features-grid">
+            <div class="feature-item">
+              <h3>Честные 1080p Full HD и быстрый старт</h3>
+              <p>
+                Плеер запоминает выбранное качество между сериями, умеет пропускать опенинг на 85 секунд и сохраняет точное время остановки.
+              </p>
+            </div>
+            <div class="feature-item">
+              <h3>Комнаты «Вместе» с голосом</h3>
+              <p>
+                Запускайте общий просмотр аниме в 1080p или 720p между телефоном и компьютером. Пауза, перемотка и голосовой чат синхронизируются в реальном времени.
+              </p>
+            </div>
+            <div class="feature-item">
+              <h3>Свои иконки, аватарки и Discord-статус</h3>
+              <p>
+                Выбирайте из 12 готовых иконок с персонажами или загружайте собственную картинку. На ПК работает встроенная студия Discord Rich Presence с Канеки, Фрирен и другими героями.
+              </p>
+            </div>
+            <div class="feature-item">
+              <h3>Открытый исходный код</h3>
+              <p>
+                Вход работает через Google и Firebase Auth. Каждую сборку можно сверить по контрольной сумме SHA-256 в официальном релизе GitHub.
+              </p>
+            </div>
+          </div>
         </div>
-      </div>
+      </section>
 
-      <div class="card">
-        <h2>Почему на Windows бывает предупреждение SmartScreen?</h2>
-        <p>
-          Akari — независимый бесплатный проект без платного EV-сертификата Microsoft.
-          Чтобы убедиться, что файл чистый, всегда сверяйте его SHA-256 с официальным релизом
-          или проверяйте на VirusTotal перед запуском.
-        </p>
-        <a class="btn" href="/admin.html">Панель модерации Создателя</a>
-      </div>
+      <section class="section" id="downloads">
+        <div class="container">
+          <h2>Выберите версию под свою систему</h2>
+          <p class="section-sub" id="releaseChangelog">
+            Все сборки обновляются автоматически прямо из приложения. Списки и история просмотра сохраняются.
+          </p>
 
-      <p class="foot">Akari · Разработано на Rust + Tauri 2 + React + Firebase Spark</p>
+          <div class="downloads-grid">
+            <div class="dl-box" data-os="android">
+              <div>
+                <h3>Android</h3>
+                <p class="dl-meta" id="metaAndroid">Akari-Android.apk (arm64, подпись v2)</p>
+              </div>
+              <a id="dlAndroid" href="https://github.com/gandonio1234/akari/releases/latest">
+                Скачать APK
+              </a>
+            </div>
+
+            <div class="dl-box" data-os="windows">
+              <div>
+                <h3>Windows 10 / 11</h3>
+                <p class="dl-meta" id="metaWindows">Akari-Windows-x64.exe (без установки)</p>
+              </div>
+              <a id="dlWindows" href="https://github.com/gandonio1234/akari/releases/latest">
+                Скачать EXE
+              </a>
+            </div>
+
+            <div class="dl-box" data-os="linux">
+              <div>
+                <h3>Linux x86_64</h3>
+                <p class="dl-meta" id="metaLinux">akari-linux-x86_64 (один исполняемый файл)</p>
+              </div>
+              <a id="dlLinux" href="https://github.com/gandonio1234/akari/releases/latest">
+                Скачать для Linux
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="faq">
+        <div class="container">
+          <h2>Частые вопросы</h2>
+          <div class="faq-list">
+            <details open>
+              <summary>Как установить Akari на Android?</summary>
+              <p>
+                Скачайте файл Akari-Android.apk и откройте его в загрузках. Если телефон попросит разрешение на установку из браузера, включите его. Все будущие обновления можно ставить поверх без удаления приложения.
+              </p>
+            </details>
+            <details>
+              <summary>Почему Windows SmartScreen показывает предупреждение при первом запуске?</summary>
+              <p>
+                Akari — бесплатный независимый проект без платного корпоративного сертификата Microsoft. Нажмите «Подробнее» и «Выполнить в любом случае». Перед запуском вы можете проверить файл на VirusTotal и сверить его SHA-256 с релизом на GitHub.
+              </p>
+            </details>
+            <details>
+              <summary>Нужна ли регистрация, чтобы просто посмотреть аниме?</summary>
+              <p>
+                Нет, на экране входа есть гостевой режим. Аккаунт через Google или почту нужен только для синхронизации закладок между телефоном и ПК, друзей и комнат «Вместе».
+              </p>
+            </details>
+            <details>
+              <summary>Как запустить версию для Linux?</summary>
+              <p>
+                Выдайте права на запуск командой chmod +x akari-linux-x86_64 и запустите ./akari-linux-x86_64. Для видеокарт NVIDIA на Wayland приложение автоматически настраивает рендер WebKit.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
     </main>
+
+    <footer>
+      <div class="container footer-inner">
+        <span>Akari — Rust, Tauri 2 и React</span>
+        <div class="footer-links">
+          <a href="https://github.com/gandonio1234/akari" target="_blank" rel="noreferrer">Исходный код на GitHub</a>
+          <a href="https://github.com/gandonio1234/akari/releases" target="_blank" rel="noreferrer">История релизов</a>
+          <a href="/version.json">version.json</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      (function () {
+        var ua = navigator.userAgent || "";
+        var detected = "windows";
+        if (/Android/i.test(ua)) detected = "android";
+        else if (/Linux/i.test(ua) && !/Android/i.test(ua)) detected = "linux";
+
+        var box = document.querySelector('.dl-box[data-os="' + detected + '"]');
+        if (box) box.classList.add("recommended");
+
+        var labels = {
+          android: "Скачать для Android (APK)",
+          windows: "Скачать для Windows (EXE)",
+          linux: "Скачать для Linux",
+        };
+
+        var primaryBtn = document.getElementById("primaryDownloadBtn");
+        if (primaryBtn) primaryBtn.textContent = labels[detected];
+
+        function fmtMb(bytes) {
+          if (!bytes || bytes <= 0) return "";
+          return (bytes / (1024 * 1024)).toFixed(1) + " МБ";
+        }
+
+        fetch("/version.json?t=" + Date.now())
+          .then(function (r) {
+            return r.ok ? r.json() : null;
+          })
+          .then(function (data) {
+            if (!data || !data.assets) return;
+            var verEl = document.getElementById("releaseVersion");
+            if (verEl && data.version) {
+              verEl.textContent = "Актуальная сборка v" + data.version;
+            }
+
+            var a = data.assets;
+            if (a.android && a.android.url) {
+              document.getElementById("dlAndroid").href = a.android.url;
+              document.getElementById("altAndroid").href = a.android.url;
+              document.getElementById("metaAndroid").textContent =
+                a.android.name + " (" + fmtMb(a.android.size) + ", arm64)";
+            }
+            if (a.windows && a.windows.url) {
+              document.getElementById("dlWindows").href = a.windows.url;
+              document.getElementById("altWindows").href = a.windows.url;
+              document.getElementById("metaWindows").textContent =
+                a.windows.name + " (" + fmtMb(a.windows.size) + ", без установки)";
+            }
+            if (a.linux && a.linux.url) {
+              document.getElementById("dlLinux").href = a.linux.url;
+              document.getElementById("altLinux").href = a.linux.url;
+              document.getElementById("metaLinux").textContent =
+                a.linux.name + " (" + fmtMb(a.linux.size) + ", x86_64)";
+            }
+
+            var chosen = a[detected];
+            if (chosen && chosen.url && primaryBtn) {
+              primaryBtn.href = chosen.url;
+              primaryBtn.textContent =
+                labels[detected] + " (" + fmtMb(chosen.size) + ")";
+            }
+          })
+          .catch(function () {});
+
+        var slides = {
+          player: {
+            src: "/screens/player1080.jpg",
+            alt: "Выбор 1080p Full HD и 38 озвучек в Akari",
+            caption:
+              "AniLibria, Studio Band, AnimeVost и ещё десятки студий. Качество 1080p включается сразу, а если его нет у старого тайтла, плеер сам откатится на 720p.",
+          },
+          discord: {
+            src: "/screens/discord.jpg",
+            alt: "Студия Discord Rich Presence в Akari",
+            caption:
+              "Встроенная студия Discord показывает текущее аниме или ваш кастомный статус с Канеки, Фрирен, Годжо и живым таймером.",
+          },
+          cinema: {
+            src: "/screens/cinema.jpg",
+            alt: "Раздел фильмов и сериалов в Akari",
+            caption:
+              "Помимо аниме и манги в Akari есть каталог фильмов и сериалов с поддержкой Stremio-аддонов и встроенным плеером.",
+          },
+        };
+
+        var tabBtns = document.querySelectorAll(".tab-btn");
+        var stageImg = document.getElementById("stageImage");
+        var stageCap = document.getElementById("stageCaption");
+
+        tabBtns.forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            var key = btn.getAttribute("data-tab");
+            var sl = slides[key];
+            if (!sl) return;
+            tabBtns.forEach(function (b) {
+              b.setAttribute("aria-selected", b === btn ? "true" : "false");
+            });
+            stageImg.src = sl.src;
+            stageImg.alt = sl.alt;
+            stageCap.textContent = sl.caption;
+          });
+        });
+      })();
+    </script>
   </body>
 </html>

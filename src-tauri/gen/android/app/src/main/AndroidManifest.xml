@@ -116,6 +116,96 @@
             </intent-filter>
         </activity-alias>
 
+        <activity-alias
+            android:name=".IconFrieren"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_frieren"
+            android:roundIcon="@mipmap/ic_launcher_frieren"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".IconSukuna"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_sukuna"
+            android:roundIcon="@mipmap/ic_launcher_sukuna"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".IconJinwoo"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_jinwoo"
+            android:roundIcon="@mipmap/ic_launcher_jinwoo"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".IconMakima"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_makima"
+            android:roundIcon="@mipmap/ic_launcher_makima"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".IconLuffy"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_luffy"
+            android:roundIcon="@mipmap/ic_launcher_luffy"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".IconZeroTwo"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_zerotwo"
+            android:roundIcon="@mipmap/ic_launcher_zerotwo"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"

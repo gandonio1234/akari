@@ -34,6 +34,7 @@ import {
   checkForUpdate,
   checkTrackedUpdates,
   clearApiCache,
+  deleteCustomAppIconNative,
   fetchCatalog,
   fetchHomeShowcase,
   getAppIcon,
@@ -47,11 +48,19 @@ import {
   removeWatchProgress,
   saveWatchProgress,
   setAppIconNative,
+  setCustomAppIconNative,
   setDiscordPresence,
   toggleWindowFullscreen,
   upsertUserListItem,
 } from "./api/tauri";
 import { UserAvatar } from "./cloud/avatars";
+import {
+  addCustomAppIcon,
+  dataUrlToPngBytes,
+  deleteCustomAppIconFromStore,
+  loadCustomAppIcons,
+  type CustomAppIconItem,
+} from "./cloud/customMedia";
 import { isAuthFlowActive, loadCachedProfile } from "./cloud/firebase";
 import {
   dismissRoomInvite,
@@ -230,11 +239,14 @@ export function App() {
   const [appIcon, setAppIcon] = useState<AppIconId>(
     () => (localStorage.getItem("akari_app_icon") as AppIconId) || "classic"
   );
+  const [customIcons, setCustomIcons] = useState<CustomAppIconItem[]>(() =>
+    loadCustomAppIcons()
+  );
   const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig | null>(null);
 
   // Cloud Auth, Profile, Sync & Announcement (instant boot from cached profile — never hangs on spinner!)
-  const [appVersion, setAppVersion] = useState<string>("5.3.0");
-  const appVersionRef = useRef<string>("5.3.0");
+  const [appVersion, setAppVersion] = useState<string>("5.4.0");
+  const appVersionRef = useRef<string>("5.4.0");
   const [userProfile, setUserProfile] = useState<AkariUserProfile | null>(() =>
     loadCachedProfile()
   );
@@ -373,21 +385,72 @@ export function App() {
       setAppIcon(iconId);
       localStorage.setItem("akari_app_icon", iconId);
       try {
-        await setAppIconNative(iconId);
+        if (iconId.startsWith("custom:")) {
+          const found = customIcons.find((x) => x.id === iconId);
+          const bytes = found ? dataUrlToPngBytes(found.dataUrl) : null;
+          if (found && bytes) {
+            await setCustomAppIconNative(found.slug, bytes);
+          } else {
+            await setAppIconNative(iconId);
+          }
+        } else {
+          await setAppIconNative(iconId);
+        }
       } catch {
         // ignore on non-tauri web preview
       }
-      const bridge = (
-        window as unknown as {
-          AkariAndroid?: { setAppIcon?: (id: string) => boolean };
+      if (!iconId.startsWith("custom:")) {
+        const bridge = (
+          window as unknown as {
+            AkariAndroid?: { setAppIcon?: (id: string) => boolean };
+          }
+        ).AkariAndroid;
+        if (bridge?.setAppIcon) {
+          bridge.setAppIcon(iconId);
         }
-      ).AkariAndroid;
-      if (bridge?.setAppIcon) {
-        bridge.setAppIcon(iconId);
       }
       notify("Иконка Akari обновлена!");
     },
+    [notify, customIcons]
+  );
+
+  const handleUploadCustomIcon = useCallback(
+    async (slug: string, label: string, dataUrl: string, pngBytes: number[]) => {
+      const { item, all } = addCustomAppIcon(slug, dataUrl, label);
+      setCustomIcons(all);
+      const nextId = item.id as AppIconId;
+      setAppIcon(nextId);
+      localStorage.setItem("akari_app_icon", nextId);
+      try {
+        await setCustomAppIconNative(slug, pngBytes);
+      } catch {
+        // ignore on non-tauri web preview
+      }
+      notify("Своя иконка установлена и сохранена!");
+    },
     [notify]
+  );
+
+  const handleDeleteCustomIcon = useCallback(
+    async (iconId: string) => {
+      const nextAll = deleteCustomAppIconFromStore(iconId);
+      setCustomIcons(nextAll);
+      const slug = iconId.replace(/^custom:/, "");
+      try {
+        const fallback = await deleteCustomAppIconNative(slug);
+        if (appIcon === iconId) {
+          setAppIcon(fallback);
+          localStorage.setItem("akari_app_icon", fallback);
+        }
+      } catch {
+        if (appIcon === iconId) {
+          setAppIcon("classic");
+          localStorage.setItem("akari_app_icon", "classic");
+        }
+      }
+      notify("Пользовательская иконка удалена.");
+    },
+    [appIcon, notify]
   );
 
   const handleUpsertListItem = useCallback(
@@ -844,7 +907,9 @@ export function App() {
     ...(isStaff ? [{ id: "moderation" as NavTab, label: "Модерация", icon: Shield }] : []),
   ];
 
-  const brandIconSrc = `/icons/icon-${appIcon}.svg`;
+  const brandIconSrc = appIcon.startsWith("custom:")
+    ? (customIcons.find((x) => x.id === appIcon)?.dataUrl ?? "/icons/icon-classic.svg")
+    : (APP_ICONS.find((x) => x.id === appIcon)?.src ?? "/icons/icon-classic.svg");
 
   if (!authReady) {
     return (
@@ -1308,7 +1373,25 @@ export function App() {
                                 : "border-line bg-canvas"
                             }`}
                           >
-                            <img src={ic.src} alt={ic.label} className="h-5 w-5 rounded" />
+                            <img src={ic.src} alt={ic.label} className="h-5 w-5 rounded object-cover" />
+                          </button>
+                        ))}
+                        {customIcons.map((ci) => (
+                          <button
+                            key={ci.id}
+                            type="button"
+                            title={ci.label}
+                            onClick={() => {
+                              void handleSelectAppIcon(ci.id as AppIconId);
+                              setMobileMenuOpen(false);
+                            }}
+                            className={`flex items-center justify-center rounded-md border p-1 ${
+                              appIcon === ci.id
+                                ? "border-accent bg-accent/15"
+                                : "border-line bg-canvas"
+                            }`}
+                          >
+                            <img src={ci.dataUrl} alt={ci.label} className="h-5 w-5 rounded object-cover" />
                           </button>
                         ))}
                       </div>
@@ -1389,7 +1472,7 @@ export function App() {
                     ))}
                     <div className="mt-2 border-t border-line pt-2">
                       <p className="mb-1.5 px-2 text-[10px] font-medium text-muted">
-                        Иконка Akari
+                        Иконка Akari ({APP_ICONS.length + customIcons.length})
                       </p>
                       <div className="grid grid-cols-6 gap-1 px-1">
                         {APP_ICONS.map((ic) => (
@@ -1407,7 +1490,25 @@ export function App() {
                                 : "border-line bg-canvas hover:border-accent/60"
                             }`}
                           >
-                            <img src={ic.src} alt={ic.label} className="h-5 w-5 rounded" />
+                            <img src={ic.src} alt={ic.label} className="h-5 w-5 rounded object-cover" />
+                          </button>
+                        ))}
+                        {customIcons.map((ci) => (
+                          <button
+                            key={ci.id}
+                            type="button"
+                            title={ci.label}
+                            onClick={() => {
+                              void handleSelectAppIcon(ci.id as AppIconId);
+                              setThemeMenuOpen(false);
+                            }}
+                            className={`flex items-center justify-center rounded-md border p-1 transition-colors ${
+                              appIcon === ci.id
+                                ? "border-accent bg-accent/15"
+                                : "border-line bg-canvas hover:border-accent/60"
+                            }`}
+                          >
+                            <img src={ci.dataUrl} alt={ci.label} className="h-5 w-5 rounded object-cover" />
                           </button>
                         ))}
                       </div>
@@ -1724,7 +1825,11 @@ export function App() {
                 </div>
               }
             >
-              <ModerationView profile={userProfile} onNotify={notify} />
+              <ModerationView
+                profile={userProfile}
+                appVersion={appVersion}
+                onNotify={notify}
+              />
             </Suspense>
           ) : activeTab === "manga" ? (
             <Suspense
@@ -1982,7 +2087,10 @@ export function App() {
             emailVerified={authEmailVerified}
             appVersion={appVersion}
             appIcon={appIcon}
+            customIcons={customIcons}
             onSelectAppIcon={(id) => void handleSelectAppIcon(id)}
+            onUploadCustomIcon={handleUploadCustomIcon}
+            onDeleteCustomIcon={handleDeleteCustomIcon}
             onOpenDiscordStudio={() => setDiscordOpen(true)}
             onClose={() => setProfileOpen(false)}
             onUpdated={setUserProfile}

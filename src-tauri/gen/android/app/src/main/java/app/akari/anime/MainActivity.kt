@@ -42,6 +42,12 @@ class MainActivity : TauriActivity() {
     "emerald" to ".IconEmerald",
     "sakura" to ".IconSakura",
     "obsidian" to ".IconObsidian",
+    "frieren" to ".IconFrieren",
+    "sukuna" to ".IconSukuna",
+    "jinwoo" to ".IconJinwoo",
+    "makima" to ".IconMakima",
+    "luffy" to ".IconLuffy",
+    "zerotwo" to ".IconZeroTwo",
   )
 
   override fun onCreate(savedInstanceState: Bundle?) {
