@@ -10,8 +10,8 @@ use crate::api::shikimori::{ShikimoriClient, ShikimoriLocalized};
 use crate::cache::{SqliteCache, DEFAULT_TTL_SECS};
 use crate::models::{
     AiringScheduleEntry, AnimeDetail, CatalogFilter, CatalogResponse, CharacterSummary,
-    ExternalImportResult, FrameSearchMatch, HomeShowcase, SearchSuggestion, TrackedEpisodeAlert,
-    UserListItem,
+    ExternalImportResult, FrameSearchMatch, HomeShowcase, SafeGifItem, SearchSuggestion,
+    TrackedEpisodeAlert, UserListItem,
 };
 use futures_util::future::join_all;
 use reqwest::Client;
@@ -346,7 +346,51 @@ impl CatalogService {
                     })
                     .collect()
             }
-            _ => return Err("Поддерживаются только источники «shikimori» и «anilist».".into()),
+            "hikka" => {
+                let hikka_entries = self.fetch_hikka_watchlist(clean_user).await?;
+                if hikka_entries.is_empty() {
+                    return Ok(ExternalImportResult {
+                        source: "hikka".into(),
+                        username: clean_user.into(),
+                        imported: 0,
+                        total_found: 0,
+                        items: Vec::new(),
+                    });
+                }
+                let mal_ids: Vec<i64> = hikka_entries.iter().map(|e| e.0).collect();
+                let resolved = self
+                    .anilist
+                    .resolve_mal_ids_to_anilist(&mal_ids)
+                    .await
+                    .map_err(|e| format!("Не удалось сопоставить тайтлы Hikka.io с AniList: {e}"))?;
+                let now = SqliteCache::now_epoch();
+                hikka_entries
+                    .into_iter()
+                    .filter_map(|(mal_id, status, watched, ua_title)| {
+                        let (anilist_id, romaji, cover, total_eps, avg_score, releasing) =
+                            resolved.get(&mal_id)?.clone();
+                        Some(UserListItem {
+                            anilist_id,
+                            mal_id: Some(mal_id),
+                            title_romaji: romaji,
+                            title_russian: ua_title,
+                            cover_image: cover,
+                            status: status.clone(),
+                            favorite: false,
+                            track_episodes: status == "watching" && releasing,
+                            last_known_episode: watched.max(0),
+                            total_episodes: total_eps,
+                            average_score: avg_score,
+                            updated_at: now,
+                        })
+                    })
+                    .collect()
+            }
+            _ => {
+                return Err(
+                    "Поддерживаются источники «hikka», «anilist» и «shikimori».".into(),
+                )
+            }
         };
 
         let total_found = items.len();
@@ -701,6 +745,224 @@ impl CatalogService {
                 image_url,
                 video_url,
                 matched_pass: pass_label.to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Fetches public anime watchlist from Hikka.io (`POST /watch/{username}/list`).
+    /// Returns tuples: `(mal_id, normalized_status, episodes_watched, ua_or_en_title)`.
+    async fn fetch_hikka_watchlist(
+        &self,
+        username: &str,
+    ) -> Result<Vec<(i64, String, i32, Option<String>)>, String> {
+        let mut all = Vec::new();
+        let enc = urlencoding::encode(username);
+        for page in 1..=6 {
+            let url = format!("https://api.hikka.io/watch/{enc}/list?page={page}&size=50");
+            let resp = self
+                .http
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .body("{}")
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+                .map_err(|e| format!("Не удалось связаться с Hikka.io: {e}"))?;
+
+            if resp.status().as_u16() == 404 {
+                return Err(format!("Пользователь «{username}» не найден на Hikka.io."));
+            }
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Hikka.io вернул HTTP {}. Проверьте, что список пользователя открыт.",
+                    resp.status().as_u16()
+                ));
+            }
+            let body: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Некорректный ответ Hikka.io: {e}"))?;
+
+            let rows = body
+                .get("list")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if rows.is_empty() {
+                break;
+            }
+            for row in rows {
+                let Some(mal_id) = row.pointer("/anime/mal_id").and_then(|v| v.as_i64()) else {
+                    continue;
+                };
+                if mal_id <= 0 {
+                    continue;
+                }
+                let raw_status = row
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("planned")
+                    .to_lowercase();
+                let status = match raw_status.as_str() {
+                    "watching" => "watching",
+                    "completed" => "completed",
+                    "on_hold" | "paused" => "on_hold",
+                    "dropped" => "dropped",
+                    _ => "planned",
+                }
+                .to_string();
+                let watched = row.get("episodes").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let ua_title = row
+                    .pointer("/anime/title_ua")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                all.push((mal_id, status, watched, ua_title));
+            }
+            let total_pages = body
+                .pointer("/pagination/pages")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1);
+            if page >= total_pages {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    /// Strict SFW-ONLY anime GIF search (`nekos.best/api/v2` strictly curated SFW endpoints).
+    /// Zero 18+ content possible; supports both Russian/English mood keywords and anime title search!
+    pub async fn search_safe_gifs(
+        &self,
+        query: &str,
+        category: Option<&str>,
+    ) -> Result<Vec<SafeGifItem>, String> {
+        const SAFE_CATEGORIES: &[&str] = &[
+            "happy", "laugh", "smile", "hug", "pat", "wave", "wink", "blush", "dance",
+            "smug", "clap", "thumbsup", "highfive", "cry", "pout", "shrug", "facepalm",
+            "sleep", "stare", "poke", "think", "bored", "nod", "nope", "run", "yeet",
+            "baka", "yawn", "lurk",
+        ];
+
+        let q_trim = query.trim();
+        let mapped_cat: Option<&str> = if let Some(c) = category.filter(|s| !s.trim().is_empty()) {
+            let low = c.trim().to_lowercase();
+            SAFE_CATEGORIES.iter().copied().find(|&x| x == low)
+        } else if !q_trim.is_empty() {
+            let low = q_trim.to_lowercase();
+            if low.contains("рад") || low.contains("счаст") || low.contains("ура") || low.contains("happy") {
+                Some("happy")
+            } else if low.contains("смех") || low.contains("хах") || low.contains("лол") || low.contains("ржу") || low.contains("laugh") {
+                Some("laugh")
+            } else if low.contains("улыб") || low.contains("smile") {
+                Some("smile")
+            } else if low.contains("обним") || low.contains("hug") {
+                Some("hug")
+            } else if low.contains("глад") || low.contains("pat") {
+                Some("pat")
+            } else if low.contains("привет") || low.contains("пока") || low.contains("wave") || low.contains("хай") {
+                Some("wave")
+            } else if low.contains("подмиг") || low.contains("wink") {
+                Some("wink")
+            } else if low.contains("смущ") || low.contains("любов") || low.contains("мил") || low.contains("blush") {
+                Some("blush")
+            } else if low.contains("танц") || low.contains("dance") || low.contains("вайб") {
+                Some("dance")
+            } else if low.contains("крут") || low.contains("пафос") || low.contains("smug") || low.contains("имба") {
+                Some("smug")
+            } else if low.contains("аплод") || low.contains("браво") || low.contains("clap") {
+                Some("clap")
+            } else if low.contains("лайк") || low.contains("класс") || low.contains("ок") || low.contains("thumbs") {
+                Some("thumbsup")
+            } else if low.contains("плач") || low.contains("груст") || low.contains("cry") || low.contains("печал") {
+                Some("cry")
+            } else if low.contains("зл") || low.contains("обид") || low.contains("pout") {
+                Some("pout")
+            } else if low.contains("хз") || low.contains("плеч") || low.contains("shrug") {
+                Some("shrug")
+            } else if low.contains("фейспалм") || low.contains("рукалицо") || low.contains("кринж") || low.contains("facepalm") {
+                Some("facepalm")
+            } else if low.contains("сон") || low.contains("спат") || low.contains("sleep") {
+                Some("sleep")
+            } else if low.contains("шок") || low.contains("смотр") || low.contains("stare") {
+                Some("stare")
+            } else if low.contains("дума") || low.contains("think") {
+                Some("think")
+            } else if low.contains("нет") || low.contains("nope") {
+                Some("nope")
+            } else if low.contains("да") || low.contains("кив") || low.contains("nod") {
+                Some("nod")
+            } else {
+                None
+            }
+        } else {
+            Some("happy")
+        };
+
+        let url = if let Some(cat) = mapped_cat {
+            format!("https://nekos.best/api/v2/{cat}?amount=16")
+        } else {
+            format!(
+                "https://nekos.best/api/v2/search?query={}&type=2&amount=16",
+                urlencoding::encode(q_trim)
+            )
+        };
+
+        let resp = self
+            .http
+            .get(&url)
+            .header("Accept", "application/json")
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("Не удалось загрузить GIF: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("Сервис SFW GIF вернул HTTP {}.", resp.status().as_u16()));
+        }
+
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Некорректный ответ сервиса GIF: {e}"))?;
+
+        let arr = body
+            .get("results")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let cat_label = mapped_cat.unwrap_or("anime").to_string();
+        let mut out = Vec::new();
+        for item in arr {
+            let Some(gif_url) = item.get("url").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            // Strict SFW allowlist: only verified nekos.best/api/v2/*.gif
+            if !gif_url.starts_with("https://nekos.best/api/v2/") || !gif_url.ends_with(".gif") {
+                continue;
+            }
+            let title = item
+                .get("anime_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Аниме GIF")
+                .to_string();
+            let width = item
+                .pointer("/dimensions/width")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(480) as u32;
+            let height = item
+                .pointer("/dimensions/height")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(270) as u32;
+            out.push(SafeGifItem {
+                url: gif_url.to_string(),
+                title,
+                category: cat_label.clone(),
+                width,
+                height,
             });
         }
         Ok(out)

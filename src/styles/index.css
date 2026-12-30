@@ -206,6 +206,104 @@
   transform: none !important;
 }
 
+/* Discord-style lightweight 3D Avatar Decorations & Profile Effects */
+@keyframes akari-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes akari-spin-rev {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes akari-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes akari-fall {
+  0% {
+    transform: translateY(-10px) translateX(0) rotate(0deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.85;
+  }
+  85% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateY(150px) translateX(18px) rotate(220deg);
+    opacity: 0;
+  }
+}
+
+@keyframes akari-rise {
+  0% {
+    transform: translateY(10px) translateX(0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateY(-140px) translateX(-14px);
+    opacity: 0;
+  }
+}
+
+.akari-cosmetic-spin {
+  transform-origin: 50% 50%;
+  animation: akari-spin 14s linear infinite;
+}
+
+.akari-cosmetic-spin-rev {
+  transform-origin: 50% 50%;
+  animation: akari-spin-rev 18s linear infinite;
+}
+
+.akari-cosmetic-float {
+  animation: akari-float 3.2s ease-in-out infinite;
+}
+
+.akari-cosmetic-pulse {
+  animation: akari-float 2.4s ease-in-out infinite;
+}
+
+.akari-particle-fall {
+  animation: akari-fall 3.2s linear infinite;
+}
+
+.akari-particle-rise {
+  animation: akari-rise 3.0s linear infinite;
+}
+
+.akari-effect-cyber {
+  background-image: linear-gradient(
+      rgba(56, 189, 248, 0.08) 1px,
+      transparent 1px
+    ),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.08) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.perf-lite .akari-cosmetic-spin,
+.perf-lite .akari-cosmetic-spin-rev,
+.perf-lite .akari-cosmetic-float,
+.perf-lite .akari-cosmetic-pulse,
+.perf-lite .akari-particle-fall,
+.perf-lite .akari-particle-rise {
+  animation: none !important;
+}
+
 .akari-player-root:fullscreen .akari-player-stage video,
 .akari-player-root:-webkit-full-screen .akari-player-stage video,
 .akari-player-fs .akari-player-stage video {

@@ -29,6 +29,7 @@ import type {
   PlayEpisodeRequest,
   PlayerKind,
   PlayerLaunchResult,
+  SafeGifItem,
   SearchSuggestion,
   TrackedEpisodeAlert,
   UpdateDownloadResult,
@@ -347,7 +348,7 @@ export async function markTrackedEpisodeSeen(anilistId: number, episode: number)
 }
 
 export async function importExternalList(
-  source: "shikimori" | "anilist",
+  source: "shikimori" | "anilist" | "hikka",
   username: string
 ): Promise<ExternalImportResult> {
   return invoke<ExternalImportResult>("import_external_list", { source, username });
@@ -455,4 +456,24 @@ export async function searchAnimeByFrame(
     imageUrl: imageUrl ?? null,
     includeAdult,
   });
+}
+
+// --- Safe SFW GIFs & Desktop System Tray (v5.7.0) ---
+
+export async function searchSafeGifs(
+  query: string,
+  category?: string
+): Promise<SafeGifItem[]> {
+  return invoke<SafeGifItem[]>("search_safe_gifs", {
+    query,
+    category: category ?? null,
+  });
+}
+
+export async function getMinimizeToTray(): Promise<boolean> {
+  return invoke<boolean>("get_minimize_to_tray");
+}
+
+export async function setMinimizeToTray(enabled: boolean): Promise<boolean> {
+  return invoke<boolean>("set_minimize_to_tray", { enabled });
 }

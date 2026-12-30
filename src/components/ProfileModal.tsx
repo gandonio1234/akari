@@ -7,13 +7,28 @@ import {
   Loader2,
   LogOut,
   MailCheck,
+  MonitorDown,
   Save,
+  SmilePlus,
   Sparkles,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from "lucide-react";
+import { getMinimizeToTray, setMinimizeToTray } from "../api/tauri";
 import { APP_ICONS, type AppIconId, type UserListItem, type WatchProgress } from "../types/anime";
+import {
+  AVATAR_DECORATIONS,
+  PRESET_BANNERS,
+  PROFILE_EFFECTS,
+  ProfileBannerBackdrop,
+  ProfileEffectOverlay,
+  compressBannerFile,
+  type AvatarDecorationId,
+  type ProfileEffectId,
+} from "../cloud/cosmetics";
+import { GifPickerPopover } from "./GifPickerPopover";
 import {
   PRESET_AVATARS,
   RoleBadge,
@@ -87,6 +102,29 @@ export function ProfileModal({
   const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(
     profile.avatarDataUrl || null
   );
+  const [avatarGifUrl, setAvatarGifUrl] = useState<string | null>(
+    profile.avatarGifUrl || null
+  );
+  const [avatarDecoration, setAvatarDecoration] = useState<AvatarDecorationId>(
+    (profile.avatarDecoration as AvatarDecorationId) || "none"
+  );
+  const [profileEffect, setProfileEffect] = useState<ProfileEffectId>(
+    (profile.profileEffect as ProfileEffectId) || "none"
+  );
+  const [bannerUrl, setBannerUrl] = useState<string | null>(
+    profile.bannerUrl || "preset:akari-night"
+  );
+  const [gifTarget, setGifTarget] = useState<"avatar" | "banner" | null>(null);
+  const [minimizeToTray, setMinimizeToTrayState] = useState<boolean>(true);
+  const isDesktop =
+    typeof navigator !== "undefined" &&
+    !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  const bannerFileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    void getMinimizeToTray().then(setMinimizeToTrayState).catch(() => {});
+  }, [isDesktop]);
   const [customAvatars, setCustomAvatars] = useState<CustomAvatarItem[]>(() => {
     const existing = loadCustomAvatars();
     if (
@@ -122,6 +160,7 @@ export function ProfileModal({
       const nextList = addCustomAvatar(compressed, label);
       setCustomAvatars(nextList);
       setAvatarDataUrl(compressed);
+      setAvatarGifUrl(null);
       setAvatarTab("custom");
       onNotify("Аватарка сохранена в «Мои фото» — нажмите «Сохранить» для профиля.");
     } catch (e) {
@@ -154,6 +193,19 @@ export function ProfileModal({
     }
   }
 
+  async function handleBannerFilePick(file: File | undefined) {
+    if (!file) return;
+    try {
+      const encoded = await compressBannerFile(file);
+      setBannerUrl(encoded);
+      onNotify("Баннер профиля загружен — нажмите «Сохранить».");
+    } catch (e) {
+      onNotify(String(e), "error");
+    } finally {
+      if (bannerFileRef.current) bannerFileRef.current.value = "";
+    }
+  }
+
   async function handleSave() {
     setSaving(true);
     try {
@@ -162,6 +214,10 @@ export function ProfileModal({
         bio,
         avatarId,
         avatarDataUrl,
+        avatarGifUrl,
+        avatarDecoration,
+        profileEffect,
+        bannerUrl,
       });
       onUpdated({
         ...profile,
@@ -169,8 +225,12 @@ export function ProfileModal({
         bio: bio.trim().slice(0, 200),
         avatarId,
         avatarDataUrl,
+        avatarGifUrl,
+        avatarDecoration,
+        profileEffect,
+        bannerUrl,
       });
-      onNotify("Профиль и аватарка синхронизированы с облаком!");
+      onNotify("Профиль, баннер и 3D-аксессуары синхронизированы с облаком!");
       onClose();
     } catch (e) {
       onNotify(`Не удалось сохранить: ${String(e)}`, "error");
@@ -232,19 +292,37 @@ export function ProfileModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
-        <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3.5">
-          <div className="flex items-center gap-3">
-            <UserAvatar
-              avatarId={avatarId}
-              avatarDataUrl={avatarDataUrl}
-              displayName={displayName}
-              size="md"
-            />
-            <div className="min-w-0">
+      <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
+        {/* Discord-style Live Profile Banner + Effect + 3D Avatar Decoration Header */}
+        <div className="relative shrink-0 overflow-hidden border-b border-line">
+          <div className="relative h-24 w-full overflow-hidden bg-canvas">
+            <ProfileBannerBackdrop bannerUrl={bannerUrl} />
+            <ProfileEffectOverlay effect={profileEffect} />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-surface via-surface/30 to-transparent" />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Закрыть"
+              className="absolute right-3 top-3 rounded-md bg-black/55 p-1.5 text-white/85 hover:bg-black/80 hover:text-white"
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div className="-mt-9 flex items-end gap-3 px-4 pb-3.5">
+            <div className="rounded-full bg-surface p-1 shadow-lg">
+              <UserAvatar
+                avatarId={avatarId}
+                avatarDataUrl={avatarDataUrl}
+                avatarGifUrl={avatarGifUrl}
+                decoration={avatarDecoration}
+                displayName={displayName}
+                size="lg"
+              />
+            </div>
+            <div className="min-w-0 pb-0.5">
               <div className="flex items-center gap-1.5">
                 <h2 className="truncate text-sm font-bold text-ink">
-                  {profile.displayName}
+                  {displayName || profile.displayName}
                 </h2>
                 <RoleBadge role={profile.role} compact />
               </div>
@@ -254,14 +332,6 @@ export function ProfileModal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Закрыть"
-            className="rounded-md p-1.5 text-muted hover:bg-elevated hover:text-ink"
-          >
-            <X size={18} />
-          </button>
         </div>
 
         <div className="space-y-4 overflow-y-auto p-4 sm:p-5">
@@ -437,37 +507,65 @@ export function ProfileModal({
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-medium text-muted">
-                  Аватарка профиля
+                  Аватарка профиля (статичная или живая GIF)
                 </span>
-                <div className="flex items-center gap-2">
-                  {avatarDataUrl && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(avatarDataUrl || avatarGifUrl) && (
                     <button
                       type="button"
-                      onClick={() => setAvatarDataUrl(null)}
+                      onClick={() => {
+                        setAvatarDataUrl(null);
+                        setAvatarGifUrl(null);
+                      }}
                       className="text-[11px] text-muted hover:text-ink"
                     >
-                      Сбросить фото
+                      Сбросить
                     </button>
                   )}
                   <button
                     type="button"
+                    onClick={() => setGifTarget(gifTarget === "avatar" ? null : "avatar")}
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                      gifTarget === "avatar" || avatarGifUrl
+                        ? "border-accent bg-accent/15 text-accent"
+                        : "border-line bg-elevated text-ink hover:border-accent"
+                    }`}
+                  >
+                    <SmilePlus size={12} className="text-accent" />
+                    <span>Живая GIF-ава</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => fileRef.current?.click()}
-                    className="inline-flex items-center gap-1 rounded border border-line bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink hover:border-accent"
+                    className="inline-flex items-center gap-1 rounded border border-line bg-elevated px-2 py-1 text-[11px] font-medium text-ink hover:border-accent"
                   >
                     <Upload size={12} className="text-accent" />
-                    <span>Своё фото</span>
+                    <span>Своё фото/GIF</span>
                   </button>
                   <input
                     ref={fileRef}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
                     className="hidden"
                     onChange={(e) => void handleFilePick(e.target.files?.[0])}
                   />
                 </div>
               </div>
+
+              {gifTarget === "avatar" && (
+                <GifPickerPopover
+                  title="Выбрать живую SFW GIF-аватарку"
+                  onSelect={(url) => {
+                    setAvatarGifUrl(url);
+                    setAvatarDataUrl(null);
+                    setGifTarget(null);
+                    onNotify("Живая GIF-аватарка выбрана — нажмите «Сохранить».");
+                  }}
+                  onClose={() => setGifTarget(null)}
+                />
+              )}
 
               <div className="flex gap-1 rounded-lg border border-line bg-canvas p-1">
                 {(
@@ -575,9 +673,10 @@ export function ProfileModal({
                       onClick={() => {
                         setAvatarId(av.id);
                         setAvatarDataUrl(null);
+                        setAvatarGifUrl(null);
                       }}
                       className={`flex flex-col items-center gap-1 rounded-lg p-1 transition-all ${
-                        !avatarDataUrl && avatarId === av.id
+                        !avatarDataUrl && !avatarGifUrl && avatarId === av.id
                           ? "bg-accent/15 ring-2 ring-accent"
                           : "opacity-80 hover:bg-elevated hover:opacity-100"
                       }`}
@@ -590,6 +689,133 @@ export function ProfileModal({
                   ))}
                 </div>
               )}
+            </div>
+
+            {/* 3D Avatar Decorations, Profile Effects & Animated GIF Banners (Discord-style) */}
+            <div className="space-y-3 border-t border-line pt-3">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+                <Wand2 size={12} className="text-accent" />
+                <span>3D-аксессуары на аватарку (как в Discord)</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {AVATAR_DECORATIONS.map((dec) => {
+                  const active = avatarDecoration === dec.id;
+                  return (
+                    <button
+                      key={dec.id}
+                      type="button"
+                      onClick={() => setAvatarDecoration(dec.id)}
+                      className={`flex flex-col items-center gap-1.5 rounded-lg border p-2 transition-colors ${
+                        active
+                          ? "border-accent bg-accent/15 text-accent"
+                          : "border-line bg-canvas/70 text-muted hover:border-accent/50 hover:text-ink"
+                      }`}
+                    >
+                      <UserAvatar
+                        avatarId={avatarId}
+                        avatarDataUrl={avatarDataUrl}
+                        avatarGifUrl={avatarGifUrl}
+                        decoration={dec.id}
+                        size="sm"
+                      />
+                      <span className="max-w-full truncate text-[9px] font-medium">
+                        {dec.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-medium text-muted">
+                  Анимированный эффект профиля
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {PROFILE_EFFECTS.map((ef) => (
+                    <button
+                      key={ef.id}
+                      type="button"
+                      onClick={() => setProfileEffect(ef.id)}
+                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                        profileEffect === ef.id
+                          ? "border-accent bg-accent/15 text-accent"
+                          : "border-line bg-canvas/70 text-muted hover:border-accent/50 hover:text-ink"
+                      }`}
+                    >
+                      {ef.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-muted">
+                    Баннер профиля (градиент, фото или живая GIF)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setGifTarget(gifTarget === "banner" ? null : "banner")}
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                        gifTarget === "banner"
+                          ? "border-accent bg-accent/15 text-accent"
+                          : "border-line bg-elevated text-ink hover:border-accent"
+                      }`}
+                    >
+                      <SmilePlus size={12} className="text-accent" />
+                      <span>GIF-баннер</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => bannerFileRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded border border-line bg-elevated px-2 py-1 text-[11px] font-medium text-ink hover:border-accent"
+                    >
+                      <Upload size={12} className="text-accent" />
+                      <span>Свой баннер</span>
+                    </button>
+                    <input
+                      ref={bannerFileRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      className="hidden"
+                      onChange={(e) => void handleBannerFilePick(e.target.files?.[0])}
+                    />
+                  </div>
+                </div>
+
+                {gifTarget === "banner" && (
+                  <GifPickerPopover
+                    title="Выбрать живой SFW GIF-баннер профиля"
+                    onSelect={(url) => {
+                      setBannerUrl(url);
+                      setGifTarget(null);
+                      onNotify("Живой GIF-баннер выбран — нажмите «Сохранить».");
+                    }}
+                    onClose={() => setGifTarget(null)}
+                  />
+                )}
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {PRESET_BANNERS.map((pb) => (
+                    <button
+                      key={pb.id}
+                      type="button"
+                      onClick={() => setBannerUrl(pb.id)}
+                      className={`overflow-hidden rounded-lg border text-left transition-colors ${
+                        bannerUrl === pb.id
+                          ? "border-accent ring-1 ring-accent"
+                          : "border-line hover:border-accent/50"
+                      }`}
+                    >
+                      <div style={pb.style} className="h-8 w-full" />
+                      <div className="truncate bg-canvas px-1.5 py-0.5 text-[9px] text-muted">
+                        {pb.label}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Custom App Icon Switcher (12 Built-in + Persistent User Uploads) */}
@@ -718,6 +944,44 @@ export function ProfileModal({
                 </div>
               </div>
             </div>
+
+            {/* Desktop System Tray / Background Mode Toggle */}
+            {isDesktop && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-canvas px-3 py-2.5 text-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <MonitorDown size={15} className="shrink-0 text-accent" />
+                  <div className="min-w-0">
+                    <div className="font-medium text-ink">Работа в фоне (иконка в трее)</div>
+                    <div className="text-[10px] text-muted">
+                      При закрытии окна сворачивать в трей, сохраняя статус Discord
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !minimizeToTray;
+                    setMinimizeToTrayState(next);
+                    void setMinimizeToTray(next)
+                      .then(() =>
+                        onNotify(
+                          next
+                            ? "Akari будет сворачиваться в системный трей при закрытии."
+                            : "Окно Akari будет закрываться полностью."
+                        )
+                      )
+                      .catch((e) => onNotify(String(e), "error"));
+                  }}
+                  className={`shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    minimizeToTray
+                      ? "bg-accent text-accent-ink"
+                      : "border border-line bg-elevated text-muted"
+                  }`}
+                >
+                  {minimizeToTray ? "Вкл" : "Выкл"}
+                </button>
+              </div>
+            )}
 
             {/* Shortcut to Discord Rich Presence Studio */}
             <button

@@ -91,6 +91,14 @@ export interface FrameSearchMatch {
   matchedPass: string;
 }
 
+export interface SafeGifItem {
+  url: string;
+  title: string;
+  category: string;
+  width: number;
+  height: number;
+}
+
 export interface AnimeRelation {
   id: number;
   idMal: number | null;

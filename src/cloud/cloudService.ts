@@ -786,6 +786,10 @@ export async function updateMyProfile(
     displayName?: string;
     avatarId?: string;
     avatarDataUrl?: string | null;
+    avatarGifUrl?: string | null;
+    avatarDecoration?: string | null;
+    profileEffect?: string | null;
+    bannerUrl?: string | null;
     bio?: string;
   }
 ): Promise<void> {
@@ -795,6 +799,10 @@ export async function updateMyProfile(
   if (patch.displayName !== undefined) clean.displayName = patch.displayName.trim().slice(0, 40);
   if (patch.avatarId !== undefined) clean.avatarId = patch.avatarId;
   if (patch.avatarDataUrl !== undefined) clean.avatarDataUrl = patch.avatarDataUrl;
+  if (patch.avatarGifUrl !== undefined) clean.avatarGifUrl = patch.avatarGifUrl;
+  if (patch.avatarDecoration !== undefined) clean.avatarDecoration = patch.avatarDecoration || "none";
+  if (patch.profileEffect !== undefined) clean.profileEffect = patch.profileEffect || "none";
+  if (patch.bannerUrl !== undefined) clean.bannerUrl = patch.bannerUrl;
   if (patch.bio !== undefined) clean.bio = patch.bio.trim().slice(0, 200);
   await updateDoc(doc(handle.db, "users", uid), clean);
 }
@@ -1093,7 +1101,7 @@ export async function createWatchRoom(params: {
   } catch (err) {
     throw new Error(mapRoomError(err, kind));
   }
-  await setDoc(doc(handle.db, "rooms", room.id, "members", params.host.uid), {
+  const hostMemberDoc: Record<string, unknown> = {
     uid: params.host.uid,
     displayName: safeHostName,
     username: (params.host.username || "").slice(0, 24),
@@ -1104,7 +1112,12 @@ export async function createWatchRoom(params: {
     joinedAt: now,
     lastPingAt: now,
     currentSec: 0,
-  }).catch(() => {});
+  };
+  if (params.host.avatarGifUrl) hostMemberDoc.avatarGifUrl = params.host.avatarGifUrl;
+  if (params.host.avatarDecoration && params.host.avatarDecoration !== "none") {
+    hostMemberDoc.avatarDecoration = params.host.avatarDecoration;
+  }
+  await setDoc(doc(handle.db, "rooms", room.id, "members", params.host.uid), hostMemberDoc).catch(() => {});
   await sendRoomMessage(
     room.id,
     params.host,
@@ -1282,7 +1295,7 @@ export async function joinWatchRoom(
       throw new Error("Комната закрыта для новых зрителей.");
     }
     const existed = memberSnap.exists();
-    tx.set(memberRef, {
+    const memberDoc: Record<string, unknown> = {
       uid: profile.uid,
       displayName: (profile.displayName || profile.username || "Гость").slice(0, 40),
       username: (profile.username || "").slice(0, 24),
@@ -1293,7 +1306,12 @@ export async function joinWatchRoom(
       joinedAt: existed ? memberSnap.data()?.joinedAt || now : now,
       lastPingAt: now,
       currentSec: rData.positionSec || 0,
-    });
+    };
+    if (profile.avatarGifUrl) memberDoc.avatarGifUrl = profile.avatarGifUrl;
+    if (profile.avatarDecoration && profile.avatarDecoration !== "none") {
+      memberDoc.avatarDecoration = profile.avatarDecoration;
+    }
+    tx.set(memberRef, memberDoc);
     if (!existed) {
       const curCount = Math.max(0, Number(rData.memberCount ?? 0));
       tx.update(roomRef, { memberCount: curCount + 1 });
@@ -1462,13 +1480,15 @@ export async function sendRoomMessage(
   roomId: string,
   profile: AkariUserProfile,
   text: string,
-  kind: "chat" | "system" | "reaction" = "chat"
+  kind: "chat" | "system" | "reaction" | "gif" = "chat",
+  gifUrl?: string | null
 ): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
-  const clean = text.trim().slice(0, 500);
-  if (!clean) return;
-  await addDoc(collection(handle.db, "rooms", roomId, "messages"), {
+  const clean = text.trim().slice(0, kind === "gif" ? 200 : 500);
+  if (kind !== "gif" && !clean) return;
+  if (kind === "gif" && !gifUrl) return;
+  const payload: Record<string, unknown> = {
     uid: profile.uid,
     displayName: profile.displayName,
     avatarId: profile.avatarId,
@@ -1477,7 +1497,13 @@ export async function sendRoomMessage(
     text: clean,
     kind,
     createdAt: Date.now(),
-  });
+  };
+  if (profile.avatarGifUrl) payload.avatarGifUrl = profile.avatarGifUrl;
+  if (profile.avatarDecoration && profile.avatarDecoration !== "none") {
+    payload.avatarDecoration = profile.avatarDecoration;
+  }
+  if (gifUrl) payload.gifUrl = gifUrl;
+  await addDoc(collection(handle.db, "rooms", roomId, "messages"), payload);
 }
 
 // ================= REVIEWS (ANIME / CINEMA / MANGA) =================
@@ -1519,6 +1545,7 @@ export async function submitReview(params: {
   rating: number;
   text: string;
   hasSpoiler: boolean;
+  gifUrl?: string | null;
 }): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) throw new Error("Облако не подключено.");
@@ -1530,7 +1557,7 @@ export async function submitReview(params: {
     throw new Error("Напишите хотя бы пару слов в отзыве.");
   }
   const now = Date.now();
-  await addDoc(collection(handle.db, "reviews"), {
+  const docData: Record<string, unknown> = {
     targetType: params.targetType,
     targetId: params.targetId,
     targetTitle: params.targetTitle.slice(0, 120),
@@ -1550,7 +1577,13 @@ export async function submitReview(params: {
     pinned: false,
     createdAt: now,
     updatedAt: now,
-  });
+  };
+  if (params.author.avatarGifUrl) docData.avatarGifUrl = params.author.avatarGifUrl;
+  if (params.author.avatarDecoration && params.author.avatarDecoration !== "none") {
+    docData.avatarDecoration = params.author.avatarDecoration;
+  }
+  if (params.gifUrl) docData.gifUrl = params.gifUrl;
+  await addDoc(collection(handle.db, "reviews"), docData);
 }
 
 export async function toggleReviewLike(

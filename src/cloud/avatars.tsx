@@ -1,5 +1,6 @@
 import { Crown, Shield, Video } from "lucide-react";
 import type { UserRole } from "./types";
+import { AvatarDecorationOverlay, isValidSafeGifUrl } from "./cosmetics";
 
 export type AvatarCategory = "anime" | "tv" | "symbol";
 
@@ -74,12 +75,16 @@ export const PRESET_AVATARS: PresetAvatar[] = [
 export function UserAvatar({
   avatarId,
   avatarDataUrl,
+  avatarGifUrl,
+  decoration,
   displayName,
   size = "md",
   className = "",
 }: {
   avatarId?: string | null;
   avatarDataUrl?: string | null;
+  avatarGifUrl?: string | null;
+  decoration?: string | null;
   displayName?: string | null;
   size?: "xs" | "sm" | "md" | "lg" | "xl";
   className?: string;
@@ -95,43 +100,64 @@ export function UserAvatar({
       ? "h-20 w-20 text-3xl"
       : "h-10 w-10 text-base";
 
-  if (avatarDataUrl && avatarDataUrl.startsWith("data:image/")) {
-    return (
+  const hasDeco = Boolean(decoration && decoration !== "none");
+  const safeGif = isValidSafeGifUrl(avatarGifUrl) ? avatarGifUrl : null;
+
+  let core: JSX.Element;
+  if (safeGif) {
+    core = (
+      <img
+        src={safeGif}
+        alt={displayName || "Avatar"}
+        loading="lazy"
+        decoding="async"
+        className="h-full w-full rounded-full border border-line object-cover"
+      />
+    );
+  } else if (avatarDataUrl && avatarDataUrl.startsWith("data:image/")) {
+    core = (
       <img
         src={avatarDataUrl}
         alt={displayName || "Avatar"}
-        className={`${sizeClass} shrink-0 rounded-full border border-line object-cover ${className}`}
+        className="h-full w-full rounded-full border border-line object-cover"
       />
     );
-  }
-
-  const preset =
-    PRESET_AVATARS.find((p) => p.id === avatarId) ?? PRESET_AVATARS[0];
-
-  if (preset.src) {
-    return (
-      <img
-        src={preset.src}
-        alt={displayName || preset.label}
-        title={displayName || preset.label}
-        loading="lazy"
-        style={{ borderColor: `${preset.accent}88` }}
-        className={`${sizeClass} shrink-0 rounded-full border object-cover ${className}`}
-      />
-    );
+  } else {
+    const preset =
+      PRESET_AVATARS.find((p) => p.id === avatarId) ?? PRESET_AVATARS[0];
+    if (preset.src) {
+      core = (
+        <img
+          src={preset.src}
+          alt={displayName || preset.label}
+          title={displayName || preset.label}
+          loading="lazy"
+          decoding="async"
+          style={{ borderColor: `${preset.accent}88` }}
+          className="h-full w-full rounded-full border object-cover"
+        />
+      );
+    } else {
+      core = (
+        <div
+          style={{
+            backgroundColor: preset.bg,
+            borderColor: `${preset.accent}66`,
+            color: preset.accent,
+          }}
+          title={displayName || preset.label}
+          className="flex h-full w-full select-none items-center justify-center rounded-full border font-serifjp font-bold"
+        >
+          {preset.glyph}
+        </div>
+      );
+    }
   }
 
   return (
-    <div
-      style={{
-        backgroundColor: preset.bg,
-        borderColor: `${preset.accent}66`,
-        color: preset.accent,
-      }}
-      title={displayName || preset.label}
-      className={`${sizeClass} flex shrink-0 select-none items-center justify-center rounded-full border font-serifjp font-bold ${className}`}
-    >
-      {preset.glyph}
+    <div className={`relative inline-flex shrink-0 items-center justify-center ${sizeClass} ${className}`}>
+      {core}
+      {hasDeco && <AvatarDecorationOverlay decoration={decoration} />}
     </div>
   );
 }
@@ -190,7 +216,16 @@ export function RoleBadge({
  */
 export async function compressAvatarFile(file: File): Promise<string> {
   if (!file.type.startsWith("image/")) {
-    throw new Error("Выберите изображение (PNG, JPG или WebP)");
+    throw new Error("Выберите изображение (PNG, JPG, WebP или GIF)");
+  }
+  // Preserve compact animated GIF avatars without flattening to static JPEG!
+  if (file.type === "image/gif" && file.size <= 64 * 1024) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Не удалось прочитать GIF"));
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.readAsDataURL(file);
+    });
   }
   if (file.size > 8 * 1024 * 1024) {
     throw new Error("Файл слишком большой (максимум 8 МБ)");

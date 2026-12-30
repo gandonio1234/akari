@@ -57,6 +57,7 @@ pub struct AppState {
     pub oauth: Arc<DesktopOAuthState>,
     pub data_dir: std::path::PathBuf,
     pub proxy_port: u16,
+    pub minimize_to_tray: Arc<AtomicBool>,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -907,7 +908,10 @@ fn set_app_icon(
     {
         let bytes = load_desktop_icon_bytes(&state.data_dir, &norm);
         if let Ok(img) = tauri::image::Image::from_bytes(&bytes) {
-            let _ = window.set_icon(img);
+            let _ = window.set_icon(img.clone());
+            if let Some(tray) = window.app_handle().tray_by_id("akari-tray") {
+                let _ = tray.set_icon(Some(img));
+            }
         }
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -947,6 +951,36 @@ async fn search_anime_by_frame(
 }
 
 #[tauri::command]
+async fn search_safe_gifs(
+    state: State<'_, AppState>,
+    query: String,
+    category: Option<String>,
+) -> Result<Vec<crate::models::SafeGifItem>, String> {
+    state
+        .catalog
+        .search_safe_gifs(&query, category.as_deref())
+        .await
+}
+
+#[tauri::command]
+fn get_minimize_to_tray(state: State<'_, AppState>) -> bool {
+    state.minimize_to_tray.load(Ordering::Acquire)
+}
+
+#[tauri::command]
+fn set_minimize_to_tray(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    state.minimize_to_tray.store(enabled, Ordering::Release);
+    std::fs::create_dir_all(&state.data_dir)
+        .map_err(|e| format!("Не удалось создать папку настроек: {e}"))?;
+    std::fs::write(
+        state.data_dir.join("tray_mode.txt"),
+        if enabled { "1" } else { "0" },
+    )
+    .map_err(|e| format!("Не удалось сохранить настройку трея: {e}"))?;
+    Ok(enabled)
+}
+
+#[tauri::command]
 fn set_custom_app_icon(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
@@ -968,7 +1002,10 @@ fn set_custom_app_icon(
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         if let Ok(img) = tauri::image::Image::from_bytes(&png_bytes) {
-            let _ = window.set_icon(img);
+            let _ = window.set_icon(img.clone());
+            if let Some(tray) = window.app_handle().tray_by_id("akari-tray") {
+                let _ = tray.set_icon(Some(img));
+            }
         }
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1109,18 +1146,82 @@ pub fn run() {
                 proxy_port,
             );
 
-            // Restore user's chosen custom window/taskbar icon on desktop
+            // Restore user's chosen custom window/taskbar icon & build native desktop system tray
+            let minimize_to_tray_val = std::fs::read_to_string(data_dir.join("tray_mode.txt"))
+                .map(|s| s.trim() != "0")
+                .unwrap_or(true);
+            let minimize_to_tray = Arc::new(AtomicBool::new(minimize_to_tray_val));
+
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
-                if let Ok(saved_icon) = std::fs::read_to_string(data_dir.join("app_icon.txt")) {
-                    let norm = normalize_icon_id(&saved_icon);
-                    if norm != "classic" {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let bytes = load_desktop_icon_bytes(&data_dir, &norm);
-                            if let Ok(img) = tauri::image::Image::from_bytes(&bytes) {
-                                let _ = win.set_icon(img);
-                            }
+                let active_icon_id = std::fs::read_to_string(data_dir.join("app_icon.txt"))
+                    .map(|s| normalize_icon_id(&s))
+                    .unwrap_or_else(|_| "classic".into());
+                let icon_bytes = load_desktop_icon_bytes(&data_dir, &active_icon_id);
+                let tray_img = tauri::image::Image::from_bytes(&icon_bytes).ok();
+
+                if active_icon_id != "classic" {
+                    if let (Some(win), Some(img)) = (app.get_webview_window("main"), tray_img.clone()) {
+                        let _ = win.set_icon(img);
+                    }
+                }
+
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+                if let (Ok(show_item), Ok(hide_item), Ok(quit_item)) = (
+                    MenuItem::with_id(app, "tray_show", "Открыть Akari", true, None::<&str>),
+                    MenuItem::with_id(app, "tray_hide", "Свернуть в фон", true, None::<&str>),
+                    MenuItem::with_id(app, "tray_quit", "Выйти из Akari", true, None::<&str>),
+                ) {
+                    if let Ok(menu) = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]) {
+                        let mut builder = TrayIconBuilder::with_id("akari-tray")
+                            .menu(&menu)
+                            .tooltip("Akari — Аниме, манга и кино")
+                            .show_menu_on_left_click(false)
+                            .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                                "tray_show" => {
+                                    if let Some(win) = app_handle.get_webview_window("main") {
+                                        let _ = win.unminimize();
+                                        let _ = win.show();
+                                        let _ = win.set_focus();
+                                    }
+                                }
+                                "tray_hide" => {
+                                    if let Some(win) = app_handle.get_webview_window("main") {
+                                        let _ = win.hide();
+                                    }
+                                }
+                                "tray_quit" => {
+                                    if let Some(st) = app_handle.try_state::<AppState>() {
+                                        let _ = st.discord.clear_presence();
+                                    }
+                                    app_handle.exit(0);
+                                }
+                                _ => {}
+                            })
+                            .on_tray_icon_event(|tray, event| {
+                                if let TrayIconEvent::Click {
+                                    button: MouseButton::Left,
+                                    button_state: MouseButtonState::Up,
+                                    ..
+                                } = event
+                                {
+                                    let app_handle = tray.app_handle();
+                                    if let Some(win) = app_handle.get_webview_window("main") {
+                                        if win.is_visible().unwrap_or(false) {
+                                            let _ = win.set_focus();
+                                        } else {
+                                            let _ = win.unminimize();
+                                            let _ = win.show();
+                                            let _ = win.set_focus();
+                                        }
+                                    }
+                                }
+                            });
+                        if let Some(img) = tray_img {
+                            builder = builder.icon(img);
                         }
+                        let _ = builder.build(app);
                     }
                 }
             }
@@ -1138,13 +1239,34 @@ pub fn run() {
                 oauth,
                 data_dir,
                 proxy_port,
+                minimize_to_tray,
             });
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    if let Some(st) = window.app_handle().try_state::<AppState>() {
+                        if st.minimize_to_tray.load(Ordering::Acquire) {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                    }
+                }
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                let _ = (window, event);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_home_showcase,
             get_weekly_schedule,
             search_anime_by_frame,
+            search_safe_gifs,
+            get_minimize_to_tray,
+            set_minimize_to_tray,
             get_catalog,
             search_suggestions,
             get_anime_detail,

@@ -7,6 +7,10 @@ export interface AkariUserProfile {
   displayName: string;
   avatarId: string;
   avatarDataUrl: string | null;
+  avatarGifUrl?: string | null;
+  avatarDecoration?: string | null;
+  profileEffect?: string | null;
+  bannerUrl?: string | null;
   bio: string;
   role: UserRole;
   banned: boolean;
@@ -85,6 +89,8 @@ export interface RoomMember {
   username: string;
   avatarId: string;
   avatarDataUrl: string | null;
+  avatarGifUrl?: string | null;
+  avatarDecoration?: string | null;
   role: UserRole;
   isHost: boolean;
   joinedAt: number;
@@ -98,9 +104,12 @@ export interface RoomMessage {
   displayName: string;
   avatarId: string;
   avatarDataUrl: string | null;
+  avatarGifUrl?: string | null;
+  avatarDecoration?: string | null;
   role: UserRole;
   text: string;
-  kind: "chat" | "system" | "reaction";
+  gifUrl?: string | null;
+  kind: "chat" | "system" | "reaction" | "gif";
   createdAt: number;
 }
 
@@ -115,9 +124,12 @@ export interface AkariReview {
   displayName: string;
   avatarId: string;
   avatarDataUrl: string | null;
+  avatarGifUrl?: string | null;
+  avatarDecoration?: string | null;
   authorRole: UserRole;
   rating: number;
   text: string;
+  gifUrl?: string | null;
   hasSpoiler: boolean;
   likes: number;
   likedBy: string[];

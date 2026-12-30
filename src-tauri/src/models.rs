@@ -607,6 +607,16 @@ pub struct FrameSearchMatch {
     pub matched_pass: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeGifItem {
+    pub url: String,
+    pub title: String,
+    pub category: String,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub fn score_to_stars(score: Option<i32>) -> f32 {
     match score {
         Some(s) if s > 0 => {

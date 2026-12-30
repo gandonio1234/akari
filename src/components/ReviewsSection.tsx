@@ -6,11 +6,15 @@ import {
   MessageSquare,
   Pin,
   Send,
+  SmilePlus,
   Star,
   ThumbsUp,
   Trash2,
+  X,
 } from "lucide-react";
 import { RoleBadge, UserAvatar } from "../cloud/avatars";
+import { isValidSafeGifUrl } from "../cloud/cosmetics";
+import { GifPickerPopover } from "./GifPickerPopover";
 import {
   deleteReview,
   moderateReview,
@@ -42,6 +46,8 @@ export function ReviewsSection({
   const [reviews, setReviews] = useState<AkariReview[]>([]);
   const [rating, setRating] = useState(5);
   const [text, setText] = useState("");
+  const [gifUrl, setGifUrl] = useState<string | null>(null);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
   const [hasSpoiler, setHasSpoiler] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
@@ -74,8 +80,11 @@ export function ReviewsSection({
         rating,
         text,
         hasSpoiler,
+        gifUrl,
       });
       setText("");
+      setGifUrl(null);
+      setGifPickerOpen(false);
       setHasSpoiler(false);
       onNotify("Отзыв опубликован!");
     } catch (err) {
@@ -155,7 +164,34 @@ export function ReviewsSection({
           className="w-full rounded-md border border-line bg-surface px-3 py-2 text-xs text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none sm:text-sm"
         />
 
-        <div className="flex justify-end">
+        {gifUrl && (
+          <div className="relative inline-block overflow-hidden rounded-lg border border-line bg-surface">
+            <img src={gifUrl} alt="GIF" className="max-h-32 w-auto object-contain" />
+            <button
+              type="button"
+              onClick={() => setGifUrl(null)}
+              aria-label="Убрать GIF"
+              className="absolute right-1 top-1 rounded-full bg-black/80 p-1 text-white hover:bg-rosewarn"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        )}
+
+        <div className="relative flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setGifPickerOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              gifPickerOpen || gifUrl
+                ? "border-accent bg-accent/15 text-accent"
+                : "border-line bg-surface text-muted hover:border-accent/60 hover:text-ink"
+            }`}
+          >
+            <SmilePlus size={13} />
+            <span>GIF</span>
+          </button>
+
           <button
             type="submit"
             disabled={submitting || text.trim().length < 3}
@@ -168,6 +204,19 @@ export function ReviewsSection({
             )}
             <span>Опубликовать</span>
           </button>
+
+          {gifPickerOpen && (
+            <div className="absolute bottom-full left-0 z-40 mb-2 w-full max-w-md">
+              <GifPickerPopover
+                title="Прикрепить SFW GIF к отзыву"
+                onSelect={(url) => {
+                  setGifUrl(url);
+                  setGifPickerOpen(false);
+                }}
+                onClose={() => setGifPickerOpen(false)}
+              />
+            </div>
+          )}
         </div>
       </form>
       ) : (
@@ -212,6 +261,8 @@ export function ReviewsSection({
                     <UserAvatar
                       avatarId={rev.avatarId}
                       avatarDataUrl={rev.avatarDataUrl}
+                      avatarGifUrl={rev.avatarGifUrl}
+                      decoration={rev.avatarDecoration}
                       displayName={rev.displayName}
                       size="sm"
                     />
@@ -296,9 +347,20 @@ export function ReviewsSection({
                     <span>Отзыв содержит спойлер — нажмите, чтобы открыть</span>
                   </button>
                 ) : (
-                  <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-ink/90 sm:text-sm">
-                    {rev.text}
-                  </p>
+                  <div className="mt-2 space-y-2">
+                    <p className="whitespace-pre-wrap text-xs leading-relaxed text-ink/90 sm:text-sm">
+                      {rev.text}
+                    </p>
+                    {isValidSafeGifUrl(rev.gifUrl) && (
+                      <img
+                        src={rev.gifUrl!}
+                        alt="GIF"
+                        loading="lazy"
+                        decoding="async"
+                        className="max-h-44 rounded-lg border border-line object-contain"
+                      />
+                    )}
+                  </div>
                 )}
 
                 <div className="mt-2 flex items-center gap-3">

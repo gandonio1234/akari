@@ -7,6 +7,7 @@ import {
   Heart,
   Loader2,
   Play,
+  RefreshCw,
   Search,
   Star,
   Trash2,
@@ -42,6 +43,39 @@ const STATUS_LABELS: Record<UserListStatus, string> = {
   dropped: "Брошено",
 };
 
+type ExternalSource = "hikka" | "anilist" | "shikimori";
+
+const LINKED_TRACKER_KEY = "akari_linked_tracker_v1";
+
+interface LinkedTracker {
+  source: ExternalSource;
+  username: string;
+  lastSyncAt: number;
+}
+
+function loadLinkedTracker(): LinkedTracker | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LINKED_TRACKER_KEY) || "null");
+    if (
+      raw &&
+      (raw.source === "hikka" || raw.source === "anilist" || raw.source === "shikimori") &&
+      typeof raw.username === "string" &&
+      raw.username.trim().length > 0
+    ) {
+      return raw as LinkedTracker;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function sourceDisplayName(src: ExternalSource): string {
+  if (src === "hikka") return "Hikka.io";
+  if (src === "anilist") return "AniList";
+  return "Shikimori";
+}
+
 export function ListsView({
   items,
   lang,
@@ -53,9 +87,13 @@ export function ListsView({
 }: ListsViewProps) {
   const [tab, setTab] = useState<"all" | UserListStatus | "favorite">("all");
   const [queryText, setQueryText] = useState("");
+  const [linked, setLinked] = useState<LinkedTracker | null>(() => loadLinkedTracker());
+  const [syncingLinked, setSyncingLinked] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const [importSource, setImportSource] = useState<"shikimori" | "anilist">("shikimori");
-  const [importUser, setImportUser] = useState("");
+  const [importSource, setImportSource] = useState<ExternalSource>(
+    () => loadLinkedTracker()?.source ?? "hikka"
+  );
+  const [importUser, setImportUser] = useState(() => loadLinkedTracker()?.username ?? "");
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [openStatusId, setOpenStatusId] = useState<number | null>(null);
@@ -101,32 +139,46 @@ export function ListsView({
     });
   }, [items, tab, queryText]);
 
-  async function handleRunImport(e: React.FormEvent) {
-    e.preventDefault();
-    if (!importUser.trim()) return;
-    setImporting(true);
+  async function syncFromSource(source: ExternalSource, username: string, closeModal: boolean) {
+    const clean = username.trim();
+    if (!clean) return;
+    if (closeModal) setImporting(true);
+    else setSyncingLinked(true);
     setImportError(null);
     try {
-      const res = await importExternalList(importSource, importUser.trim());
+      const res = await importExternalList(source, clean);
       if (res.imported === 0) {
-        setImportError(
-          `В открытом списке ${importSource === "shikimori" ? "Shikimori" : "AniList"} пользователя «${res.username}» тайтлы не найдены.`
-        );
+        const msg = `В открытом списке ${sourceDisplayName(source)} пользователя «${res.username}» тайтлы не найдены.`;
+        if (closeModal) setImportError(msg);
+        else onNotify(msg, "error");
         return;
       }
       await onImported(res.items);
+      const nextLinked: LinkedTracker = {
+        source,
+        username: res.username,
+        lastSyncAt: Date.now(),
+      };
+      setLinked(nextLinked);
+      localStorage.setItem(LINKED_TRACKER_KEY, JSON.stringify(nextLinked));
       onNotify(
-        `Импортировано ${res.imported} аниме из ${
-          importSource === "shikimori" ? "Shikimori" : "AniList"
-        } (${res.username})`
+        `Синхронизировано ${res.imported} аниме с ${sourceDisplayName(source)} (${res.username})`
       );
-      setImportOpen(false);
-      setImportUser("");
+      if (closeModal) {
+        setImportOpen(false);
+      }
     } catch (err) {
-      setImportError(String(err));
+      if (closeModal) setImportError(String(err));
+      else onNotify(String(err), "error");
     } finally {
       setImporting(false);
+      setSyncingLinked(false);
     }
+  }
+
+  async function handleRunImport(e: React.FormEvent) {
+    e.preventDefault();
+    await syncFromSource(importSource, importUser, true);
   }
 
   return (
@@ -142,17 +194,33 @@ export function ListsView({
               Хранятся локально и автоматически синхронизируются с аккаунтом на всех устройствах
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setImportError(null);
-              setImportOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-ink transition-colors hover:bg-accent-strong"
-          >
-            <Download size={14} />
-            <span>Импорт Shikimori / AniList</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {linked && (
+              <button
+                type="button"
+                disabled={syncingLinked}
+                onClick={() => void syncFromSource(linked.source, linked.username, false)}
+                title={`Обновить список из ${sourceDisplayName(linked.source)} (${linked.username})`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-accent/50 bg-accent/10 px-3 py-2 text-xs font-semibold text-accent transition-colors hover:bg-accent/20 disabled:opacity-50"
+              >
+                <RefreshCw size={13} className={syncingLinked ? "animate-spin" : ""} />
+                <span>
+                  Синхр. {sourceDisplayName(linked.source)} ({linked.username})
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setImportError(null);
+                setImportOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-ink transition-colors hover:bg-accent-strong"
+            >
+              <Download size={14} />
+              <span>Hikka / AniList / Shikimori</span>
+            </button>
+          </div>
         </div>
 
         {/* Status Tabs + Search */}
@@ -409,7 +477,7 @@ export function ListsView({
           <div className="w-full max-w-md rounded-xl border border-line bg-surface shadow-2xl">
             <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
               <h2 className="text-sm font-bold text-ink">
-                Импорт с Shikimori или AniList
+                Синхронизация с Hikka, AniList или Shikimori
               </h2>
               <button
                 type="button"
@@ -421,34 +489,38 @@ export function ListsView({
             </div>
 
             <form onSubmit={(e) => void handleRunImport(e)} className="space-y-4 p-4">
-              <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-line bg-canvas p-1">
-                <button
-                  type="button"
-                  onClick={() => setImportSource("shikimori")}
-                  className={`rounded-md py-1.5 text-xs font-semibold transition-colors ${
-                    importSource === "shikimori"
-                      ? "bg-accent text-accent-ink"
-                      : "text-muted hover:text-ink"
-                  }`}
-                >
-                  Shikimori
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setImportSource("anilist")}
-                  className={`rounded-md py-1.5 text-xs font-semibold transition-colors ${
-                    importSource === "anilist"
-                      ? "bg-accent text-accent-ink"
-                      : "text-muted hover:text-ink"
-                  }`}
-                >
-                  AniList
-                </button>
+              <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-line bg-canvas p-1">
+                {(
+                  [
+                    { id: "hikka", label: "Hikka.io" },
+                    { id: "anilist", label: "AniList" },
+                    { id: "shikimori", label: "Shikimori" },
+                  ] as { id: ExternalSource; label: string }[]
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setImportSource(s.id)}
+                    className={`rounded-md py-1.5 text-xs font-semibold transition-colors ${
+                      importSource === s.id
+                        ? "bg-accent text-accent-ink"
+                        : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
               </div>
 
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-muted">
-                  Публичный никнейм ({importSource === "shikimori" ? "shikimori.one" : "anilist.co"})
+                  Публичный никнейм (
+                  {importSource === "hikka"
+                    ? "hikka.io"
+                    : importSource === "anilist"
+                    ? "anilist.co"
+                    : "shikimori.one"}
+                  )
                 </label>
                 <input
                   type="text"

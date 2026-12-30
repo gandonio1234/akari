@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import Hls from "hls.js";
+import type Hls from "hls.js";
 import {
   ArrowLeft,
   Check,
@@ -27,6 +27,7 @@ import {
   Shield,
   SkipBack,
   SkipForward,
+  SmilePlus,
   Unlock,
   UserMinus,
   UserPlus,
@@ -41,6 +42,8 @@ import {
   launchEpisodePlayer,
 } from "../api/tauri";
 import { RoleBadge, UserAvatar } from "../cloud/avatars";
+import { isValidSafeGifUrl } from "../cloud/cosmetics";
+import { GifPickerPopover } from "./GifPickerPopover";
 import {
   addFriendByUsername,
   closeAndDeleteStream,
@@ -208,6 +211,7 @@ export function WatchTogetherView({
   const [floating, setFloating] = useState<FloatingEmoji[]>([]);
   const [hostVoices, setHostVoices] = useState<VoiceoverInfo[]>([]);
   const [confirmCloseRoom, setConfirmCloseRoom] = useState(false);
+  const [chatGifOpen, setChatGifOpen] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -480,13 +484,16 @@ export function WatchTogetherView({
       player: "webView",
     })
       .then((res) => {
-        if (!cancelled) setStream(res.stream);
+        if (!cancelled) {
+          setStream(res.stream);
+          setStreamLoading(false);
+        }
       })
       .catch((err) => {
-        if (!cancelled) setStreamError(String(err));
-      })
-      .finally(() => {
-        if (!cancelled) setStreamLoading(false);
+        if (!cancelled) {
+          setStreamError(String(err));
+          setStreamLoading(false);
+        }
       });
     return () => {
       cancelled = true;
@@ -509,11 +516,12 @@ export function WatchTogetherView({
     }
   }, []);
 
-  // Attach stream to `<video>` via hls.js with automatic network/media recovery
+  // Attach stream to `<video>` via lazy hls.js with guaranteed mount & Linux solo-playback fix!
   useEffect(() => {
     const v = videoRef.current;
-    if (!v || !stream || stream.streamKind === "embedIframe") return;
+    if (!v || !stream || streamLoading || stream.streamKind === "embedIframe") return;
 
+    let disposed = false;
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
@@ -523,50 +531,59 @@ export function WatchTogetherView({
     const isHls =
       stream.mimeType.toLowerCase().includes("mpegurl") || src.includes(".m3u8");
 
-    if (isHls && Hls.isSupported()) {
-      let networkRetries = 0;
-      const hls = new Hls({
-        enableWorker: true,
-        startLevel: -1,
-        abrEwmaDefaultEstimate: 850_000,
-        maxBufferLength: 20,
-        maxMaxBufferLength: 45,
-        maxBufferHole: 2.5,
-      });
-      hlsRef.current = hls;
-      hls.loadSource(src);
-      hls.attachMedia(v);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        networkRetries = 0;
-        const curRoom = roomRef.current;
-        if (curRoom) {
-          const target = computeLiveTargetSec(curRoom);
-          if (target > 2) {
-            try {
-              v.currentTime = target;
-              setLocalTime(target);
-            } catch {
-              pendingSeekRef.current = target;
+    if (isHls) {
+      void import("hls.js").then(({ default: HlsLib }) => {
+        if (disposed) return;
+        if (!HlsLib.isSupported()) {
+          v.src = src;
+          v.load();
+          return;
+        }
+        let networkRetries = 0;
+        const hls = new HlsLib({
+          enableWorker: true,
+          startLevel: -1,
+          abrEwmaDefaultEstimate: 850_000,
+          maxBufferLength: 20,
+          maxMaxBufferLength: 45,
+          maxBufferHole: 2.5,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(src);
+        hls.attachMedia(v);
+        hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
+          if (disposed) return;
+          networkRetries = 0;
+          const curRoom = roomRef.current;
+          if (curRoom) {
+            const target = computeLiveTargetSec(curRoom);
+            if (target > 2) {
+              try {
+                v.currentTime = target;
+                setLocalTime(target);
+              } catch {
+                pendingSeekRef.current = target;
+              }
+            }
+            if (curRoom.isPlaying) {
+              void safePlayVideo(v);
             }
           }
-          if (curRoom.isPlaying) {
-            void safePlayVideo(v);
+        });
+        hls.on(HlsLib.Events.FRAG_LOADED, () => {
+          networkRetries = 0;
+        });
+        hls.on(HlsLib.Events.ERROR, (_ev, data) => {
+          if (!data.fatal) return;
+          if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR && networkRetries < 8) {
+            networkRetries += 1;
+            hls.startLoad();
+          } else if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+          } else {
+            setStreamError("Поток прервался. Нажмите «Обновить» или выберите другую озвучку.");
           }
-        }
-      });
-      hls.on(Hls.Events.FRAG_LOADED, () => {
-        networkRetries = 0;
-      });
-      hls.on(Hls.Events.ERROR, (_ev, data) => {
-        if (!data.fatal) return;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 8) {
-          networkRetries += 1;
-          hls.startLoad();
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          hls.recoverMediaError();
-        } else {
-          setStreamError("Поток прервался. Нажмите «Обновить» или выберите другую озвучку.");
-        }
+        });
       });
     } else {
       v.src = src;
@@ -575,16 +592,18 @@ export function WatchTogetherView({
       if (curRoom) {
         const target = computeLiveTargetSec(curRoom);
         if (target > 2) pendingSeekRef.current = target;
+        if (curRoom.isPlaying) void safePlayVideo(v);
       }
     }
 
     return () => {
+      disposed = true;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
     };
-  }, [stream]);
+  }, [stream, streamLoading, computeLiveTargetSec, safePlayVideo]);
 
   // Sync incoming room play/pause/seek commands with drift correction
   useEffect(() => {
@@ -790,10 +809,17 @@ export function WatchTogetherView({
   async function handleSyncedPlayPause() {
     const v = videoRef.current;
     if (!room || !v || !canControl) return;
+    if (streamLoading) return;
     const nextPlay = v.paused;
-    const cur = v.currentTime;
-    if (nextPlay) void safePlayVideo(v);
-    else v.pause();
+    const cur = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+    if (nextPlay) {
+      if (v.readyState === 0 && hlsRef.current) {
+        hlsRef.current.startLoad(cur > 0 ? cur : -1);
+      }
+      void safePlayVideo(v);
+    } else {
+      v.pause();
+    }
     try {
       await updateRoomPlayback(room.id, profile.uid, {
         isPlaying: nextPlay,
@@ -885,6 +911,20 @@ export function WatchTogetherView({
       await sendRoomMessage(room.id, profile, text, "chat");
     } catch (err) {
       setChatInput(text);
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    }
+  }
+
+  async function handleSendGif(gifUrl: string, label: string) {
+    if (!room) return;
+    if (amMuted || profile.muted || chatBlocked) {
+      onNotify(chatBlocked ? "Хост закрыл чат в этом стриме." : "Вам ограничена отправка сообщений в этой комнате.", "error");
+      return;
+    }
+    setChatGifOpen(false);
+    try {
+      await sendRoomMessage(room.id, profile, label || "GIF", "gif", gifUrl);
+    } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), "error");
     }
   }
@@ -1034,11 +1074,7 @@ export function WatchTogetherView({
           {/* Video Stage */}
           <div ref={stageRef} className="flex flex-col bg-black lg:flex-1">
             <div className="relative aspect-video w-full bg-black lg:h-full lg:flex-1">
-              {streamLoading ? (
-                <div className="flex h-full items-center justify-center">
-                  <Loader2 size={28} className="animate-spin text-accent" />
-                </div>
-              ) : streamError ? (
+              {streamError ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-xs text-rosewarn">
                   <p>{streamError}</p>
                   <button
@@ -1103,7 +1139,12 @@ export function WatchTogetherView({
                     }}
                     className="h-full w-full cursor-pointer object-contain"
                   />
-                  {needsTapToPlay && (
+                  {streamLoading && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/70">
+                      <Loader2 size={28} className="animate-spin text-accent" />
+                    </div>
+                  )}
+                  {!streamLoading && needsTapToPlay && (
                     <div className="absolute inset-0 flex items-center justify-center bg-black/65 p-4">
                       <button
                         type="button"
@@ -1112,6 +1153,18 @@ export function WatchTogetherView({
                       >
                         <Play size={16} className="fill-current" />
                         <span>Нажмите для синхронизации и звука</span>
+                      </button>
+                    </div>
+                  )}
+                  {!streamLoading && !needsTapToPlay && !localPlaying && canControl && stream && (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 p-4">
+                      <button
+                        type="button"
+                        onClick={() => void handleSyncedPlayPause()}
+                        className="pointer-events-auto inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-3 text-sm font-bold text-accent-ink shadow-xl transition-transform hover:scale-105 hover:bg-accent-strong"
+                      >
+                        <Play size={18} className="fill-current" />
+                        <span>Запустить серию {room.episode}</span>
                       </button>
                     </div>
                   )}
@@ -1392,6 +1445,8 @@ export function WatchTogetherView({
                         <UserAvatar
                           avatarId={m.avatarId}
                           avatarDataUrl={m.avatarDataUrl}
+                          avatarGifUrl={m.avatarGifUrl}
+                          decoration={m.avatarDecoration}
                           displayName={m.displayName}
                           size="xs"
                         />
@@ -1406,7 +1461,17 @@ export function WatchTogetherView({
                               compact
                             />
                           </div>
-                          <p className="break-words text-xs text-ink/90">{m.text}</p>
+                          {m.kind === "gif" && isValidSafeGifUrl(m.gifUrl) ? (
+                            <img
+                              src={m.gifUrl!}
+                              alt={m.text || "GIF"}
+                              loading="lazy"
+                              decoding="async"
+                              className="mt-1 max-h-36 rounded-lg border border-line object-contain"
+                            />
+                          ) : (
+                            <p className="break-words text-xs text-ink/90">{m.text}</p>
+                          )}
                         </div>
                       </div>
                     )
@@ -1414,26 +1479,50 @@ export function WatchTogetherView({
                   <div ref={chatEndRef} />
                 </div>
 
-                <form
-                  onSubmit={(e) => void handleSendChat(e)}
-                  className="flex items-center gap-1.5 border-t border-line p-2.5"
-                >
-                  <input
-                    type="text"
-                    value={chatInput}
-                    disabled={amMuted || profile.muted || chatBlocked}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    placeholder={chatBlocked ? "Чат закрыт хостом" : amMuted ? "Чат отключён" : "Написать сообщение..."}
-                    className="min-w-0 flex-1 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={amMuted || profile.muted || chatBlocked || !chatInput.trim()}
-                    className="rounded-md bg-accent p-1.5 text-accent-ink disabled:opacity-40"
+                <div className="relative border-t border-line">
+                  {chatGifOpen && (
+                    <div className="absolute bottom-full right-2 z-40 mb-2 w-[310px] sm:w-[340px]">
+                      <GifPickerPopover
+                        title="Отправить SFW GIF в чат"
+                        onSelect={(url, label) => void handleSendGif(url, label)}
+                        onClose={() => setChatGifOpen(false)}
+                      />
+                    </div>
+                  )}
+                  <form
+                    onSubmit={(e) => void handleSendChat(e)}
+                    className="flex items-center gap-1.5 p-2.5"
                   >
-                    <Send size={14} />
-                  </button>
-                </form>
+                    <button
+                      type="button"
+                      disabled={amMuted || profile.muted || chatBlocked}
+                      onClick={() => setChatGifOpen((v) => !v)}
+                      title="Отправить безопасную GIF"
+                      className={`rounded-md border p-1.5 transition-colors disabled:opacity-40 ${
+                        chatGifOpen
+                          ? "border-accent bg-accent/15 text-accent"
+                          : "border-line bg-canvas text-muted hover:border-accent/60 hover:text-ink"
+                      }`}
+                    >
+                      <SmilePlus size={14} />
+                    </button>
+                    <input
+                      type="text"
+                      value={chatInput}
+                      disabled={amMuted || profile.muted || chatBlocked}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder={chatBlocked ? "Чат закрыт хостом" : amMuted ? "Чат отключён" : "Написать сообщение..."}
+                      className="min-w-0 flex-1 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={amMuted || profile.muted || chatBlocked || !chatInput.trim()}
+                      className="rounded-md bg-accent p-1.5 text-accent-ink disabled:opacity-40"
+                    >
+                      <Send size={14} />
+                    </button>
+                  </form>
+                </div>
               </>
             )}
 
@@ -1450,6 +1539,8 @@ export function WatchTogetherView({
                         <UserAvatar
                           avatarId={m.avatarId}
                           avatarDataUrl={m.avatarDataUrl}
+                          avatarGifUrl={m.avatarGifUrl}
+                          decoration={m.avatarDecoration}
                           displayName={m.displayName}
                           size="xs"
                         />
