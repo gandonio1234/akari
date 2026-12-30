@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AiringScheduleEntry,
   AnimeDetail,
   AnimeLookup,
   AppIconId,
@@ -18,6 +19,7 @@ import type {
   EnqueueDownloadRequest,
   EpisodeProgress,
   ExternalImportResult,
+  FrameSearchMatch,
   HomeShowcase,
   LocalMediaItem,
   MangaDetail,
@@ -423,4 +425,30 @@ export async function startGoogleBrowserSignIn(
 
 export async function cancelGoogleBrowserSignIn(): Promise<void> {
   return invoke<void>("cancel_google_browser_sign_in");
+}
+
+// --- Weekly Schedule & Frame Search (v5.5.0) ---
+
+export async function fetchWeeklySchedule(
+  includeAdult: boolean,
+  offlineMode: boolean,
+  forceRefresh = false
+): Promise<AiringScheduleEntry[]> {
+  return invoke<AiringScheduleEntry[]>("get_weekly_schedule", {
+    includeAdult,
+    offlineMode,
+    forceRefresh,
+  });
+}
+
+export async function searchAnimeByFrame(
+  imageBytes: number[],
+  mimeType: string,
+  includeAdult: boolean
+): Promise<FrameSearchMatch[]> {
+  return invoke<FrameSearchMatch[]>("search_anime_by_frame", {
+    imageBytes,
+    mimeType,
+    includeAdult,
+  });
 }

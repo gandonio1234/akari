@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Award,
   CheckCircle2,
   Gamepad2,
   ImagePlus,
@@ -12,7 +13,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { APP_ICONS, type AppIconId } from "../types/anime";
+import { APP_ICONS, type AppIconId, type UserListItem, type WatchProgress } from "../types/anime";
 import {
   PRESET_AVATARS,
   RoleBadge,
@@ -45,6 +46,8 @@ interface ProfileModalProps {
   appVersion: string;
   appIcon: AppIconId;
   customIcons: CustomAppIconItem[];
+  watchHistory?: WatchProgress[];
+  userLists?: UserListItem[];
   onSelectAppIcon: (iconId: AppIconId) => void;
   onUploadCustomIcon: (slug: string, label: string, dataUrl: string, pngBytes: number[]) => Promise<void>;
   onDeleteCustomIcon: (iconId: string) => Promise<void>;
@@ -62,6 +65,8 @@ export function ProfileModal({
   appVersion,
   appIcon,
   customIcons,
+  watchHistory = [],
+  userLists = [],
   onSelectAppIcon,
   onUploadCustomIcon,
   onDeleteCustomIcon,
@@ -308,6 +313,100 @@ export function ProfileModal({
               <span>Почта подтверждена · синхронизация ПК и телефона активна</span>
             </div>
           )}
+
+          {/* Real Watch Stats, Level & Achievements */}
+          {(() => {
+            const watchedTitles = Math.max(
+              watchHistory.length,
+              userLists.filter((x) => x.status === "watching" || x.status === "completed").length
+            );
+            const completedCount = userLists.filter((x) => x.status === "completed").length;
+            const totalEpisodes = Math.max(
+              watchHistory.reduce((acc, item) => acc + Math.max(1, Math.floor(item.episode || 1)), 0),
+              userLists.reduce(
+                (acc, item) =>
+                  acc +
+                  (item.status === "completed"
+                    ? Math.max(item.totalEpisodes ?? 12, item.lastKnownEpisode || 0)
+                    : item.lastKnownEpisode || 0),
+                0
+              )
+            );
+            const estHours = Math.round((totalEpisodes * 24) / 60);
+            const xp = totalEpisodes * 15 + completedCount * 80 + userLists.length * 10;
+            const level = Math.max(1, Math.floor(Math.sqrt(xp / 45)) + 1);
+            const currLvlXp = (level - 1) * (level - 1) * 45;
+            const nextLvlXp = level * level * 45;
+            const levelPct = Math.min(
+              100,
+              Math.max(6, Math.round(((xp - currLvlXp) / Math.max(1, nextLvlXp - currLvlXp)) * 100))
+            );
+            const rankTitle =
+              level >= 15
+                ? "Легенда Akari"
+                : level >= 10
+                ? "Отаку"
+                : level >= 5
+                ? "Ценитель"
+                : level >= 2
+                ? "Зритель"
+                : "Новичок";
+            const badges: string[] = [];
+            if (totalEpisodes >= 1) badges.push("Первая серия");
+            if (totalEpisodes >= 12) badges.push("Марафонец");
+            if (totalEpisodes >= 50) badges.push("50+ серий");
+            if (completedCount >= 1) badges.push("Финалист");
+            if (userLists.length >= 5) badges.push("Коллекционер");
+            if (customIcons.length > 0 || customAvatars.length > 0) badges.push("Свой стиль");
+
+            return (
+              <div className="space-y-2.5 rounded-lg border border-line bg-canvas/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Award size={15} className="text-accent" />
+                    <span className="text-xs font-bold text-ink">
+                      Ур. {level} · {rankTitle}
+                    </span>
+                  </div>
+                  <span className="text-[11px] tabular-nums text-muted">
+                    {xp} XP
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
+                  <div
+                    className="h-full rounded-full bg-accent transition-all"
+                    style={{ width: `${levelPct}%` }}
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2 pt-0.5 text-center">
+                  <div className="rounded-md bg-elevated/70 px-2 py-1.5">
+                    <div className="text-sm font-bold tabular-nums text-ink">{totalEpisodes}</div>
+                    <div className="text-[10px] text-muted">Серий</div>
+                  </div>
+                  <div className="rounded-md bg-elevated/70 px-2 py-1.5">
+                    <div className="text-sm font-bold tabular-nums text-ink">{estHours} ч</div>
+                    <div className="text-[10px] text-muted">Просмотра</div>
+                  </div>
+                  <div className="rounded-md bg-elevated/70 px-2 py-1.5">
+                    <div className="text-sm font-bold tabular-nums text-ink">{watchedTitles}</div>
+                    <div className="text-[10px] text-muted">Тайтлов</div>
+                  </div>
+                </div>
+                {badges.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {badges.map((b) => (
+                      <span
+                        key={b}
+                        className="rounded border border-accent/30 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent"
+                      >
+                        {b}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="space-y-3">
             <div>

@@ -1,25 +1,28 @@
 {
-  "version": "5.4.0",
-  "tag": "v5.4.0",
-  "releaseName": "Akari v5.4.0 — Иконки с персонажами, свои иконки и аватарки, 12 активностей Discord и Центр Создателя",
-  "publishedAt": "2026-12-30T11:00:00Z",
-  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.4.0",
-  "changelog": "• 12 иконок Akari (6 минималистичных + 6 новых с персонажами: Фрирен, Сукуна, Джин-Ву, Макима, Луффи, Zero Two) для ПК и Android, плюс загрузка своей пользовательской иконки (хранится пока не удалите и меняется в окне/шапке).\n• 14 новых аватарок (Фрирен, Сукуна, Джин-Ву, Сайтама, Лелуш, Гатс, Зоро, Пауэр, Рем, Дио + Squid Game, Fallout, Arcane, Sherlock) и постоянная вкладка «Мои фото» для своих загруженных аватарок.\n• 12 активностей Discord Rich Presence с персонажами + сохранение собственных пресетов.\n• Рулетка «Что посмотреть?» на главном экране, ускорение старта за счёт разделения бандла (399 КБ вместо 1.37 МБ) и расширенный Центр управления Создателя с аналитикой, диагностикой сервисов и инструментами.\n• Официальный сайт для скачивания в 1 клик: https://akari-anime-cloud.web.app",
+  "version": "5.5.0",
+  "tag": "v5.5.0",
+  "releaseName": "Akari v5.5.0 — Провайдер AnimeON UA (1080p HLS), Календарь онгоингов, Поиск по кадру, Любимые озвучки и Уровень профиля",
+  "publishedAt": "2026-12-30T12:00:00Z",
+  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.5.0",
+  "changelog": "• Встроен источник AnimeON UA (прямые 1080p HLS потоки через Ashdi без рекламы: FanVoxUA, Glass Moon, Inari, Amanogawa, 4UA, Далі буде, Рідний Голос и др. + офлайн-загрузка).\n• Интерактивный Календарь онгоингов по дням недели (Сегодня, Завтра, Пн–Вс) с точным временем выхода по вашему часовому поясу, таймером и фильтром «Из моих списков».\n• Поиск аниме по скриншоту / кадру (Trace.moe AI) прямо в строке поиска — загрузка файла, перетаскивание или вставка Ctrl+V, с определением серии и таймкода.\n• Любимые озвучки (★): закрепите любимые студии, и плеер будет поднимать их наверх и выбирать автоматически в каждом новом аниме.\n• Карточка статистики, уровень профиля и реальные достижения в окне профиля на основе вашей истории просмотра и списков.",
   "assets": {
     "android": {
       "name": "Akari-Android.apk",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.4.0/Akari-Android.apk",
-      "size": 23499441
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.5.0/Akari-Android.apk",
+      "size": 23663637,
+      "sha256": "d6358c1e93e93acc440c563298b6915113c6e80a1e62b99de28c9e9a1cf525e6"
     },
     "windows": {
       "name": "Akari-Windows-x64.exe",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.4.0/Akari-Windows-x64.exe",
-      "size": 23731712
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.5.0/Akari-Windows-x64.exe",
+      "size": 22164480,
+      "sha256": "3123f33bd8865d86db0eface69d4226912584a85be5f732037ab2c617b87076a"
     },
     "linux": {
       "name": "akari-linux-x86_64",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.4.0/akari-linux-x86_64",
-      "size": 19838600
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.5.0/akari-linux-x86_64",
+      "size": 18188840,
+      "sha256": "2072b17441001f1b326edf5b5fef0079e9e54f91d48c98fb4e0f481c65796f16"
     }
   }
 }

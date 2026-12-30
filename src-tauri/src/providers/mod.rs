@@ -1,5 +1,6 @@
 pub mod anilibria;
 pub mod animelib;
+pub mod animeon;
 pub mod animevost;
 pub mod anitube;
 pub mod kodik_extract;
@@ -11,6 +12,7 @@ use crate::models::{
 };
 use crate::providers::anilibria::AniLibriaProvider;
 use crate::providers::animelib::AnimeLibProvider;
+use crate::providers::animeon::AnimeOnProvider;
 use crate::providers::animevost::AnimeVostProvider;
 use crate::providers::anitube::AniTubeProvider;
 use crate::providers::yummyanime::YummyAnimeProvider;
@@ -259,6 +261,7 @@ impl ProviderRegistry {
         let builtin: Vec<Arc<dyn SourceProvider>> = vec![
             Arc::new(AniLibriaProvider::new(http.clone())),
             Arc::new(AnimeVostProvider::new(http.clone())),
+            Arc::new(AnimeOnProvider::new(http.clone())),
             Arc::new(AniTubeProvider::new(http.clone())),
             Arc::new(YummyAnimeProvider::new(http.clone())),
             Arc::new(AnimeLibProvider::new(http.clone())),
@@ -437,7 +440,10 @@ impl ProviderRegistry {
                 if is_libria && vo.provider_id != "anilibria" {
                     return 0;
                 }
-                if vo.provider_id == "animevost" || vo.provider_id == "anitube" {
+                if vo.provider_id == "animevost"
+                    || vo.provider_id == "animeon"
+                    || vo.provider_id == "anitube"
+                {
                     return 1;
                 }
                 if [

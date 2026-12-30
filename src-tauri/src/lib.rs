@@ -918,6 +918,33 @@ fn set_app_icon(
 }
 
 #[tauri::command]
+async fn get_weekly_schedule(
+    state: State<'_, AppState>,
+    include_adult: bool,
+    offline_mode: bool,
+    force_refresh: Option<bool>,
+) -> Result<Vec<crate::models::AiringScheduleEntry>, String> {
+    state
+        .catalog
+        .get_weekly_schedule(include_adult, offline_mode, force_refresh.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn search_anime_by_frame(
+    state: State<'_, AppState>,
+    image_bytes: Vec<u8>,
+    mime_type: String,
+    include_adult: bool,
+) -> Result<Vec<crate::models::FrameSearchMatch>, String> {
+    state
+        .catalog
+        .search_anime_by_frame(image_bytes, &mime_type, include_adult)
+        .await
+}
+
+#[tauri::command]
 fn set_custom_app_icon(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
@@ -1112,6 +1139,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_home_showcase,
+            get_weekly_schedule,
+            search_anime_by_frame,
             get_catalog,
             search_suggestions,
             get_anime_detail,

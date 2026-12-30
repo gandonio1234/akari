@@ -21,6 +21,7 @@ import {
   RotateCw,
   Search,
   Square,
+  Star,
   Tv,
   Users,
 } from "lucide-react";
@@ -102,6 +103,27 @@ function stripSpoilersSafe(text: string): string {
     .trim();
 }
 
+const FAV_STUDIOS_KEY = "akari_favorite_studios";
+
+function normalizeStudioKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\[ua[^\]]*\]/g, "")
+    .replace(/\(резерв[^)]*\)/g, "")
+    .replace(/\(прямой[^)]*\)/g, "")
+    .replace(/\.tv/g, "")
+    .trim();
+}
+
+function loadFavoriteStudios(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FAV_STUDIOS_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export function AnimePage({
   animeId,
   lang,
@@ -145,6 +167,7 @@ export function AnimePage({
   const [voError, setVoError] = useState<string | null>(null);
   const [studioFilter, setStudioFilter] = useState<"all" | "ru" | "ua" | "sub">("all");
   const [studioSearch, setStudioSearch] = useState("");
+  const [favoriteStudios, setFavoriteStudios] = useState<string[]>(() => loadFavoriteStudios());
   const [selectedVoId, setSelectedVoId] = useState<string>("");
   const [selectedEpisode, setSelectedEpisode] = useState<number>(1);
   const [selectedQuality, setSelectedQuality] = useState<string>("1080p");
@@ -298,6 +321,13 @@ export function AnimePage({
             list.find((v) => v.id === lastSaved.voiceoverId) ??
             list.find((v) => v.providerId === lastSaved.providerId);
           if (exactVo) pickedVo = exactVo;
+        } else {
+          // Auto-select user's pinned favorite studio (just like AnimeON!)
+          const favs = loadFavoriteStudios();
+          if (favs.length > 0) {
+            const favMatch = list.find((v) => favs.includes(normalizeStudioKey(v.name)));
+            if (favMatch) pickedVo = favMatch;
+          }
         }
 
         let targetEp = pickedVo.episodes[0];
@@ -352,9 +382,25 @@ export function AnimePage({
     };
   }, [detail?.id]);
 
+  function toggleFavoriteStudio(voName: string) {
+    const key = normalizeStudioKey(voName);
+    if (!key) return;
+    setFavoriteStudios((prev) => {
+      const exists = prev.includes(key);
+      const next = exists ? prev.filter((k) => k !== key) : [key, ...prev.slice(0, 11)];
+      localStorage.setItem(FAV_STUDIOS_KEY, JSON.stringify(next));
+      onNotify(
+        exists
+          ? `Студия «${voName}» убрана из любимых.`
+          : `«${voName}» добавлена в любимые — плеер будет выбирать её автоматически.`
+      );
+      return next;
+    });
+  }
+
   const filteredVoiceovers = useMemo(() => {
     const q = studioSearch.trim().toLowerCase();
-    return voiceovers.filter((vo) => {
+    const filtered = voiceovers.filter((vo) => {
       if (studioFilter === "ru" && (vo.language !== "RU" || vo.kind === "sub")) return false;
       if (studioFilter === "ua" && vo.language !== "UA") return false;
       if (studioFilter === "sub" && vo.kind !== "sub") return false;
@@ -363,7 +409,13 @@ export function AnimePage({
       }
       return true;
     });
-  }, [voiceovers, studioFilter, studioSearch]);
+    if (favoriteStudios.length === 0) return filtered;
+    return [...filtered].sort((a, b) => {
+      const af = favoriteStudios.includes(normalizeStudioKey(a.name)) ? 0 : 1;
+      const bf = favoriteStudios.includes(normalizeStudioKey(b.name)) ? 0 : 1;
+      return af - bf;
+    });
+  }, [voiceovers, studioFilter, studioSearch, favoriteStudios]);
 
   const activeVoiceover = useMemo(
     () =>
@@ -1284,40 +1336,59 @@ export function AnimePage({
                     <div className="flex flex-wrap gap-1.5">
                       {filteredVoiceovers.map((vo) => {
                         const active = vo.id === activeVoiceover.id;
+                        const isFav = favoriteStudios.includes(normalizeStudioKey(vo.name));
                         return (
-                          <button
+                          <div
                             key={vo.id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedVoId(vo.id);
-                              const sameEp = vo.episodes.find(
-                                (e) => e.number === selectedEpisode
-                              );
-                              const targetEp = sameEp ?? vo.episodes[0];
-                              if (targetEp) {
-                                setSelectedEpisode(targetEp.number);
-                                const savedQ = localStorage.getItem("akari_preferred_quality");
-          const q =
-            (savedQ && savedQ !== "auto" && targetEp.qualities.includes(savedQ)
-              ? savedQ
-              : targetEp.qualities.includes("1080p")
-                ? "1080p"
-                : targetEp.qualities[0]) ?? "1080p";
-                                setSelectedQuality(q);
-                                if (activeStream) {
-                                  void startPlayback(detail, vo, targetEp.number, q);
-                                }
-                              }
-                            }}
-                            className={`rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
+                            className={`inline-flex items-center rounded-md border text-xs transition-colors ${
                               active
                                 ? "border-accent bg-accent/15 font-semibold text-accent"
                                 : "border-line bg-elevated/80 text-ink hover:border-muted/60"
                             }`}
                           >
-                            {vo.name}{" "}
-                            <span className="text-muted">({vo.episodeCount})</span>
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedVoId(vo.id);
+                                const sameEp = vo.episodes.find(
+                                  (e) => e.number === selectedEpisode
+                                );
+                                const targetEp = sameEp ?? vo.episodes[0];
+                                if (targetEp) {
+                                  setSelectedEpisode(targetEp.number);
+                                  const savedQ = localStorage.getItem("akari_preferred_quality");
+                                  const q =
+                                    (savedQ && savedQ !== "auto" && targetEp.qualities.includes(savedQ)
+                                      ? savedQ
+                                      : targetEp.qualities.includes("1080p")
+                                        ? "1080p"
+                                        : targetEp.qualities[0]) ?? "1080p";
+                                  setSelectedQuality(q);
+                                  if (activeStream) {
+                                    void startPlayback(detail, vo, targetEp.number, q);
+                                  }
+                                }
+                              }}
+                              className="py-1.5 pl-2.5 pr-1.5"
+                            >
+                              {vo.name}{" "}
+                              <span className="text-muted">({vo.episodeCount})</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleFavoriteStudio(vo.name);
+                              }}
+                              title={isFav ? "Убрать из любимых озвучек" : "Сделать любимой озвучкой (автовыбор)"}
+                              aria-label={isFav ? "Убрать из любимых" : "Сделать любимой озвучкой"}
+                              className={`py-1.5 pr-2 pl-0.5 transition-colors ${
+                                isFav ? "text-accent" : "text-muted/50 hover:text-accent"
+                              }`}
+                            >
+                              <Star size={12} className={isFav ? "fill-accent" : ""} />
+                            </button>
+                          </div>
                         );
                       })}
                     </div>

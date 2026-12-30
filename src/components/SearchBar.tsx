@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, Search, X } from "lucide-react";
+import { Camera, Loader2, Search, X } from "lucide-react";
 import { fetchSearchSuggestions } from "../api/tauri";
 import { useDebounce } from "../hooks/useDebounce";
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
@@ -12,6 +12,7 @@ interface SearchBarProps {
   offlineMode: boolean;
   onChange: (next: string) => void;
   onSelectAnime: (animeId: number) => void;
+  onOpenFrameSearch?: () => void;
 }
 
 export function SearchBar({
@@ -21,6 +22,7 @@ export function SearchBar({
   offlineMode,
   onChange,
   onSelectAnime,
+  onOpenFrameSearch,
 }: SearchBarProps) {
   const t = DICTIONARIES[lang];
   const [open, setOpen] = useState(false);
@@ -111,28 +113,40 @@ export function SearchBar({
           onKeyDown={handleKeyDown}
           placeholder={t.searchPlaceholder}
           aria-label={t.searchPlaceholder}
-          className="w-full rounded-lg border border-line bg-surface py-1.5 pl-9 pr-8 text-sm text-ink placeholder:text-muted/75 transition-colors focus:border-accent focus:outline-none"
+          className={`w-full rounded-lg border border-line bg-surface py-1.5 pl-9 text-sm text-ink placeholder:text-muted/75 transition-colors focus:border-accent focus:outline-none ${
+            onOpenFrameSearch ? "pr-16" : "pr-8"
+          }`}
         />
-        {loading ? (
-          <Loader2
-            size={14}
-            className="absolute right-3 animate-spin text-accent"
-          />
-        ) : (
-          value.length > 0 && (
+        <div className="absolute right-2 flex items-center gap-1">
+          {loading ? (
+            <Loader2 size={14} className="animate-spin text-accent" />
+          ) : (
+            value.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onChange("");
+                  setSuggestions([]);
+                }}
+                aria-label="Clear search"
+                className="rounded p-0.5 text-muted hover:text-ink"
+              >
+                <X size={14} />
+              </button>
+            )
+          )}
+          {onOpenFrameSearch && !offlineMode && (
             <button
               type="button"
-              onClick={() => {
-                onChange("");
-                setSuggestions([]);
-              }}
-              aria-label="Clear search"
-              className="absolute right-2 rounded p-0.5 text-muted hover:text-ink"
+              onClick={onOpenFrameSearch}
+              title="Поиск аниме по скриншоту / кадру"
+              aria-label="Поиск аниме по кадру"
+              className="rounded p-1 text-muted transition-colors hover:bg-elevated hover:text-accent"
             >
-              <X size={14} />
+              <Camera size={14} />
             </button>
-          )
-        )}
+          )}
+        </div>
       </div>
 
       {open && debouncedQuery.length >= 2 && (

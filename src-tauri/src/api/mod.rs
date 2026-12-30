@@ -9,8 +9,9 @@ use crate::api::jikan::JikanClient;
 use crate::api::shikimori::{ShikimoriClient, ShikimoriLocalized};
 use crate::cache::{SqliteCache, DEFAULT_TTL_SECS};
 use crate::models::{
-    AnimeDetail, CatalogFilter, CatalogResponse, CharacterSummary, ExternalImportResult,
-    HomeShowcase, SearchSuggestion, TrackedEpisodeAlert, UserListItem,
+    AiringScheduleEntry, AnimeDetail, CatalogFilter, CatalogResponse, CharacterSummary,
+    ExternalImportResult, FrameSearchMatch, HomeShowcase, SearchSuggestion, TrackedEpisodeAlert,
+    UserListItem,
 };
 use futures_util::future::join_all;
 use reqwest::Client;
@@ -20,6 +21,7 @@ use tracing::warn;
 /// Orchestrates SQLite 24-hour caching (with stale offline fallback),
 /// AniList GraphQL primary API, Jikan fallback, and parallel Shikimori Russian localization.
 pub struct CatalogService {
+    http: Client,
     anilist: AniListClient,
     jikan: JikanClient,
     shikimori: ShikimoriClient,
@@ -29,6 +31,7 @@ pub struct CatalogService {
 impl CatalogService {
     pub fn new(http: Client, cache: Arc<SqliteCache>) -> Self {
         Self {
+            http: http.clone(),
             anilist: AniListClient::new(http.clone()),
             jikan: JikanClient::new(http.clone()),
             shikimori: ShikimoriClient::new(http),
@@ -419,5 +422,157 @@ impl CatalogService {
             }
         }
         Ok(alerts)
+    }
+
+    pub async fn get_weekly_schedule(
+        &self,
+        include_adult: bool,
+        offline_mode: bool,
+        force_refresh: bool,
+    ) -> Result<Vec<AiringScheduleEntry>, ApiError> {
+        let key = SqliteCache::make_key("schedule_v1", &include_adult).ok();
+        if let Some(ref k) = key {
+            if offline_mode {
+                if let Ok(Some(stale)) = self.cache.get_stale::<Vec<AiringScheduleEntry>>(k) {
+                    return Ok(stale);
+                }
+                return Err(ApiError::OfflineCacheMiss);
+            }
+            if !force_refresh {
+                if let Ok(Some(cached)) = self.cache.get::<Vec<AiringScheduleEntry>>(k) {
+                    return Ok(cached);
+                }
+            }
+        }
+
+        match self.anilist.fetch_weekly_schedule(include_adult).await {
+            Ok(list) => {
+                if let Some(ref k) = key {
+                    let _ = self.cache.set(k, &list, 30 * 60);
+                }
+                Ok(list)
+            }
+            Err(err) => {
+                warn!("Weekly schedule failed ({err}), checking stale offline cache");
+                if let Some(ref k) = key {
+                    if let Ok(Some(stale)) = self.cache.get_stale::<Vec<AiringScheduleEntry>>(k) {
+                        return Ok(stale);
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Identifies an anime scene/screenshot via the public Trace.moe API (`api.trace.moe`).
+    pub async fn search_anime_by_frame(
+        &self,
+        image_bytes: Vec<u8>,
+        mime_type: &str,
+        include_adult: bool,
+    ) -> Result<Vec<FrameSearchMatch>, String> {
+        if image_bytes.is_empty() || image_bytes.len() > 10 * 1024 * 1024 {
+            return Err("Размер изображения должен быть от 1 КБ до 10 МБ.".into());
+        }
+        let ct = match mime_type.trim().to_lowercase().as_str() {
+            "image/png" => "image/png",
+            "image/webp" => "image/webp",
+            "image/gif" => "image/gif",
+            _ => "image/jpeg",
+        };
+
+        let resp = self
+            .http
+            .post("https://api.trace.moe/search?anilistInfo&cutBorders")
+            .header("Content-Type", ct)
+            .timeout(std::time::Duration::from_secs(20))
+            .body(image_bytes)
+            .send()
+            .await
+            .map_err(|e| format!("Не удалось связаться с Trace.moe: {e}"))?;
+
+        if !resp.status().is_success() {
+            let code = resp.status().as_u16();
+            return Err(format!("Сервер распознавания кадра вернул HTTP {code}. Попробуйте другой скриншот."));
+        }
+
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Некорректный ответ Trace.moe: {e}"))?;
+
+        if let Some(err_str) = body.get("error").and_then(|v| v.as_str()) {
+            if !err_str.trim().is_empty() {
+                return Err(format!("Ошибка поиска по кадру: {err_str}"));
+            }
+        }
+
+        let arr = body
+            .get("result")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for item in arr {
+            let Some(ani) = item.get("anilist") else { continue };
+            let anilist_id = ani.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+            if anilist_id <= 0 {
+                continue;
+            }
+            let is_adult = ani.get("isAdult").and_then(|v| v.as_bool()).unwrap_or(false);
+            if !include_adult && is_adult {
+                continue;
+            }
+            let episode = item.get("episode").and_then(|v| {
+                v.as_f64()
+                    .map(|n| n as f32)
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<f32>().ok()))
+            });
+            let dedup_key = (anilist_id, episode.map(|e| (e * 10.0) as i32));
+            if !seen.insert(dedup_key) {
+                continue;
+            }
+
+            let title_romaji = ani
+                .pointer("/title/romaji")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Unknown")
+                .to_string();
+            let title_english = ani
+                .pointer("/title/english")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let title_native = ani
+                .pointer("/title/native")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let from_sec = item.get("from").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let to_sec = item.get("to").and_then(|v| v.as_f64()).unwrap_or(from_sec);
+            let similarity = item.get("similarity").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let image_url = item.get("image").and_then(|v| v.as_str()).map(String::from);
+            let video_url = item.get("video").and_then(|v| v.as_str()).map(String::from);
+
+            out.push(FrameSearchMatch {
+                anilist_id,
+                title_romaji,
+                title_english,
+                title_native,
+                is_adult,
+                episode,
+                from_sec,
+                to_sec,
+                similarity,
+                image_url,
+                video_url,
+            });
+            if out.len() >= 6 {
+                break;
+            }
+        }
+
+        Ok(out)
     }
 }

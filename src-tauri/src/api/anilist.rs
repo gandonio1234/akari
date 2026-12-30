@@ -925,6 +925,136 @@ impl AniListClient {
         }
         Ok(out)
     }
+
+    /// Fetches the 7-day ongoing airing schedule (from 6h ago through +7 days) sorted by release time.
+    pub async fn fetch_weekly_schedule(
+        &self,
+        include_adult: bool,
+    ) -> Result<Vec<crate::models::AiringScheduleEntry>, ApiError> {
+        const QUERY: &str = r#"
+        query ($page: Int, $from: Int, $to: Int) {
+          Page(page: $page, perPage: 50) {
+            pageInfo { hasNextPage }
+            airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: TIME) {
+              id
+              airingAt
+              timeUntilAiring
+              episode
+              media {
+                id
+                idMal
+                type
+                isAdult
+                format
+                episodes
+                averageScore
+                genres
+                tags { name }
+                title { romaji native english }
+                coverImage { large medium }
+              }
+            }
+          }
+        }
+        "#;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let from = now - 6 * 3600;
+        let to = now + 7 * 86400;
+
+        let mut entries = Vec::new();
+        for page in 1..=3 {
+            let data = self
+                .post_graphql(QUERY, json!({ "page": page, "from": from, "to": to }))
+                .await?;
+            let list = data
+                .pointer("/Page/airingSchedules")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for row in list {
+                let Some(media) = row.get("media") else { continue };
+                if media.get("type").and_then(|v| v.as_str()) != Some("ANIME") {
+                    continue;
+                }
+                let is_adult = media.get("isAdult").and_then(|v| v.as_bool()).unwrap_or(false);
+                let genres: Vec<String> = media
+                    .get("genres")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let tags: Vec<String> = media
+                    .get("tags")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.get("name").and_then(|n| n.as_str()).map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if is_blocked_for_age(is_adult, &genres, &tags, None, include_adult) {
+                    continue;
+                }
+                let Some(anime_id) = media.get("id").and_then(|v| v.as_i64()) else { continue };
+                let Some(schedule_id) = row.get("id").and_then(|v| v.as_i64()) else { continue };
+                let airing_at = row.get("airingAt").and_then(|v| v.as_i64()).unwrap_or(0);
+                let time_until = row.get("timeUntilAiring").and_then(|v| v.as_i64()).unwrap_or(0);
+                let episode = row.get("episode").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+
+                let romaji = media
+                    .pointer("/title/romaji")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unknown")
+                    .to_string();
+                let english = media
+                    .pointer("/title/english")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let native = media
+                    .pointer("/title/native")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let cover = media
+                    .pointer("/coverImage/large")
+                    .or_else(|| media.pointer("/coverImage/medium"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+
+                entries.push(crate::models::AiringScheduleEntry {
+                    schedule_id,
+                    airing_at,
+                    time_until_airing: time_until,
+                    episode,
+                    anime_id,
+                    id_mal: media.get("idMal").and_then(|v| v.as_i64()),
+                    title: AnimeTitle {
+                        romaji,
+                        native,
+                        english,
+                        russian: None,
+                    },
+                    cover_image: cover,
+                    average_score: media.get("averageScore").and_then(|v| v.as_i64()).map(|n| n as i32),
+                    format: media.get("format").and_then(|v| v.as_str()).map(String::from),
+                    episodes: media.get("episodes").and_then(|v| v.as_i64()).map(|n| n as i32),
+                    genres,
+                });
+            }
+            let has_next = data
+                .pointer("/Page/pageInfo/hasNextPage")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !has_next {
+                break;
+            }
+        }
+
+        entries.sort_by_key(|e| e.airing_at);
+        Ok(entries)
+    }
 }
 
 fn map_relations(conn: Option<RawRelationConnection>, include_adult: bool) -> Vec<AnimeRelation> {

@@ -568,6 +568,41 @@ pub struct CinemaAddonsFile {
     pub addons: Vec<CinemaAddonConfig>,
 }
 
+// ================= WEEKLY SCHEDULE & FRAME SEARCH (v5.5.0) =================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiringScheduleEntry {
+    pub schedule_id: i64,
+    pub airing_at: i64,
+    pub time_until_airing: i64,
+    pub episode: i32,
+    pub anime_id: i64,
+    pub id_mal: Option<i64>,
+    pub title: AnimeTitle,
+    pub cover_image: Option<String>,
+    pub average_score: Option<i32>,
+    pub format: Option<String>,
+    pub episodes: Option<i32>,
+    pub genres: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameSearchMatch {
+    pub anilist_id: i64,
+    pub title_romaji: String,
+    pub title_english: Option<String>,
+    pub title_native: Option<String>,
+    pub is_adult: bool,
+    pub episode: Option<f32>,
+    pub from_sec: f64,
+    pub to_sec: f64,
+    pub similarity: f64,
+    pub image_url: Option<String>,
+    pub video_url: Option<String>,
+}
+
 pub fn score_to_stars(score: Option<i32>) -> f32 {
     match score {
         Some(s) if s > 0 => {

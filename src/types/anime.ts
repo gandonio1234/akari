@@ -58,6 +58,35 @@ export interface HomeShowcase {
   refreshedAt: number;
 }
 
+export interface AiringScheduleEntry {
+  scheduleId: number;
+  airingAt: number;
+  timeUntilAiring: number;
+  episode: number;
+  animeId: number;
+  idMal: number | null;
+  title: AnimeTitle;
+  coverImage: string | null;
+  averageScore: number | null;
+  format: string | null;
+  episodes: number | null;
+  genres: string[];
+}
+
+export interface FrameSearchMatch {
+  anilistId: number;
+  titleRomaji: string;
+  titleEnglish: string | null;
+  titleNative: string | null;
+  isAdult: boolean;
+  episode: number | null;
+  fromSec: number;
+  toSec: number;
+  similarity: number;
+  imageUrl: string | null;
+  videoUrl: string | null;
+}
+
 export interface AnimeRelation {
   id: number;
   idMal: number | null;

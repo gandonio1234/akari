@@ -6,6 +6,7 @@ import {
   Bell,
   Bookmark,
   BookOpen,
+  Calendar,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -139,10 +140,21 @@ const ModerationView = lazy(() =>
     default: m.ModerationView,
   }))
 );
+const ScheduleView = lazy(() =>
+  import("./components/ScheduleView").then((m) => ({
+    default: m.ScheduleView,
+  }))
+);
+const FrameSearchModal = lazy(() =>
+  import("./components/FrameSearchModal").then((m) => ({
+    default: m.FrameSearchModal,
+  }))
+);
 
 type NavTab =
   | "home"
   | "catalog"
+  | "schedule"
   | "lists"
   | "rooms"
   | "manga"
@@ -221,6 +233,7 @@ export function App() {
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(false);
   const [profileOpen, setProfileOpen] = useState<boolean>(false);
   const [discordOpen, setDiscordOpen] = useState<boolean>(false);
+  const [frameSearchOpen, setFrameSearchOpen] = useState<boolean>(false);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -245,8 +258,8 @@ export function App() {
   const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig | null>(null);
 
   // Cloud Auth, Profile, Sync & Announcement (instant boot from cached profile — never hangs on spinner!)
-  const [appVersion, setAppVersion] = useState<string>("5.4.0");
-  const appVersionRef = useRef<string>("5.4.0");
+  const [appVersion, setAppVersion] = useState<string>("5.5.0");
+  const appVersionRef = useRef<string>("5.5.0");
   const [userProfile, setUserProfile] = useState<AkariUserProfile | null>(() =>
     loadCachedProfile()
   );
@@ -888,6 +901,7 @@ export function App() {
   const navItems: { id: NavTab; label: string; icon: typeof Home; badge?: number }[] = [
     { id: "home", label: t.navHome, icon: Home },
     { id: "catalog", label: t.navCatalog, icon: Compass },
+    { id: "schedule", label: "Расписание", icon: Calendar },
     {
       id: "lists",
       label: "Списки",
@@ -1127,6 +1141,7 @@ export function App() {
                         }
                       }}
                       onSelectAnime={(id) => setSelectedAnime({ id })}
+                      onOpenFrameSearch={() => setFrameSearchOpen(true)}
                     />
                   </div>
                 </>
@@ -1144,6 +1159,7 @@ export function App() {
                     }
                   }}
                   onSelectAnime={(id) => setSelectedAnime({ id })}
+                  onOpenFrameSearch={() => setFrameSearchOpen(true)}
                 />
               )}
             </div>
@@ -1713,6 +1729,22 @@ export function App() {
               }}
               onNotify={notify}
             />
+          ) : activeTab === "schedule" ? (
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center p-16 text-muted">
+                  <Loader2 size={24} className="animate-spin text-accent" />
+                </div>
+              }
+            >
+              <ScheduleView
+                lang={lang}
+                includeAdult={filter.includeAdult}
+                offlineMode={offlineMode}
+                userLists={userLists}
+                onSelectAnime={(id) => setSelectedAnime({ id })}
+              />
+            </Suspense>
           ) : activeTab === "lists" ? (
             <ListsView
               items={userLists}
@@ -1762,12 +1794,8 @@ export function App() {
                 setActiveTab("catalog");
               }}
               onOpenOngoing={() => {
-                patchFilter({
-                  status: "RELEASING",
-                  sort: "TRENDING_DESC",
-                  page: 1,
-                });
-                setActiveTab("catalog");
+                setSelectedAnime(null);
+                setActiveTab("schedule");
               }}
               onRemoveHistory={(id) => {
                 void removeWatchProgress(id)
@@ -2088,6 +2116,8 @@ export function App() {
             appVersion={appVersion}
             appIcon={appIcon}
             customIcons={customIcons}
+            watchHistory={watchHistory}
+            userLists={userLists}
             onSelectAppIcon={(id) => void handleSelectAppIcon(id)}
             onUploadCustomIcon={handleUploadCustomIcon}
             onDeleteCustomIcon={handleDeleteCustomIcon}
@@ -2097,6 +2127,19 @@ export function App() {
             onEmailVerified={(v) => setAuthEmailVerified(v)}
             onNotify={notify}
           />
+        )}
+
+        {frameSearchOpen && (
+          <Suspense fallback={null}>
+            <FrameSearchModal
+              includeAdult={filter.includeAdult}
+              onSelectAnime={(id) => {
+                setSelectedAnime({ id });
+                setFrameSearchOpen(false);
+              }}
+              onClose={() => setFrameSearchOpen(false)}
+            />
+          </Suspense>
         )}
 
         {discordOpen && (
