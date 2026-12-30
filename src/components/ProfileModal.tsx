@@ -304,9 +304,9 @@ export function ProfileModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
+      <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xl">
         {/* Discord-style Live Profile Banner + Effect + 3D Avatar Decoration Header */}
-        <div className="relative shrink-0 overflow-hidden border-b border-line">
+        <div className="akari-animate-active relative shrink-0 overflow-hidden border-b border-line">
           <div className="relative h-24 w-full overflow-hidden bg-canvas">
             <ProfileBannerBackdrop bannerUrl={bannerUrl} />
             <ProfileEffectOverlay effect={profileEffect} />
@@ -666,7 +666,7 @@ export function ProfileModal({
                         return (
                           <div
                             key={item.id}
-                            className={`group relative flex flex-col items-center gap-1 rounded-lg p-1.5 transition-all ${
+                            className={`group relative flex flex-col items-center gap-1 rounded-lg p-1.5 transition-colors ${
                               active
                                 ? "bg-accent/15 ring-2 ring-accent"
                                 : "bg-canvas/60 hover:bg-elevated"
@@ -674,7 +674,10 @@ export function ProfileModal({
                           >
                             <button
                               type="button"
-                              onClick={() => setAvatarDataUrl(item.dataUrl)}
+                              onClick={() => {
+                                setAvatarDataUrl(item.dataUrl);
+                                setAvatarGifUrl(null);
+                              }}
                               className="flex flex-col items-center gap-1"
                               title={item.label}
                             >
@@ -1090,6 +1093,9 @@ export function ProfileModal({
               displayName: displayName || profile.displayName,
               avatarId,
               avatarDataUrl,
+              avatarGifUrl,
+              avatarDecoration,
+              profileEffect,
             }}
             stats={wrappedStats}
             onClose={() => setWrappedOpen(false)}

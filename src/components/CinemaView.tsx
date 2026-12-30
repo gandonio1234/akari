@@ -1,14 +1,17 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Clapperboard,
+  ExternalLink,
   Film,
   Loader2,
   Play,
   Plug,
   Plus,
+  RotateCcw,
   Save,
-  Search,
   Star,
   Trash2,
   Tv,
@@ -18,13 +21,15 @@ import {
   fetchCinemaCatalog,
   fetchCinemaDetail,
   fetchCinemaStreams,
+  fetchCinemaSuggestions,
   loadCinemaAddons,
   saveCinemaAddons,
 } from "../api/tauri";
-import { useDebounce } from "../hooks/useDebounce";
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
 import type { AkariUserProfile } from "../cloud/types";
+import { ContextualSearchInput, type ContextualSuggestion } from "./ContextualSearchInput";
 import { ReviewsSection } from "./ReviewsSection";
+import { SelectMenu } from "./SelectMenu";
 import type {
   CinemaAddonConfig,
   CinemaDetail,
@@ -45,9 +50,54 @@ interface CinemaViewProps {
   onNotify: (msg: string, kind?: "info" | "error") => void;
 }
 
+const MOVIE_GENRES: { value: string; label: string }[] = [
+  { value: "", label: "Все жанры" },
+  { value: "Action", label: "Боевик" },
+  { value: "Adventure", label: "Приключения" },
+  { value: "Animation", label: "Анимация" },
+  { value: "Biography", label: "Биография" },
+  { value: "Comedy", label: "Комедия" },
+  { value: "Crime", label: "Криминал" },
+  { value: "Documentary", label: "Документальный" },
+  { value: "Drama", label: "Драма" },
+  { value: "Family", label: "Семейный" },
+  { value: "Fantasy", label: "Фэнтези" },
+  { value: "History", label: "История" },
+  { value: "Horror", label: "Ужасы" },
+  { value: "Mystery", label: "Детектив" },
+  { value: "Romance", label: "Романтика" },
+  { value: "Sci-Fi", label: "Фантастика" },
+  { value: "Sport", label: "Спорт" },
+  { value: "Thriller", label: "Триллер" },
+  { value: "War", label: "Военный" },
+  { value: "Western", label: "Вестерн" },
+];
+
+const SERIES_EXTRA_GENRES = [
+  { value: "Reality-TV", label: "Реалити-шоу" },
+  { value: "Talk-Show", label: "Ток-шоу" },
+  { value: "Game-Show", label: "Игровое шоу" },
+];
+
+const SORT_OPTIONS = [
+  { value: "popular", label: "Популярные" },
+  { value: "rating", label: "Высокий рейтинг IMDb" },
+  { value: "views", label: "Популярные (RU/UA)" },
+  { value: "year", label: "Новинки по году" },
+];
+
+const YEAR_OPTIONS = (() => {
+  const out = [{ value: "", label: "Любой год" }];
+  const cur = new Date().getFullYear();
+  for (let y = cur; y >= 1960; y--) {
+    out.push({ value: String(y), label: String(y) });
+  }
+  return out;
+})();
+
 const FEATURED_SHORTCUTS = [
   { label: "Пацаны (The Boys)", kind: "series" as const, id: "tt1190634" },
-  { label: "Во все тяжкие (Breaking Bad)", kind: "series" as const, id: "tt0903747" },
+  { label: "Во все тяжкие", kind: "series" as const, id: "tt0903747" },
   { label: "Дюна: Часть 2", kind: "movie" as const, id: "tt15239678" },
   { label: "Острые козырьки", kind: "series" as const, id: "tt2442560" },
   { label: "Очень странные дела", kind: "series" as const, id: "tt4574334" },
@@ -55,17 +105,28 @@ const FEATURED_SHORTCUTS = [
   { label: "Декстер", kind: "series" as const, id: "tt0773262" },
   { label: "Игра престолов", kind: "series" as const, id: "tt0944947" },
   { label: "Интерстеллар", kind: "movie" as const, id: "tt0816692" },
+  { label: "Оппенгеймер", kind: "movie" as const, id: "tt15398776" },
+  { label: "Матрица", kind: "movie" as const, id: "tt0133093" },
 ];
 
 export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify }: CinemaViewProps) {
   const t = DICTIONARIES[lang];
-  const [kind, setKind] = useState<"series" | "movie">("series");
+  const [kind, setKind] = useState<"all" | "series" | "movie">("all");
   const [query, setQuery] = useState("");
-  const debouncedQuery = useDebounce(query.trim(), 350);
+  const [genre, setGenre] = useState("");
+  const [year, setYear] = useState("");
+  const [sort, setSort] = useState<"popular" | "rating" | "year" | "views">("popular");
+  const [page, setPage] = useState(1);
+  const [hasNextPage, setHasNextPage] = useState(false);
+  const [sources, setSources] = useState<string[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const [items, setItems] = useState<CinemaSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [trailerOpen, setTrailerOpen] = useState(false);
+  const mainScrollRef = useRef<HTMLElement>(null);
+  const catalogReqIdRef = useRef(0);
 
   // Detail & Player state
   const [selected, setSelected] = useState<{ kind: string; id: string } | null>(
@@ -100,27 +161,71 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
   const [addonsOpen, setAddonsOpen] = useState(false);
   const [addons, setAddons] = useState<CinemaAddonConfig[]>([]);
 
-  const loadCatalog = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await fetchCinemaCatalog(
-        kind,
-        debouncedQuery || null,
-        null,
-        offlineMode
-      );
-      setItems(list);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [kind, debouncedQuery, offlineMode]);
+  const loadCatalog = useCallback(
+    async (targetPage = page, append = false) => {
+      const reqId = ++catalogReqIdRef.current;
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      setError(null);
+      try {
+        const res = await fetchCinemaCatalog({
+          kind,
+          search: query || undefined,
+          genre: genre || undefined,
+          year: year ? Number(year) : undefined,
+          sort,
+          page: targetPage,
+          perPage: 50,
+          offlineMode,
+        });
+        if (reqId !== catalogReqIdRef.current) return;
+        setHasNextPage(res.hasNextPage);
+        setSources(res.sources);
+        if (append) {
+          setItems((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            return [...prev, ...res.items.filter((x) => !seen.has(x.id))];
+          });
+        } else {
+          setItems(res.items);
+        }
+      } catch (e) {
+        if (reqId === catalogReqIdRef.current) setError(String(e));
+      } finally {
+        if (reqId === catalogReqIdRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [kind, query, genre, year, sort, page, offlineMode]
+  );
 
   useEffect(() => {
-    void loadCatalog();
-  }, [loadCatalog]);
+    void loadCatalog(page, false);
+  }, [kind, query, genre, year, sort, page, offlineMode]);
+
+  const handleLoadSuggestions = useCallback(
+    async (q: string): Promise<ContextualSuggestion[]> => {
+      const list = await fetchCinemaSuggestions(q, kind, offlineMode);
+      return list.map((s) => ({
+        id: `${s.kind}::${s.id}`,
+        title: s.name,
+        subtitle: s.subtitle ?? null,
+        meta: s.year ?? null,
+        badge: s.kind === "movie" ? "Фильм" : "Сериал",
+        poster: s.poster ?? null,
+      }));
+    },
+    [kind, offlineMode]
+  );
+
+  const genreOptions = useMemo(
+    () => (kind === "movie" ? MOVIE_GENRES : [...MOVIE_GENRES, ...SERIES_EXTRA_GENRES]),
+    [kind]
+  );
+
+  const hasActiveFilters = Boolean(query || genre || year || sort !== "popular");
 
   // Android Back button support inside Cinema detail / Addons modal
   useEffect(() => {
@@ -170,16 +275,19 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
       const d = await fetchCinemaDetail(targetKind, imdbId, offlineMode);
       if (reqId !== detailReqIdRef.current) return;
       setDetail(d);
+      setDetailLoading(false);
       const firstSeason = d.seasons[0] ?? 1;
       setSeason(firstSeason);
       const firstEp =
         d.episodes.find((e) => e.season === firstSeason)?.episode ?? 1;
       setEpisode(firstEp);
-      await loadStreamsFor(targetKind, imdbId, d.summary.name, firstSeason, firstEp, false);
+      // Resolve streams asynchronously so movie/series metadata renders IMMEDIATELY!
+      void loadStreamsFor(targetKind, imdbId, d.summary.name, firstSeason, firstEp, false);
     } catch (e) {
-      if (reqId === detailReqIdRef.current) onNotify(String(e), "error");
-    } finally {
-      if (reqId === detailReqIdRef.current) setDetailLoading(false);
+      if (reqId === detailReqIdRef.current) {
+        setDetailLoading(false);
+        onNotify(String(e), "error");
+      }
     }
   }
 
@@ -361,7 +469,23 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                           {g}
                         </span>
                       ))}
+                      {detail.country && (
+                        <span className="rounded border border-line bg-surface/80 px-2 py-0.5 text-xs text-muted">
+                          {detail.country}
+                        </span>
+                      )}
+                      {detail.ageRating && (
+                        <span className="rounded border border-accent/40 bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">
+                          {detail.ageRating}
+                        </span>
+                      )}
                     </div>
+
+                    {detail.director.length > 0 && (
+                      <p className="text-xs text-muted">
+                        Режиссёр: <span className="text-ink">{detail.director.slice(0, 4).join(", ")}</span>
+                      </p>
+                    )}
 
                     {detail.summary.description && (
                       <p className="max-w-3xl text-sm leading-relaxed text-ink/85">
@@ -392,6 +516,16 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                               ? ` · S${season}E${episode}`
                               : ""}
                           </span>
+                        </button>
+                      )}
+                      {(detail.trailerYoutubeId || detail.trailerIframeUrl) && (
+                        <button
+                          type="button"
+                          onClick={() => setTrailerOpen(true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-xs font-medium text-ink hover:border-accent"
+                        >
+                          <ExternalLink size={14} className="text-accent" />
+                          <span>Трейлер</span>
                         </button>
                       )}
                       <button
@@ -651,6 +785,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                                 src={ep.thumbnail}
                                 alt={ep.title}
                                 loading="lazy"
+                                decoding="async"
                                 className="h-14 w-24 shrink-0 rounded object-cover"
                               />
                             )}
@@ -699,6 +834,46 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
               />
             </div>
           </>
+        )}
+
+        {/* Trailer Modal */}
+        {trailerOpen && detail && (detail.trailerYoutubeId || detail.trailerIframeUrl) && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setTrailerOpen(false);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
+          >
+            <div className="w-full max-w-4xl overflow-hidden rounded-xl border border-line bg-surface">
+              <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+                <span className="truncate text-sm font-semibold text-ink">
+                  Трейлер · {detail.summary.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTrailerOpen(false)}
+                  className="rounded p-1 text-muted hover:text-ink"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="aspect-video w-full bg-black">
+                <iframe
+                  src={
+                    detail.trailerYoutubeId
+                      ? `https://www.youtube-nocookie.com/embed/${detail.trailerYoutubeId}?autoplay=1`
+                      : detail.trailerIframeUrl || ""
+                  }
+                  title="Трейлер"
+                  allow="autoplay; fullscreen; encrypted-media"
+                  allowFullScreen
+                  className="h-full w-full border-0"
+                />
+              </div>
+            </div>
+          </div>
         )}
 
         {/* Stremio Addons Modal */}
@@ -821,10 +996,10 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
     );
   }
 
-  // =================== MOVIES & SERIES CATALOG ===================
+  // =================== MOVIES & SERIES CATALOG (100,000+ TITLES) ===================
   return (
-    <main className="flex-1 overflow-y-auto px-3.5 py-4 sm:px-6 sm:py-5">
-      <div className="mx-auto max-w-[1440px] space-y-4 sm:space-y-6">
+    <main ref={mainScrollRef} className="flex-1 overflow-y-auto px-3.5 py-4 sm:px-6 sm:py-5">
+      <div className="mx-auto max-w-[1440px] space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center justify-between gap-2.5 sm:justify-start sm:gap-3">
             <div className="flex shrink-0 items-center gap-2">
@@ -837,8 +1012,25 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
             <div className="flex shrink-0 rounded-lg border border-line bg-surface p-0.5">
               <button
                 type="button"
-                onClick={() => setKind("series")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                onClick={() => {
+                  setKind("all");
+                  setPage(1);
+                }}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  kind === "all"
+                    ? "bg-accent text-accent-ink"
+                    : "text-muted hover:text-ink"
+                }`}
+              >
+                <span>Все</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setKind("series");
+                  setPage(1);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   kind === "series"
                     ? "bg-accent text-accent-ink"
                     : "text-muted hover:text-ink"
@@ -849,8 +1041,11 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
               </button>
               <button
                 type="button"
-                onClick={() => setKind("movie")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                onClick={() => {
+                  setKind("movie");
+                  setPage(1);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   kind === "movie"
                     ? "bg-accent text-accent-ink"
                     : "text-muted hover:text-ink"
@@ -862,20 +1057,26 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
             </div>
           </div>
 
-          <div className="flex w-full max-w-lg items-center gap-2">
-            <div className="relative flex-1">
-              <Search
-                size={15}
-                className="pointer-events-none absolute left-3 top-2.5 text-muted"
-              />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t.cinemaSearchPlaceholder}
-                className="w-full rounded-lg border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-muted/75 focus:border-accent focus:outline-none"
-              />
-            </div>
+          <div className="flex w-full max-w-xl items-center gap-2">
+            <ContextualSearchInput
+              value={query}
+              onChange={(next) => {
+                setQuery(next);
+                setPage(1);
+              }}
+              onSubmit={(q) => {
+                setQuery(q);
+                setPage(1);
+              }}
+              fetchSuggestions={handleLoadSuggestions}
+              onSelectSuggestion={(s) => {
+                const [sKind, sId] = s.id.split("::");
+                if (sId) void openTitle(sKind || "movie", sId);
+              }}
+              placeholder="Поиск фильмов и сериалов (RU / UA / EN)..."
+              shortcutTarget
+              className="flex-1"
+            />
             <button
               type="button"
               onClick={() => void openAddonsModal()}
@@ -887,7 +1088,61 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
           </div>
         </div>
 
-        {/* Instant Iconic Hits Strip (horizontal swipe on phones, wrap on desktop) */}
+        {/* Genre / Year / Sort Filter Bar (zero native white <select>!) */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-44">
+            <SelectMenu
+              value={genre}
+              options={genreOptions}
+              onChange={(v) => {
+                setGenre(v);
+                setPage(1);
+              }}
+            />
+          </div>
+          <div className="w-32">
+            <SelectMenu
+              value={year}
+              options={YEAR_OPTIONS}
+              onChange={(v) => {
+                setYear(v);
+                setPage(1);
+              }}
+            />
+          </div>
+          <div className="w-48">
+            <SelectMenu
+              value={sort}
+              options={SORT_OPTIONS}
+              onChange={(v) => {
+                setSort(v as "popular" | "rating" | "year" | "views");
+                setPage(1);
+              }}
+            />
+          </div>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setGenre("");
+                setYear("");
+                setSort("popular");
+                setPage(1);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-2 text-xs text-muted hover:border-accent hover:text-ink"
+            >
+              <RotateCcw size={12} />
+              <span>Сбросить</span>
+            </button>
+          )}
+          <div className="ml-auto flex items-center gap-2 text-[11px] text-muted">
+            {sources.length > 0 && <span>{sources.join(" · ")}</span>}
+            <span className="tabular-nums">Стр. {page}</span>
+          </div>
+        </div>
+
+        {/* Instant Iconic Hits Strip */}
         <div className="no-scrollbar -mx-3.5 flex flex-nowrap gap-2 overflow-x-auto px-3.5 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
           {FEATURED_SHORTCUTS.map((hit) => (
             <button
@@ -906,7 +1161,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
             <span>{error}</span>
             <button
               type="button"
-              onClick={() => void loadCatalog()}
+              onClick={() => void loadCatalog(page, false)}
               className="rounded-md border border-rosewarn/50 bg-elevated px-3 py-1.5 font-medium text-ink hover:border-accent"
             >
               Повторить
@@ -916,7 +1171,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
 
         {loading ? (
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
-            {Array.from({ length: 12 }).map((_, i) => (
+            {Array.from({ length: 18 }).map((_, i) => (
               <div key={i} className="rounded-lg border border-line/60 bg-surface">
                 <div className="aspect-[2/3] animate-pulse rounded-t-[7px] bg-elevated" />
                 <div className="space-y-2 p-3">
@@ -929,59 +1184,133 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
           <div className="rounded-xl border border-dashed border-line bg-surface/50 px-5 py-14 text-center">
             <p className="text-sm font-medium text-ink">Ничего не найдено</p>
             <p className="mt-1 text-xs text-muted">
-              Попробуйте изменить поисковый запрос или повторить загрузку каталога.
+              Попробуйте изменить запрос, жанр или год.
             </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setGenre("");
+                  setYear("");
+                  setSort("popular");
+                  setPage(1);
+                }}
+                className="mt-3 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-ink"
+              >
+                Сбросить фильтры
+              </button>
+            )}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
-            {items.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => void openTitle(item.kind, item.id)}
-                className="group flex flex-col rounded-lg border border-line/80 bg-surface text-left transition-colors hover:border-accent"
-              >
-                <div className="relative aspect-[2/3] w-full overflow-hidden rounded-t-[7px] bg-elevated">
-                  {item.poster && (
-                    <img
-                      src={item.poster}
-                      alt={item.name}
-                      loading="lazy"
-                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                    />
-                  )}
-                  {item.imdbRating && (
-                    <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-black/85 px-1.5 py-0.5 text-[11px] font-bold text-accent">
-                      <Star size={10} className="fill-current" />
-                      <span>{item.imdbRating}</span>
+          <>
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
+              {items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => void openTitle(item.kind, item.id)}
+                  className="akari-card group flex flex-col rounded-lg border border-line/80 bg-surface text-left transition-colors hover:border-accent"
+                >
+                  <div className="relative aspect-[2/3] w-full overflow-hidden rounded-t-[7px] bg-elevated">
+                    {item.poster && (
+                      <img
+                        src={item.poster}
+                        alt={item.name}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover"
+                      />
+                    )}
+                    {(item.imdbRating || item.kpRating) && (
+                      <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-black/85 px-1.5 py-0.5 text-[11px] font-bold text-accent">
+                        <Star size={10} className="fill-current" />
+                        <span>{item.imdbRating || `KP ${item.kpRating}`}</span>
+                      </span>
+                    )}
+                    {item.releaseInfo && (
+                      <span className="absolute right-2 top-2 rounded bg-black/80 px-1.5 py-0.5 text-[11px] tabular-nums text-white">
+                        {item.releaseInfo}
+                      </span>
+                    )}
+                    <span className="absolute bottom-2 left-2 rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold text-white/90">
+                      {item.kind === "movie" ? "Фильм" : "Сериал"}
+                      {item.lastSeason ? ` · ${item.lastSeason} сез.` : ""}
                     </span>
-                  )}
-                  {item.releaseInfo && (
-                    <span className="absolute right-2 top-2 rounded bg-black/80 px-1.5 py-0.5 text-[11px] tabular-nums text-white">
-                      {item.releaseInfo}
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-1 flex-col justify-between gap-1.5 p-3">
-                  <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-ink group-hover:text-accent">
-                    {item.name}
-                  </h3>
-                  {item.genres.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {item.genres.slice(0, 2).map((g) => (
-                        <span
-                          key={g}
-                          className="rounded bg-elevated px-1.5 py-0.5 text-[11px] text-muted"
-                        >
-                          {g}
-                        </span>
-                      ))}
+                  </div>
+                  <div className="flex flex-1 flex-col justify-between gap-1.5 p-3">
+                    <div>
+                      <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-ink group-hover:text-accent">
+                        {item.name}
+                      </h3>
+                      {item.originalName && item.originalName !== item.name && (
+                        <p className="mt-0.5 truncate text-[11px] text-muted">
+                          {item.originalName}
+                        </p>
+                      )}
                     </div>
-                  )}
-                </div>
+                    {item.genres.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {item.genres.slice(0, 2).map((g) => (
+                          <span
+                            key={g}
+                            className="rounded bg-elevated px-1.5 py-0.5 text-[11px] text-muted"
+                          >
+                            {g}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {/* Pagination Controls */}
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2 pb-4">
+              <button
+                type="button"
+                disabled={page <= 1 || loading}
+                onClick={() => {
+                  setPage((p) => Math.max(1, p - 1));
+                  mainScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-3.5 py-2 text-xs font-medium text-ink hover:border-accent disabled:opacity-40"
+              >
+                <ChevronLeft size={14} />
+                <span>Назад</span>
               </button>
-            ))}
-          </div>
+
+              <span className="rounded-lg border border-line bg-elevated px-3.5 py-2 text-xs font-semibold tabular-nums text-ink">
+                Страница {page} · {items.length} на экране
+              </span>
+
+              {hasNextPage && (
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={() => void loadCatalog(page + 1, true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent/60 bg-accent/15 px-3.5 py-2 text-xs font-semibold text-accent hover:bg-accent/25 disabled:opacity-50"
+                >
+                  {loadingMore && <Loader2 size={13} className="animate-spin" />}
+                  <span>Показать ещё</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={!hasNextPage || loading}
+                onClick={() => {
+                  setPage((p) => p + 1);
+                  mainScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-3.5 py-2 text-xs font-medium text-ink hover:border-accent disabled:opacity-40"
+              >
+                <span>Далее</span>
+                <ChevronRight size={14} />
+              </button>
+            </div>
+          </>
         )}
       </div>
     </main>

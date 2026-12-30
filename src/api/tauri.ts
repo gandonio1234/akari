@@ -9,9 +9,11 @@ import type {
   CatalogResponse,
   CharacterSummary,
   CinemaAddonConfig,
+  CinemaCatalogFilter,
+  CinemaCatalogResponse,
   CinemaDetail,
   CinemaStreamOption,
-  CinemaSummary,
+  CinemaSuggestion,
   CustomSourceConfig,
   DiscordPresenceInput,
   DiscordRpcConfig,
@@ -183,18 +185,22 @@ export async function loadMangaProgress(): Promise<MangaProgress[]> {
   return invoke<MangaProgress[]>("get_manga_progress");
 }
 
-// --- Movies & Live-Action Series ---
+// --- Movies & Live-Action Series (100K+ catalog) ---
 
 export async function fetchCinemaCatalog(
-  kind: "movie" | "series",
-  search: string | null,
-  genre: string | null,
+  filter: CinemaCatalogFilter
+): Promise<CinemaCatalogResponse> {
+  return invoke<CinemaCatalogResponse>("get_cinema_catalog", { filter });
+}
+
+export async function fetchCinemaSuggestions(
+  query: string,
+  kind: "all" | "movie" | "series",
   offlineMode: boolean
-): Promise<CinemaSummary[]> {
-  return invoke<CinemaSummary[]>("get_cinema_catalog", {
+): Promise<CinemaSuggestion[]> {
+  return invoke<CinemaSuggestion[]>("search_cinema_suggestions", {
+    query,
     kind,
-    search,
-    genre,
     offlineMode,
   });
 }

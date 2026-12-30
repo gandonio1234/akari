@@ -1,4 +1,4 @@
-const CACHE_NAME = "akari-ios-pwa-v5.8.0";
+const CACHE_NAME = "akari-ios-pwa-v5.9.0";
 const SHELL_ASSETS = [
   "/app/",
   "/app/index.html",
@@ -31,7 +31,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   // Never intercept cross-origin video streams or APIs
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/app/")) {
+  if (url.pathname.startsWith("/app/") || url.pathname === "/avatars/icon-classic.png") {
     event.respondWith(
       fetch(req)
         .then((resp) => {

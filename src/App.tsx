@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MotionConfig } from "framer-motion";
 import {
   AlertCircle,
@@ -67,6 +67,7 @@ import { isAuthFlowActive, loadCachedProfile } from "./cloud/firebase";
 import {
   dismissRoomInvite,
   ensureUserProfile,
+  isUserActivelyBanned,
   loadCloudPreferences,
   logoutCloud,
   mergeProgressWithCloud,
@@ -78,12 +79,14 @@ import {
   subscribeAuth,
   subscribeCloudProgress,
   subscribeFriends,
+  subscribeGlobalConfig,
   subscribeRoomInvites,
   touchUserSession,
 } from "./cloud/cloudService";
 import type {
   AkariAnnouncement,
   AkariFriend,
+  AkariGlobalConfig,
   AkariRoomInvite,
   AkariUserProfile,
 } from "./cloud/types";
@@ -94,6 +97,7 @@ import { SearchBar } from "./components/SearchBar";
 import {
   applyPerfModeClass,
   loadPerfMode,
+  probeRenderEnvLiteHint,
   type PerfModeSetting,
 } from "./utils/perfMode";
 import { useDebounce } from "./hooks/useDebounce";
@@ -203,7 +207,11 @@ const INITIAL_FILTER: CatalogFilter = {
 interface ToastState {
   message: string;
   kind: "info" | "error";
+  undoLabel?: string;
+  onUndo?: () => void;
 }
+
+const ANN_DISMISS_KEY = "akari_dismissed_ann_v1";
 
 const SHOWCASE_SNAP_KEY = "akari_showcase_snap_v1";
 
@@ -249,11 +257,15 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [filter, setFilter] = useState<CatalogFilter>(INITIAL_FILTER);
-  const [showcase, setShowcase] = useState<HomeShowcase | null>(() =>
-    loadShowcaseSnapshot()
+  const initialShowcaseRef = useRef<HomeShowcase | null | undefined>(undefined);
+  if (initialShowcaseRef.current === undefined) {
+    initialShowcaseRef.current = loadShowcaseSnapshot();
+  }
+  const [showcase, setShowcase] = useState<HomeShowcase | null>(
+    () => initialShowcaseRef.current ?? null
   );
   const [showcaseLoading, setShowcaseLoading] = useState<boolean>(
-    () => !loadShowcaseSnapshot()
+    () => !initialShowcaseRef.current
   );
   const [showcaseError, setShowcaseError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -309,8 +321,8 @@ export function App() {
   const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig | null>(null);
 
   // Cloud Auth, Profile, Sync & Announcement (instant boot from cached profile — never hangs on spinner!)
-  const [appVersion, setAppVersion] = useState<string>("5.7.0");
-  const appVersionRef = useRef<string>("5.7.0");
+  const [appVersion, setAppVersion] = useState<string>("5.9.0");
+  const appVersionRef = useRef<string>("5.9.0");
   const [userProfile, setUserProfile] = useState<AkariUserProfile | null>(() =>
     loadCachedProfile()
   );
@@ -320,7 +332,15 @@ export function App() {
   const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
   const [authEmailVerified, setAuthEmailVerified] = useState<boolean>(false);
   const [announcement, setAnnouncement] = useState<AkariAnnouncement | null>(null);
-  const [annDismissed, setAnnDismissed] = useState<boolean>(false);
+  const [globalConfig, setGlobalConfig] = useState<AkariGlobalConfig | null>(null);
+  const [dismissedAnnTs, setDismissedAnnTs] = useState<number>(() => {
+    const raw = localStorage.getItem(ANN_DISMISS_KEY);
+    return raw ? Number(raw) || 0 : 0;
+  });
+  const boundUidRef = useRef<string | null>(null);
+  const prefsReadyRef = useRef<boolean>(false);
+  const perfModeRef = useRef<PerfModeSetting>(perfMode);
+  perfModeRef.current = perfMode;
   const [pendingPartyAnime, setPendingPartyAnime] = useState<{
     anilistId: number;
     malId: number | null;
@@ -374,8 +394,21 @@ export function App() {
   }, []);
 
   const notify = useCallback(
-    (message: string, kind: "info" | "error" = "info") => {
-      setToast({ message, kind });
+    (
+      message: string,
+      kind: "info" | "error" = "info",
+      undo?: { label: string; onUndo: () => void }
+    ) => {
+      setToast((prev) =>
+        prev && prev.message === message && prev.kind === kind && !undo
+          ? prev
+          : {
+              message,
+              kind,
+              undoLabel: undo?.label,
+              onUndo: undo?.onUndo,
+            }
+      );
     },
     []
   );
@@ -557,22 +590,59 @@ export function App() {
   }, [offlineMode]);
 
   useEffect(() => {
+    void probeRenderEnvLiteHint().then((hint) => {
+      if (hint && perfModeRef.current === "auto") {
+        setPerfLiteOn(applyPerfModeClass("auto"));
+      }
+    });
+    const onVis = () => {
+      document.documentElement.classList.toggle("akari-doc-hidden", document.hidden);
+    };
+    onVis();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  useEffect(() => {
     if (offlineMode) return;
     const t0 = window.setTimeout(() => void runCheckTrackedEpisodes(), 6000);
-    const id = window.setInterval(() => void runCheckTrackedEpisodes(), 30 * 60 * 1000);
+    const id = window.setInterval(() => {
+      if (!document.hidden) void runCheckTrackedEpisodes();
+    }, 30 * 60 * 1000);
     return () => {
       window.clearTimeout(t0);
       window.clearInterval(id);
     };
   }, [offlineMode, runCheckTrackedEpisodes]);
 
-  // Global F11 native OS fullscreen toggle + Escape closes open modals
+  // Global F11 native OS fullscreen toggle, Ctrl+K / `/` contextual search focus, Escape closes modals
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "F11") {
         e.preventDefault();
         void toggleWindowFullscreen().catch(() => {});
-      } else if (e.key === "Escape") {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        window.dispatchEvent(new Event("akari:focus-search"));
+        return;
+      }
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag !== "INPUT" &&
+          tag !== "TEXTAREA" &&
+          tag !== "SELECT" &&
+          !target?.isContentEditable
+        ) {
+          e.preventDefault();
+          window.dispatchEvent(new Event("akari:focus-search"));
+          return;
+        }
+      }
+      if (e.key === "Escape") {
         setStandaloneStream(null);
         setQueuePlayIndex(null);
         setDiscordOpen(false);
@@ -590,7 +660,7 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Subscribe Firebase Auth & live profile; merge local SQLite progress + lists <-> cloud on sign-in!
+  // Subscribe Firebase Auth & live profile; merge local SQLite progress + lists <-> cloud once per UID!
   useEffect(() => {
     let progressUnsub: (() => void) | null = null;
     let friendsUnsub: (() => void) | null = null;
@@ -599,52 +669,63 @@ export function App() {
     const authTimeout = window.setTimeout(() => setAuthReady(true), 2200);
     const annUnsub = subscribeAnnouncement((a) => {
       setAnnouncement(a);
-      setAnnDismissed(false);
+    });
+    const cfgUnsub = subscribeGlobalConfig((cfg) => {
+      setGlobalConfig(cfg);
     });
     const unsub = subscribeAuth((user, profile) => {
       window.clearTimeout(authTimeout);
       setAuthReady(true);
       setAuthUserEmail(user?.email ?? null);
       setAuthEmailVerified(Boolean(user?.emailVerified));
-      if (progressUnsub) {
-        progressUnsub();
-        progressUnsub = null;
-      }
-      if (friendsUnsub) {
-        friendsUnsub();
-        friendsUnsub = null;
-      }
-      if (invitesUnsub) {
-        invitesUnsub();
-        invitesUnsub = null;
-      }
+
       if (user && profile) {
         setUserProfile(profile);
         setAuthModalOpen(false);
         void touchUserSession(user, profile, appVersionRef.current);
-        void loadWatchProgress()
-          .then((localItems) =>
-            mergeProgressWithCloud(user.uid, localItems, saveWatchProgress)
-          )
-          .then(setWatchHistory)
-          .catch(() => {});
-        void loadUserLists()
-          .then((localLists) =>
-            mergeUserListsWithCloud(user.uid, localLists, upsertUserListItem)
-          )
-          .then(setUserLists)
-          .catch(() => {});
-        void loadCloudPreferences(user.uid).then((prefs) => {
-          if (prefs?.theme) setTheme(prefs.theme as ThemeId);
-          if (prefs?.lang) setLang(prefs.lang as LangCode);
-        });
-        progressUnsub = subscribeCloudProgress(user.uid, (cloudItems) => {
-          if (cloudItems.length > 0) {
-            setWatchHistory(cloudItems);
+        if (boundUidRef.current !== user.uid) {
+          boundUidRef.current = user.uid;
+          prefsReadyRef.current = false;
+          if (progressUnsub) {
+            progressUnsub();
+            progressUnsub = null;
           }
-        });
-        friendsUnsub = subscribeFriends(user.uid, setFriends);
-        invitesUnsub = subscribeRoomInvites(user.uid, setRoomInvites);
+          if (friendsUnsub) {
+            friendsUnsub();
+            friendsUnsub = null;
+          }
+          if (invitesUnsub) {
+            invitesUnsub();
+            invitesUnsub = null;
+          }
+          void loadWatchProgress()
+            .then((localItems) =>
+              mergeProgressWithCloud(user.uid, localItems, saveWatchProgress)
+            )
+            .then(setWatchHistory)
+            .catch(() => {});
+          void loadUserLists()
+            .then((localLists) =>
+              mergeUserListsWithCloud(user.uid, localLists, upsertUserListItem)
+            )
+            .then(setUserLists)
+            .catch(() => {});
+          void loadCloudPreferences(user.uid)
+            .then((prefs) => {
+              if (prefs?.theme) setTheme(prefs.theme as ThemeId);
+              if (prefs?.lang) setLang(prefs.lang as LangCode);
+            })
+            .finally(() => {
+              prefsReadyRef.current = true;
+            });
+          progressUnsub = subscribeCloudProgress(user.uid, (cloudItems) => {
+            if (cloudItems.length > 0) {
+              setWatchHistory(cloudItems);
+            }
+          });
+          friendsUnsub = subscribeFriends(user.uid, setFriends);
+          invitesUnsub = subscribeRoomInvites(user.uid, setRoomInvites);
+        }
       } else if (user && !profile) {
         if (!isAuthFlowActive()) {
           void ensureUserProfile(user, appVersionRef.current)
@@ -652,6 +733,20 @@ export function App() {
             .catch(() => {});
         }
       } else {
+        boundUidRef.current = null;
+        prefsReadyRef.current = false;
+        if (progressUnsub) {
+          progressUnsub();
+          progressUnsub = null;
+        }
+        if (friendsUnsub) {
+          friendsUnsub();
+          friendsUnsub = null;
+        }
+        if (invitesUnsub) {
+          invitesUnsub();
+          invitesUnsub = null;
+        }
         setUserProfile(null);
         setFriends([]);
         setRoomInvites([]);
@@ -661,15 +756,16 @@ export function App() {
       window.clearTimeout(authTimeout);
       unsub();
       annUnsub();
+      cfgUnsub();
       if (progressUnsub) progressUnsub();
       if (friendsUnsub) friendsUnsub();
       if (invitesUnsub) invitesUnsub();
     };
   }, []);
 
-  // Sync theme & language changes up to cloud
+  // Sync theme & language changes up to cloud only after initial cloud load finishes
   useEffect(() => {
-    if (!userProfile) return;
+    if (!userProfile || !prefsReadyRef.current) return;
     void saveCloudPreferences(userProfile.uid, {
       theme,
       lang,
@@ -717,7 +813,7 @@ export function App() {
   useEffect(() => {
     if (offlineMode) return;
     const id = window.setInterval(() => {
-      void loadShowcase(true, true);
+      if (!document.hidden) void loadShowcase(true, true);
     }, 15 * 60 * 1000);
     return () => window.clearInterval(id);
   }, [loadShowcase, offlineMode]);
@@ -952,6 +1048,11 @@ export function App() {
     });
   }
 
+  const currentStreak = useMemo(
+    () => computeStreakAndWrapped(watchHistory, userLists).currentStreak,
+    [watchHistory, userLists]
+  );
+
   const isStaff =
     userProfile?.role === "creator" || userProfile?.role === "moderator";
 
@@ -1017,14 +1118,22 @@ export function App() {
     );
   }
 
-  if (userProfile?.banned) {
+  if (isUserActivelyBanned(userProfile)) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-canvas p-6 text-center text-ink">
         <AlertCircle size={36} className="text-rosewarn" />
         <h1 className="text-xl font-bold">Аккаунт заблокирован</h1>
         <p className="max-w-sm text-xs text-muted">
-          Доступ к Akari для @{userProfile.username} ограничен модератором.
+          Доступ к Akari для @{userProfile?.username} ограничен модерацией
+          {userProfile?.bannedUntil && userProfile.bannedUntil > Date.now()
+            ? ` до ${new Date(userProfile.bannedUntil).toLocaleString("ru-RU")}.`
+            : "."}
         </p>
+        {userProfile?.modReason && (
+          <p className="max-w-sm rounded-lg border border-rosewarn/30 bg-rosewarn/10 px-3 py-2 text-xs text-rosewarn">
+            Причина: {userProfile.modReason}
+          </p>
+        )}
         <button
           type="button"
           onClick={() => void logoutCloud()}
@@ -1179,38 +1288,7 @@ export function App() {
                 </button>
               )}
 
-              {selectedAnime === null &&
-              (activeTab === "manga" ||
-                activeTab === "cinema" ||
-                activeTab === "offline") ? (
-                <>
-                  <span className="truncate text-sm font-semibold tracking-tight text-ink md:hidden">
-                    Akari ·{" "}
-                    {activeTab === "manga"
-                      ? t.navManga
-                      : activeTab === "cinema"
-                      ? t.navCinema
-                      : t.navOffline}
-                  </span>
-                  <div className="hidden min-w-0 flex-1 md:block">
-                    <SearchBar
-                      value={filter.search ?? ""}
-                      lang={lang}
-                      includeAdult={filter.includeAdult}
-                      offlineMode={offlineMode}
-                      onChange={(next) => {
-                        patchFilter({ search: next, page: 1 });
-                        if (next.trim().length > 0) {
-                          setSelectedAnime(null);
-                          setActiveTab("catalog");
-                        }
-                      }}
-                      onSelectAnime={(id) => setSelectedAnime({ id })}
-                      onOpenFrameSearch={() => setFrameSearchOpen(true)}
-                    />
-                  </div>
-                </>
-              ) : (
+              {selectedAnime !== null || activeTab === "home" || activeTab === "catalog" ? (
                 <SearchBar
                   value={filter.search ?? ""}
                   lang={lang}
@@ -1218,14 +1296,24 @@ export function App() {
                   offlineMode={offlineMode}
                   onChange={(next) => {
                     patchFilter({ search: next, page: 1 });
-                    if (next.trim().length > 0) {
+                    if (activeTab === "catalog" && selectedAnime !== null) {
                       setSelectedAnime(null);
-                      setActiveTab("catalog");
                     }
+                  }}
+                  onSubmitQuery={(q) => {
+                    patchFilter({ search: q, page: 1 });
+                    setSelectedAnime(null);
+                    setActiveTab("catalog");
                   }}
                   onSelectAnime={(id) => setSelectedAnime({ id })}
                   onOpenFrameSearch={() => setFrameSearchOpen(true)}
                 />
+              ) : (
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-sm font-bold tracking-tight text-ink sm:text-base">
+                    {navItems.find((n) => n.id === activeTab)?.label ?? "Akari"}
+                  </span>
+                </div>
               )}
             </div>
 
@@ -1258,7 +1346,7 @@ export function App() {
                 </button>
 
                 {bellOpen && (
-                  <div className="absolute right-0 top-full z-50 mt-1.5 w-72 rounded-xl border border-line bg-surface p-2.5 shadow-2xl sm:w-80">
+                  <div className="absolute right-0 top-full z-50 mt-1.5 w-72 rounded-xl border border-line bg-surface p-2.5 shadow-xl sm:w-80">
                     <div className="mb-2 flex items-center justify-between border-b border-line pb-2">
                       <span className="text-xs font-bold text-ink">Новые серии</span>
                       <button
@@ -1370,7 +1458,7 @@ export function App() {
                 </button>
 
                 {mobileMenuOpen && (
-                  <div className="absolute right-0 top-full z-50 mt-1.5 w-60 space-y-2 rounded-xl border border-line bg-surface p-2.5 shadow-2xl">
+                  <div className="absolute right-0 top-full z-50 mt-1.5 w-60 space-y-2 rounded-xl border border-line bg-surface p-2.5 shadow-xl">
                     <div className="space-y-1">
                       <button
                         type="button"
@@ -1582,7 +1670,7 @@ export function App() {
                 </button>
 
                 {themeMenuOpen && (
-                  <div className="absolute right-0 top-full z-50 mt-1.5 w-56 rounded-xl border border-line bg-surface p-2 shadow-2xl">
+                  <div className="absolute right-0 top-full z-50 mt-1.5 w-56 rounded-xl border border-line bg-surface p-2 shadow-xl">
                     <p className="mb-1 px-2 text-[10px] font-medium text-muted">Тема оформления</p>
                     {THEMES.map((th) => (
                       <button
@@ -1748,21 +1836,22 @@ export function App() {
 
               {userProfile ? (
                 <div className="flex items-center gap-1.5">
-                  {(() => {
-                    const streak = computeStreakAndWrapped(watchHistory, userLists).currentStreak;
-                    if (streak <= 0) return null;
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => setProfileOpen(true)}
-                        title={`Серия дней: ${pluralDaysRu(streak)} подряд · Открыть карточку итогов`}
-                        className="hidden items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-bold tabular-nums text-accent transition-colors hover:bg-accent/20 sm:inline-flex"
-                      >
-                        <span>🔥</span>
-                        <span>{streak}</span>
-                      </button>
-                    );
-                  })()}
+                  {userProfile.customBadge && (
+                    <span className="hidden rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[10px] font-semibold text-accent lg:inline-flex">
+                      {userProfile.customBadge}
+                    </span>
+                  )}
+                  {currentStreak > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setProfileOpen(true)}
+                      title={`Серия дней: ${pluralDaysRu(currentStreak)} подряд · Открыть карточку итогов`}
+                      className="hidden items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-bold tabular-nums text-accent transition-colors hover:bg-accent/20 sm:inline-flex"
+                    >
+                      <span>🔥</span>
+                      <span>{currentStreak}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setProfileOpen(true)}
@@ -1866,23 +1955,57 @@ export function App() {
             </div>
           )}
 
-          {/* Creator Global Announcement Banner */}
-          {announcement?.active && announcement.text && !annDismissed && (
-            <div className="flex items-center justify-between gap-2 border-b border-accent/30 bg-accent/10 px-3.5 py-2 text-xs text-ink sm:px-5">
-              <div className="flex min-w-0 items-center gap-2">
-                <Megaphone size={14} className="shrink-0 text-accent" />
-                <span className="truncate font-medium">{announcement.text}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAnnDismissed(true)}
-                aria-label="Скрыть объявление"
-                className="shrink-0 text-muted hover:text-ink"
-              >
-                <X size={14} />
-              </button>
+          {/* Maintenance Mode Banner (meta/config) */}
+          {globalConfig?.maintenanceMode && (
+            <div className="flex items-center gap-2 border-b border-rosewarn/40 bg-rosewarn/15 px-3.5 py-2 text-xs text-ink sm:px-5">
+              <AlertCircle size={14} className="shrink-0 text-rosewarn" />
+              <span className="truncate font-semibold">
+                {globalConfig.maintenanceText ||
+                  "Идут технические работы — некоторые источники могут отвечать медленнее."}
+              </span>
             </div>
           )}
+
+          {/* Creator Global Announcement Banner (styled by kind, persisted dismissal) */}
+          {announcement?.active &&
+            announcement.text &&
+            dismissedAnnTs !== announcement.updatedAt && (
+              <div
+                className={`flex items-center justify-between gap-2 border-b px-3.5 py-2 text-xs text-ink sm:px-5 ${
+                  announcement.kind === "update"
+                    ? "border-accent/40 bg-accent/15"
+                    : announcement.kind === "event"
+                      ? "border-emerald-500/40 bg-emerald-500/10"
+                      : "border-sky-400/35 bg-sky-500/10"
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <Megaphone
+                    size={14}
+                    className={`shrink-0 ${
+                      announcement.kind === "event"
+                        ? "text-emerald-400"
+                        : announcement.kind === "info"
+                          ? "text-sky-400"
+                          : "text-accent"
+                    }`}
+                  />
+                  <span className="truncate font-medium">{announcement.text}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ts = announcement.updatedAt || Date.now();
+                    setDismissedAnnTs(ts);
+                    localStorage.setItem(ANN_DISMISS_KEY, String(ts));
+                  }}
+                  aria-label="Скрыть объявление"
+                  className="shrink-0 text-muted hover:text-ink"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
 
           {/* Route Body */}
           {selectedAnime !== null ? (
@@ -2006,8 +2129,21 @@ export function App() {
                 setActiveTab("schedule");
               }}
               onRemoveHistory={(id) => {
+                const removed = watchHistory.find((h) => h.anilistId === id);
                 void removeWatchProgress(id)
-                  .then(refreshHistory)
+                  .then(() => {
+                    refreshHistory();
+                    if (removed) {
+                      notify("Удалено из истории", "info", {
+                        label: "Вернуть",
+                        onUndo: () => {
+                          void saveWatchProgress(removed)
+                            .then(refreshHistory)
+                            .catch(() => {});
+                        },
+                      });
+                    }
+                  })
                   .catch((e) => notify(String(e), "error"));
               }}
               onRetry={() => void loadShowcase(true, false)}
@@ -2080,6 +2216,7 @@ export function App() {
                 includeAdult={filter.includeAdult}
                 offlineMode={offlineMode}
                 profile={userProfile}
+                onRequestAuth={() => setAuthModalOpen(true)}
                 onNotify={notify}
               />
             </Suspense>
@@ -2095,6 +2232,7 @@ export function App() {
                 lang={lang}
                 offlineMode={offlineMode}
                 profile={userProfile}
+                onRequestAuth={() => setAuthModalOpen(true)}
                 onNotify={notify}
               />
             </Suspense>
@@ -2293,7 +2431,7 @@ export function App() {
 
         {/* Standalone Cinema Player Overlay for Watch Queue / Offline Local Files */}
         {standaloneStream && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/88 p-6">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-6">
             <div className="w-full max-w-5xl">
               <Suspense
                 fallback={
@@ -2463,6 +2601,18 @@ export function App() {
               <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-accent" />
             )}
             <span className="flex-1 leading-relaxed">{toast.message}</span>
+            {toast.undoLabel && toast.onUndo && (
+              <button
+                type="button"
+                onClick={() => {
+                  toast.onUndo?.();
+                  setToast(null);
+                }}
+                className="shrink-0 rounded border border-accent/40 bg-accent/15 px-2 py-0.5 font-semibold text-accent hover:bg-accent/25"
+              >
+                {toast.undoLabel}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setToast(null)}

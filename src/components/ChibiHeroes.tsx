@@ -7,7 +7,7 @@ interface ChibiHeroesProps {
 
 /**
  * Renders 2–3 main heroes from AniList `characters(role: MAIN, perPage: 3)`
- * as circular stylized medallions cresting the top corner of an anime card.
+ * as lightweight circular medallions without CPU-heavy CSS filters or layout-thrashing margin transitions.
  */
 export const ChibiHeroes = memo(function ChibiHeroes({ characters }: ChibiHeroesProps) {
   const heroes = characters.filter((c) => Boolean(c.imageUrl)).slice(0, 3);
@@ -15,7 +15,7 @@ export const ChibiHeroes = memo(function ChibiHeroes({ characters }: ChibiHeroes
 
   return (
     <div
-      className="pointer-events-auto flex items-center -space-x-2.5 transition-[margin] duration-150 ease-out group-hover:space-x-1"
+      className="pointer-events-auto flex items-center -space-x-2.5"
       aria-label="Главные герои"
     >
       {heroes.map((hero, idx) => (
@@ -30,7 +30,7 @@ export const ChibiHeroes = memo(function ChibiHeroes({ characters }: ChibiHeroes
             alt={hero.name}
             loading="lazy"
             decoding="async"
-            className="chibi-avatar h-9 w-9 bg-elevated ring-1 ring-gold/60 hover:scale-105"
+            className="chibi-avatar h-8 w-8 bg-elevated ring-1 ring-gold/60 sm:h-9 sm:w-9"
           />
         </div>
       ))}

@@ -52,7 +52,10 @@ function addDays(date: Date, delta: number): Date {
   return copy;
 }
 
+let cachedStoredStreak: StoredStreakData | null = null;
+
 function loadStored(): StoredStreakData {
+  if (cachedStoredStreak) return cachedStoredStreak;
   try {
     const raw = JSON.parse(localStorage.getItem(STREAK_KEY) || "{}");
     const days = Array.isArray(raw.days)
@@ -64,24 +67,23 @@ function loadStored(): StoredStreakData {
       raw.voiceovers && typeof raw.voiceovers === "object"
         ? (raw.voiceovers as Record<string, number>)
         : {};
-    return { days, genres, voiceovers };
+    cachedStoredStreak = { days, genres, voiceovers };
+    return cachedStoredStreak;
   } catch {
     return { days: [], genres: {}, voiceovers: {} };
   }
 }
 
 function saveStored(data: StoredStreakData) {
+  const uniqDays = Array.from(new Set(data.days)).sort().slice(-400);
+  const normalized: StoredStreakData = {
+    days: uniqDays,
+    genres: data.genres,
+    voiceovers: data.voiceovers,
+  };
+  cachedStoredStreak = normalized;
   try {
-    // Keep at most 400 recent days
-    const uniqDays = Array.from(new Set(data.days)).sort().slice(-400);
-    localStorage.setItem(
-      STREAK_KEY,
-      JSON.stringify({
-        days: uniqDays,
-        genres: data.genres,
-        voiceovers: data.voiceovers,
-      })
-    );
+    localStorage.setItem(STREAK_KEY, JSON.stringify(normalized));
   } catch {
     // ignore quota
   }

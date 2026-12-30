@@ -148,15 +148,7 @@
   border-radius: 9999px;
   object-fit: cover;
   object-position: center 18%;
-  filter: saturate(1.12) contrast(1.04);
-  box-shadow:
-    0 0 0 2px rgb(var(--c-canvas)),
-    0 3px 8px rgba(0, 0, 0, 0.45);
-  transition: transform 160ms ease, filter 160ms ease;
-}
-
-.group:hover .chibi-avatar {
-  filter: saturate(1.2) contrast(1.06);
+  border: 2px solid rgb(var(--c-canvas));
 }
 
 /* Guarantee true edge-to-edge fullscreen video on WebKitGTK (Linux), WebView2 (Windows), and Android WebView */
@@ -184,26 +176,54 @@
 /* Zero-cost offscreen card rendering (60 FPS scrolling on low-end phones & older PCs) */
 .akari-card {
   content-visibility: auto;
-  contain-intrinsic-size: 190px 330px;
+  contain-intrinsic-size: auto 190px 410px;
   contain: layout style paint;
 }
 
-/* Adaptive low-end / slow-device performance mode — keeps identical palette & layout without GPU-heavy blur/filters */
+/* Adaptive low-end / software-render performance mode — identical palette & layout without heavy GPU/CPU blur/filters */
 .perf-lite .backdrop-blur-sm,
 .perf-lite .backdrop-blur,
-.perf-lite .backdrop-blur-md {
+.perf-lite .backdrop-blur-md,
+.perf-lite .backdrop-blur-lg,
+.perf-lite .backdrop-blur-xl,
+.perf-lite .backdrop-blur-2xl {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
 
+.perf-lite .shadow-xl,
+.perf-lite .shadow-2xl,
+.perf-lite .drop-shadow-lg {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35) !important;
+  filter: none !important;
+}
+
+.perf-lite .animate-pulse,
+.perf-lite .animate-bounce {
+  animation: none !important;
+}
+
 .perf-lite .chibi-avatar {
   filter: none !important;
-  box-shadow: 0 0 0 2px rgb(var(--c-canvas)) !important;
+  box-shadow: none !important;
   transition: none !important;
 }
 
 .perf-lite .group:hover img {
   transform: none !important;
+}
+
+/* Pause ALL continuous animations whenever window is hidden in tray or background tab */
+.akari-doc-hidden .akari-cosmetic-spin,
+.akari-doc-hidden .akari-cosmetic-spin-rev,
+.akari-doc-hidden .akari-cosmetic-float,
+.akari-doc-hidden .akari-cosmetic-pulse,
+.akari-doc-hidden .akari-particle-fall,
+.akari-doc-hidden .akari-particle-rise,
+.akari-doc-hidden .animate-pulse,
+.akari-doc-hidden .animate-bounce,
+.akari-doc-hidden .animate-spin {
+  animation-play-state: paused !important;
 }
 
 /* Discord-style lightweight 3D Avatar Decorations & Profile Effects */
@@ -260,22 +280,38 @@
   }
 }
 
+/* Only run heavy decorative loops inside modal previews or when hovered — never burn 144Hz CPU on idle header avatar! */
 .akari-cosmetic-spin {
   transform-origin: 50% 50%;
-  animation: akari-spin 14s linear infinite;
+  animation: akari-spin 18s linear infinite;
+  animation-play-state: paused;
 }
 
 .akari-cosmetic-spin-rev {
   transform-origin: 50% 50%;
-  animation: akari-spin-rev 18s linear infinite;
+  animation: akari-spin-rev 22s linear infinite;
+  animation-play-state: paused;
 }
 
 .akari-cosmetic-float {
-  animation: akari-float 3.2s ease-in-out infinite;
+  animation: akari-float 3.6s ease-in-out infinite;
+  animation-play-state: paused;
 }
 
 .akari-cosmetic-pulse {
-  animation: akari-float 2.4s ease-in-out infinite;
+  animation: akari-float 2.6s ease-in-out infinite;
+  animation-play-state: paused;
+}
+
+.akari-animate-active .akari-cosmetic-spin,
+.akari-animate-active .akari-cosmetic-spin-rev,
+.akari-animate-active .akari-cosmetic-float,
+.akari-animate-active .akari-cosmetic-pulse,
+button:hover .akari-cosmetic-spin,
+button:hover .akari-cosmetic-spin-rev,
+button:hover .akari-cosmetic-float,
+button:hover .akari-cosmetic-pulse {
+  animation-play-state: running;
 }
 
 .akari-particle-fall {

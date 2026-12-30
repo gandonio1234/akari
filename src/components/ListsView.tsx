@@ -8,13 +8,13 @@ import {
   Loader2,
   Play,
   RefreshCw,
-  Search,
   Star,
   Trash2,
   X,
 } from "lucide-react";
 import { importExternalList } from "../api/tauri";
 import type { LangCode } from "../i18n/translations";
+import { ContextualSearchInput } from "./ContextualSearchInput";
 import type { UserListItem, UserListStatus } from "../types/anime";
 
 interface ListsViewProps {
@@ -126,18 +126,22 @@ export function ListsView({
     return map;
   }, [items]);
 
-  const filtered = useMemo(() => {
+  const matchingAcrossAll = useMemo(() => {
     const q = queryText.trim().toLowerCase();
+    if (!q) return items;
     return items.filter((it) => {
+      const hay = `${it.titleRussian || ""} ${it.titleRomaji} ${it.status}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [items, queryText]);
+
+  const filtered = useMemo(() => {
+    return matchingAcrossAll.filter((it) => {
       if (tab === "favorite" && !it.favorite) return false;
       if (tab !== "all" && tab !== "favorite" && it.status !== tab) return false;
-      if (q) {
-        const hay = `${it.titleRussian || ""} ${it.titleRomaji}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
       return true;
     });
-  }, [items, tab, queryText]);
+  }, [matchingAcrossAll, tab]);
 
   async function syncFromSource(source: ExternalSource, username: string, closeModal: boolean) {
     const clean = username.trim();
@@ -248,19 +252,14 @@ export function ListsView({
             })}
           </div>
 
-          <div className="relative w-full sm:w-56">
-            <Search
-              size={14}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted"
-            />
-            <input
-              type="text"
-              value={queryText}
-              onChange={(e) => setQueryText(e.target.value)}
-              placeholder="Фильтр по названию..."
-              className="w-full rounded-lg border border-line bg-surface py-1.5 pl-8 pr-3 text-xs text-ink placeholder:text-muted/60 focus:border-accent focus:outline-none"
-            />
-          </div>
+          <ContextualSearchInput
+            value={queryText}
+            onChange={setQueryText}
+            placeholder="Поиск в моих списках..."
+            shortcutTarget
+            debounceMs={150}
+            className="w-full sm:w-64"
+          />
         </div>
 
         {/* Empty State */}
@@ -272,6 +271,15 @@ export function ListsView({
                 ? "Список пока пуст"
                 : "В этой категории ничего не найдено"}
             </h2>
+            {queryText.trim() && matchingAcrossAll.length > 0 && tab !== "all" && (
+              <button
+                type="button"
+                onClick={() => setTab("all")}
+                className="mt-2 rounded-md border border-accent/50 bg-accent/10 px-3 py-1 text-xs font-medium text-accent hover:bg-accent/20"
+              >
+                Найдено в других вкладках: {matchingAcrossAll.length} — показать все
+              </button>
+            )}
             <p className="mt-1 max-w-sm text-xs text-muted">
               Откройте любое аниме и нажмите «В список» или перенесите всю коллекцию в
               один клик с Shikimori или AniList.

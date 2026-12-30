@@ -223,6 +223,7 @@ export function FrameSearchModal({
       if (e.key === "Escape") onClose();
     }
     function onPaste(e: ClipboardEvent) {
+      if (loading) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       for (const item of items) {
@@ -242,7 +243,7 @@ export function FrameSearchModal({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("paste", onPaste);
     };
-  }, [includeAdult, cropMode, onClose]);
+  }, [includeAdult, cropMode, loading, onClose]);
 
   useEffect(() => {
     return () => {
@@ -302,13 +303,17 @@ export function FrameSearchModal({
     setLoading(true);
     try {
       const imgUrl = URL.createObjectURL(file);
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error("Не удалось прочитать изображение."));
-        el.src = imgUrl;
-      });
-      URL.revokeObjectURL(imgUrl);
+      let img: HTMLImageElement;
+      try {
+        img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error("Не удалось прочитать изображение."));
+          el.src = imgUrl;
+        });
+      } finally {
+        URL.revokeObjectURL(imgUrl);
+      }
 
       const prep = await prepareFromDrawable(
         img,
@@ -616,10 +621,10 @@ export function FrameSearchModal({
                     }`}
                   >
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                      <div className="relative h-22 w-40 shrink-0 overflow-hidden rounded-lg border border-line bg-black">
+                      <div className="relative h-[88px] w-40 shrink-0 overflow-hidden rounded-lg border border-line bg-black">
                         {showVideo && m.videoUrl ? (
                           <video
-                            src={`${m.videoUrl}&mute`}
+                            src={`${m.videoUrl}${m.videoUrl.includes("?") ? "&" : "?"}mute`}
                             autoPlay
                             loop
                             muted

@@ -366,14 +366,24 @@ impl ProviderRegistry {
         &self,
         anime: &AnimeLookup,
     ) -> Result<Vec<VoiceoverInfo>, ProviderError> {
+        self.get_all_voiceovers_with_refresh(anime, false).await
+    }
+
+    pub async fn get_all_voiceovers_with_refresh(
+        &self,
+        anime: &AnimeLookup,
+        force_refresh: bool,
+    ) -> Result<Vec<VoiceoverInfo>, ProviderError> {
         // Fast 5-minute RAM cache hit avoids waiting on 6 providers on repeat visits
-        {
+        if !force_refresh {
             let guard = self.vo_mem_cache.read().await;
             if let Some((ts, cached)) = guard.get(&anime.anilist_id) {
                 if ts.elapsed() < Duration::from_secs(300) && !cached.is_empty() {
                     return Ok(cached.clone());
                 }
             }
+        } else {
+            self.vo_mem_cache.write().await.remove(&anime.anilist_id);
         }
 
         let mut all_providers = self.builtin.clone();
@@ -430,6 +440,10 @@ impl ProviderRegistry {
                 .trim()
                 .to_string();
             let is_libria = norm.contains("anilibria") || norm.contains("анилибрия");
+            let kind_tag = match vo.stream_kind {
+                StreamKind::DirectVideo => "direct",
+                StreamKind::EmbedIframe => "embed",
+            };
             let key = if is_libria {
                 // Keep one fast Kodik direct HLS AniLibria + one anilibria.rs 1080p direct backup
                 let bucket = if vo.provider_id == "anilibria" {
@@ -437,9 +451,9 @@ impl ProviderRegistry {
                 } else {
                     "libria_fast"
                 };
-                format!("{bucket}::{}", vo.kind)
+                format!("{bucket}::{}::{kind_tag}", vo.kind)
             } else {
-                format!("{norm}::{}::{}", vo.language, vo.kind)
+                format!("{norm}::{}::{}::{kind_tag}", vo.language, vo.kind)
             };
             seen.insert(key)
         });
@@ -548,11 +562,14 @@ impl ProviderRegistry {
             return (None, None);
         };
         if !resp.status().is_success() {
-            let mut guard = self.aniskip_cache.write().await;
-            if guard.len() > 256 {
-                guard.retain(|_, (ts, _, _)| ts.elapsed() < Duration::from_secs(1800));
+            // Only cache 404 (definitively no skip data); don't poison cache on transient 429/5xx!
+            if resp.status().as_u16() == 404 {
+                let mut guard = self.aniskip_cache.write().await;
+                if guard.len() > 256 {
+                    guard.retain(|_, (ts, _, _)| ts.elapsed() < Duration::from_secs(1800));
+                }
+                guard.insert(cache_key, (std::time::Instant::now(), None, None));
             }
-            guard.insert(cache_key, (std::time::Instant::now(), None, None));
             return (None, None);
         }
         let Ok(parsed) = resp.json::<AniSkipResp>().await else {

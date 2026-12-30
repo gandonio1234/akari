@@ -143,6 +143,11 @@ export function ReviewsSection({
   }, [draftTimecodeSignal?.nonce]);
 
   useEffect(() => {
+    setScope("all");
+    setRevealedSpoilers({});
+  }, [targetId]);
+
+  useEffect(() => {
     const unsub = subscribeTargetReviews(targetType, effectiveTargetId, setReviews);
     return () => unsub();
   }, [targetType, effectiveTargetId]);
@@ -404,7 +409,11 @@ export function ReviewsSection({
       )}
 
       {/* Reviews list */}
-      {reviews.length === 0 ? (
+      {!profile ? (
+        <p className="rounded-lg border border-dashed border-line px-4 py-6 text-center text-xs text-muted">
+          Войдите в аккаунт выше, чтобы читать и оставлять отзывы сообщества.
+        </p>
+      ) : reviews.length === 0 ? (
         <p className="rounded-lg border border-dashed border-line px-4 py-6 text-center text-xs text-muted">
           Отзывов пока нет — будьте первым!
         </p>
@@ -472,7 +481,9 @@ export function ReviewsSection({
                         <button
                           type="button"
                           onClick={() =>
-                            void moderateReview(rev.id, { pinned: !rev.pinned })
+                            void moderateReview(rev.id, { pinned: !rev.pinned }).catch((e) =>
+                              onNotify(String(e), "error")
+                            )
                           }
                           title={rev.pinned ? "Открепить" : "Закрепить"}
                           className="rounded p-1 text-muted hover:text-accent"
@@ -482,7 +493,9 @@ export function ReviewsSection({
                         <button
                           type="button"
                           onClick={() =>
-                            void moderateReview(rev.id, { hidden: !rev.hidden })
+                            void moderateReview(rev.id, { hidden: !rev.hidden }).catch((e) =>
+                              onNotify(String(e), "error")
+                            )
                           }
                           title={rev.hidden ? "Показать" : "Скрыть"}
                           className="rounded p-1 text-muted hover:text-accent"
@@ -494,7 +507,9 @@ export function ReviewsSection({
                     {(isOwner || isMod) && (
                       <button
                         type="button"
-                        onClick={() => void deleteReview(rev.id)}
+                        onClick={() =>
+                          void deleteReview(rev.id).catch((e) => onNotify(String(e), "error"))
+                        }
                         title="Удалить отзыв"
                         className="rounded p-1 text-muted hover:text-rosewarn"
                       >
@@ -549,7 +564,9 @@ export function ReviewsSection({
                         onRequestAuth?.();
                         return;
                       }
-                      void toggleReviewLike(rev, profile.uid);
+                      void toggleReviewLike(rev, profile.uid).catch((e) =>
+                        onNotify(String(e), "error")
+                      );
                     }}
                     className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors ${
                       liked

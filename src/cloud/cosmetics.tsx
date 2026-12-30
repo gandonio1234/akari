@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useId, type CSSProperties } from "react";
 
 export type AvatarDecorationId =
   | "none"
@@ -190,6 +190,7 @@ export function AvatarDecorationOverlay({
 }: {
   decoration?: AvatarDecorationId | string | null;
 }) {
+  const uid = useId().replace(/:/g, "");
   if (!decoration || decoration === "none") return null;
 
   switch (decoration) {
@@ -201,21 +202,21 @@ export function AvatarDecorationOverlay({
           className="pointer-events-none absolute -inset-[22%] h-[144%] w-[144%] overflow-visible"
         >
           <defs>
-            <linearGradient id="ak-ear-outer" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={`ak-ear-outer-${uid}`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#2d2638" />
               <stop offset="100%" stopColor="#14111c" />
             </linearGradient>
-            <linearGradient id="ak-ear-inner" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={`ak-ear-inner-${uid}`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#f9a8d4" />
               <stop offset="100%" stopColor="#db2777" />
             </linearGradient>
           </defs>
           {/* Left 3D cat ear */}
-          <path d="M18 36 L14 6 L42 22 Z" fill="url(#ak-ear-outer)" stroke="#f472b6" strokeWidth="2.2" strokeLinejoin="round" />
-          <path d="M21 31 L19 14 L36 24 Z" fill="url(#ak-ear-inner)" opacity="0.92" />
+          <path d="M18 36 L14 6 L42 22 Z" fill={`url(#ak-ear-outer-${uid})`} stroke="#f472b6" strokeWidth="2.2" strokeLinejoin="round" />
+          <path d="M21 31 L19 14 L36 24 Z" fill={`url(#ak-ear-inner-${uid})`} opacity="0.92" />
           {/* Right 3D cat ear */}
-          <path d="M82 36 L86 6 L58 22 Z" fill="url(#ak-ear-outer)" stroke="#f472b6" strokeWidth="2.2" strokeLinejoin="round" />
-          <path d="M79 31 L81 14 L64 24 Z" fill="url(#ak-ear-inner)" opacity="0.92" />
+          <path d="M82 36 L86 6 L58 22 Z" fill={`url(#ak-ear-outer-${uid})`} stroke="#f472b6" strokeWidth="2.2" strokeLinejoin="round" />
+          <path d="M79 31 L81 14 L64 24 Z" fill={`url(#ak-ear-inner-${uid})`} opacity="0.92" />
           <circle cx="50" cy="50" r="37" fill="none" stroke="#f472b6" strokeWidth="2.5" opacity="0.85" />
         </svg>
       );
@@ -278,7 +279,7 @@ export function AvatarDecorationOverlay({
           className="pointer-events-none absolute -inset-[20%] h-[140%] w-[140%] overflow-visible"
         >
           <defs>
-            <linearGradient id="ak-cursed" x1="0" y1="0" x2="1" y2="1">
+            <linearGradient id={`ak-cursed-${uid}`} x1="0" y1="0" x2="1" y2="1">
               <stop offset="0%" stopColor="#38bdf8" />
               <stop offset="50%" stopColor="#6366f1" />
               <stop offset="100%" stopColor="#1e1b4b" />
@@ -289,7 +290,7 @@ export function AvatarDecorationOverlay({
             cy="50"
             r="38"
             fill="none"
-            stroke="url(#ak-cursed)"
+            stroke={`url(#ak-cursed-${uid})`}
             strokeWidth="3.8"
             strokeDasharray="24 8 10 8"
             className="akari-cosmetic-spin"
@@ -387,13 +388,13 @@ export function AvatarDecorationOverlay({
           className="pointer-events-none absolute -inset-[22%] h-[144%] w-[144%] overflow-visible"
         >
           <defs>
-            <linearGradient id="ak-horn" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={`ak-horn-${uid}`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#fb7185" />
               <stop offset="100%" stopColor="#9f1239" />
             </linearGradient>
           </defs>
-          <path d="M26 24 C14 18 12 6 18 4 C22 12 29 14 35 18 Z" fill="url(#ak-horn)" stroke="#fda4af" strokeWidth="1.2" />
-          <path d="M74 24 C86 18 88 6 82 4 C78 12 71 14 65 18 Z" fill="url(#ak-horn)" stroke="#fda4af" strokeWidth="1.2" />
+          <path d="M26 24 C14 18 12 6 18 4 C22 12 29 14 35 18 Z" fill={`url(#ak-horn-${uid})`} stroke="#fda4af" strokeWidth="1.2" />
+          <path d="M74 24 C86 18 88 6 82 4 C78 12 71 14 65 18 Z" fill={`url(#ak-horn-${uid})`} stroke="#fda4af" strokeWidth="1.2" />
           <circle cx="50" cy="50" r="37" fill="none" stroke="#f43f5e" strokeWidth="2.6" />
         </svg>
       );
@@ -406,14 +407,14 @@ export function AvatarDecorationOverlay({
           className="pointer-events-none absolute -inset-[24%] h-[148%] w-[148%] overflow-visible"
         >
           <defs>
-            <linearGradient id="ak-crown" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={`ak-crown-${uid}`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#fde68a" />
               <stop offset="100%" stopColor="#d97706" />
             </linearGradient>
           </defs>
           <path
             d="M28 22 L32 6 L43 16 L50 3 L57 16 L68 6 L72 22 Z"
-            fill="url(#ak-crown)"
+            fill={`url(#ak-crown-${uid})`}
             stroke="#fef3c7"
             strokeWidth="1.5"
             strokeLinejoin="round"

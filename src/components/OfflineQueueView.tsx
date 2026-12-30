@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { ContextualSearchInput } from "./ContextualSearchInput";
 import {
   CheckCircle2,
   Download,
@@ -60,6 +61,7 @@ export function OfflineQueueView({
     () => localStorage.getItem("akari_extra_folder") ?? ""
   );
   const [scanning, setScanning] = useState(false);
+  const [offlineQuery, setOfflineQuery] = useState("");
 
   async function refreshDownloads() {
     try {
@@ -89,10 +91,43 @@ export function OfflineQueueView({
     void refreshDownloads();
     void refreshLocal();
     const timer = window.setInterval(() => {
-      void refreshDownloads();
+      if (!document.hidden) void refreshDownloads();
     }, 3000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const qNorm = offlineQuery.trim().toLowerCase();
+  const filteredQueue = useMemo(
+    () =>
+      qNorm
+        ? watchQueue.filter((item) =>
+            `${item.anime.titleRussian || ""} ${item.anime.titleRomaji} ${item.voiceoverName}`
+              .toLowerCase()
+              .includes(qNorm)
+          )
+        : watchQueue,
+    [watchQueue, qNorm]
+  );
+  const filteredDownloads = useMemo(
+    () =>
+      qNorm
+        ? downloads.filter((dl) =>
+            `${dl.animeTitle} ${dl.voiceoverName} ${dl.status}`
+              .toLowerCase()
+              .includes(qNorm)
+          )
+        : downloads,
+    [downloads, qNorm]
+  );
+  const filteredLocal = useMemo(
+    () =>
+      qNorm
+        ? localFiles.filter((f) =>
+            `${f.fileName} ${f.folderName}`.toLowerCase().includes(qNorm)
+          )
+        : localFiles,
+    [localFiles, qNorm]
+  );
 
   async function openLocalInCinema(path: string, title: string) {
     try {
@@ -116,6 +151,25 @@ export function OfflineQueueView({
   return (
     <main className="flex-1 overflow-y-auto px-3.5 py-4 sm:px-6 sm:py-6">
       <div className="mx-auto max-w-6xl space-y-6 sm:space-y-8">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">
+              Офлайн и очередь
+            </h1>
+            <p className="text-xs text-muted">
+              Поиск одновременно по очереди, загрузкам и локальным файлам
+            </p>
+          </div>
+          <ContextualSearchInput
+            value={offlineQuery}
+            onChange={setOfflineQuery}
+            placeholder="Поиск по файлам, загрузкам..."
+            shortcutTarget
+            debounceMs={150}
+            className="w-full sm:w-72"
+          />
+        </div>
+
         {/* 1. Sequential Watch Queue */}
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -125,7 +179,7 @@ export function OfflineQueueView({
                 {t.watchQueueTitle}
               </h2>
               <span className="rounded bg-elevated px-2 py-0.5 text-xs tabular-nums text-muted">
-                {watchQueue.length}
+                {filteredQueue.length}
               </span>
             </div>
 
@@ -150,13 +204,13 @@ export function OfflineQueueView({
             )}
           </div>
 
-          {watchQueue.length === 0 ? (
+          {filteredQueue.length === 0 ? (
             <div className="rounded-lg border border-dashed border-line bg-surface/50 px-5 py-7 text-center text-xs text-muted">
-              {t.emptyQueue}
+              {qNorm ? "В очереди совпадений нет" : t.emptyQueue}
             </div>
           ) : (
             <div className="divide-y divide-line/60 rounded-lg border border-line bg-surface">
-              {watchQueue.map((item, idx) => (
+              {filteredQueue.map((item, idx) => (
                 <div
                   key={item.id}
                   className="flex items-center justify-between gap-3 px-4 py-2.5"
@@ -221,13 +275,13 @@ export function OfflineQueueView({
             )}
           </div>
 
-          {downloads.length === 0 ? (
+          {filteredDownloads.length === 0 ? (
             <div className="rounded-lg border border-dashed border-line bg-surface/50 px-5 py-7 text-center text-xs text-muted">
-              {t.emptyDownloads}
+              {qNorm ? "В загрузках совпадений нет" : t.emptyDownloads}
             </div>
           ) : (
             <div className="divide-y divide-line/60 rounded-lg border border-line bg-surface">
-              {downloads.map((dl) => (
+              {filteredDownloads.map((dl) => (
                 <div
                   key={dl.id}
                   className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
@@ -342,13 +396,13 @@ export function OfflineQueueView({
             </div>
           </div>
 
-          {localFiles.length === 0 ? (
+          {filteredLocal.length === 0 ? (
             <div className="rounded-lg border border-dashed border-line bg-surface/50 px-5 py-7 text-center text-xs text-muted">
-              {t.emptyLocal}
+              {qNorm ? "В локальных файлах совпадений нет" : t.emptyLocal}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {localFiles.map((file) => (
+              {filteredLocal.map((file) => (
                 <button
                   key={file.path}
                   type="button"

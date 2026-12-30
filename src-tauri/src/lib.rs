@@ -19,7 +19,7 @@ use crate::discord_rpc::{
 };
 use crate::models::{
     AnimeDetail, AnimeLookup, CatalogFilter, CatalogResponse, CharacterSummary, CinemaAddonConfig,
-    CinemaDetail, CinemaStreamOption, CinemaSummary, CustomSourceConfig, DownloadTask,
+    CinemaDetail, CinemaStreamOption, CustomSourceConfig, DownloadTask,
     EnqueueDownloadRequest, EpisodeProgress, ExternalImportResult, HomeShowcase, LocalMediaItem,
     MangaDetail, MangaProgress, MangaSummary, PlayEpisodeRequest, PlayerKind, PlayerLaunchResult,
     SearchSuggestion, StreamKind, StreamResult, TrackedEpisodeAlert, UserListItem, VoiceoverInfo,
@@ -230,9 +230,10 @@ async fn get_voiceovers(
         }
     }
 
+    let force = force_refresh.unwrap_or(false);
     let list = state
         .providers
-        .get_all_voiceovers(&lookup)
+        .get_all_voiceovers_with_refresh(&lookup, force)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -509,15 +510,33 @@ async fn get_manga_progress(state: State<'_, AppState>) -> Result<Vec<MangaProgr
 #[tauri::command]
 async fn get_cinema_catalog(
     state: State<'_, AppState>,
+    filter: crate::models::CinemaCatalogFilter,
+) -> Result<crate::models::CinemaCatalogResponse, String> {
+    state.cinema.get_catalog_filtered(&filter).await
+}
+
+#[tauri::command]
+async fn search_cinema_suggestions(
+    state: State<'_, AppState>,
+    query: String,
     kind: String,
-    search: Option<String>,
-    genre: Option<String>,
     offline_mode: bool,
-) -> Result<Vec<CinemaSummary>, String> {
+) -> Result<Vec<crate::models::CinemaSuggestion>, String> {
     state
         .cinema
-        .get_catalog(&kind, search.as_deref(), genre.as_deref(), offline_mode)
+        .search_suggestions(&query, &kind, offline_mode)
         .await
+}
+
+#[tauri::command]
+fn get_render_env_lite_hint() -> bool {
+    let dmabuf_off = std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let comp_off = std::env::var("WEBKIT_DISABLE_COMPOSITING_MODE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    dmabuf_off || comp_off
 }
 
 #[tauri::command]
@@ -913,6 +932,15 @@ fn get_app_icon(state: State<'_, AppState>) -> Result<String, String> {
     Ok(normalize_icon_id(&raw))
 }
 
+fn write_file_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("Ошибка записи файла: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Ошибка сохранения файла: {e}")
+    })
+}
+
 #[tauri::command]
 fn set_app_icon(
     window: tauri::WebviewWindow,
@@ -922,7 +950,7 @@ fn set_app_icon(
     let norm = normalize_icon_id(&icon_id);
     std::fs::create_dir_all(&state.data_dir)
         .map_err(|e| format!("Не удалось создать папку настроек: {e}"))?;
-    std::fs::write(state.data_dir.join("app_icon.txt"), &norm)
+    write_file_atomic(&state.data_dir.join("app_icon.txt"), norm.as_bytes())
         .map_err(|e| format!("Не удалось сохранить выбранную иконку: {e}"))?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -1014,10 +1042,10 @@ fn set_custom_app_icon(
     std::fs::create_dir_all(&icons_dir)
         .map_err(|e| format!("Не удалось создать папку custom_icons: {e}"))?;
     let file_path = icons_dir.join(format!("{slug}.png"));
-    std::fs::write(&file_path, &png_bytes)
+    write_file_atomic(&file_path, &png_bytes)
         .map_err(|e| format!("Не удалось сохранить пользовательскую иконку: {e}"))?;
     let full_id = format!("custom:{slug}");
-    std::fs::write(state.data_dir.join("app_icon.txt"), &full_id)
+    write_file_atomic(&state.data_dir.join("app_icon.txt"), full_id.as_bytes())
         .map_err(|e| format!("Не удалось сохранить активную иконку: {e}"))?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -1051,12 +1079,15 @@ fn delete_custom_app_icon(
         .map(|s| normalize_icon_id(&s))
         .unwrap_or_else(|_| "classic".into());
     if current == format!("custom:{slug}") {
-        let _ = std::fs::write(&active_path, "classic");
+        let _ = write_file_atomic(&active_path, b"classic");
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let bytes = embedded_app_icon_bytes("classic");
             if let Ok(img) = tauri::image::Image::from_bytes(bytes) {
-                let _ = window.set_icon(img);
+                let _ = window.set_icon(img.clone());
+                if let Some(tray) = window.app_handle().tray_by_id("akari-tray") {
+                    let _ = tray.set_icon(Some(img));
+                }
             }
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1228,13 +1259,9 @@ pub fn run() {
                                 {
                                     let app_handle = tray.app_handle();
                                     if let Some(win) = app_handle.get_webview_window("main") {
-                                        if win.is_visible().unwrap_or(false) {
-                                            let _ = win.set_focus();
-                                        } else {
-                                            let _ = win.unminimize();
-                                            let _ = win.show();
-                                            let _ = win.set_focus();
-                                        }
+                                        let _ = win.unminimize();
+                                        let _ = win.show();
+                                        let _ = win.set_focus();
                                     }
                                 }
                             });
@@ -1271,6 +1298,8 @@ pub fn run() {
                         if st.minimize_to_tray.load(Ordering::Acquire) {
                             api.prevent_close();
                             let _ = window.hide();
+                        } else {
+                            let _ = st.discord.clear_presence();
                         }
                     }
                 }
@@ -1287,6 +1316,8 @@ pub fn run() {
             search_safe_gifs,
             get_minimize_to_tray,
             set_minimize_to_tray,
+            get_render_env_lite_hint,
+            search_cinema_suggestions,
             get_catalog,
             search_suggestions,
             get_anime_detail,

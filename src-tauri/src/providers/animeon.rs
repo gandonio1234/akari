@@ -6,10 +6,12 @@ use reqwest::Client;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 const ANIMEON_API: &str = "https://animeon.club/api";
+const VO_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const EP_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone)]
 struct AnimeOnVoiceover {
@@ -28,8 +30,8 @@ struct AnimeOnVoiceover {
 /// Brings FanVoxUA, Glass Moon, Inari, Amanogawa, 4UA, Далі буде, Рідний Голос & UA subs natively!
 pub struct AnimeOnProvider {
     http: Client,
-    vo_cache: RwLock<HashMap<i64, Vec<AnimeOnVoiceover>>>,
-    ep_cache: RwLock<HashMap<(i64, i64, i64), Vec<(f32, i64)>>>,
+    vo_cache: RwLock<HashMap<i64, (Instant, Vec<AnimeOnVoiceover>)>>,
+    ep_cache: RwLock<HashMap<(i64, i64, i64), (Instant, Vec<(f32, i64)>)>>,
 }
 
 impl AnimeOnProvider {
@@ -45,8 +47,10 @@ impl AnimeOnProvider {
         &self,
         anime: &AnimeLookup,
     ) -> Result<Vec<AnimeOnVoiceover>, ProviderError> {
-        if let Some(hit) = self.vo_cache.read().await.get(&anime.anilist_id) {
-            return Ok(hit.clone());
+        if let Some((ts, hit)) = self.vo_cache.read().await.get(&anime.anilist_id) {
+            if ts.elapsed() < VO_CACHE_TTL && !hit.is_empty() {
+                return Ok(hit.clone());
+            }
         }
 
         let animeon_id = self.search_animeon_id(anime).await?;
@@ -138,10 +142,13 @@ impl AnimeOnProvider {
                 .then_with(|| b.episodes_count.cmp(&a.episodes_count))
         });
 
-        self.vo_cache
-            .write()
-            .await
-            .insert(anime.anilist_id, list.clone());
+        {
+            let mut guard = self.vo_cache.write().await;
+            if guard.len() > 128 {
+                guard.retain(|_, (ts, _)| ts.elapsed() < VO_CACHE_TTL);
+            }
+            guard.insert(anime.anilist_id, (Instant::now(), list.clone()));
+        }
         Ok(list)
     }
 
@@ -219,8 +226,10 @@ impl AnimeOnProvider {
         player_id: i64,
     ) -> Result<Vec<(f32, i64)>, ProviderError> {
         let key = (anime_id, translation_id, player_id);
-        if let Some(hit) = self.ep_cache.read().await.get(&key) {
-            return Ok(hit.clone());
+        if let Some((ts, hit)) = self.ep_cache.read().await.get(&key) {
+            if ts.elapsed() < EP_CACHE_TTL && !hit.is_empty() {
+                return Ok(hit.clone());
+            }
         }
 
         let url = format!(
@@ -254,7 +263,13 @@ impl AnimeOnProvider {
             .collect();
         eps.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-        self.ep_cache.write().await.insert(key, eps.clone());
+        {
+            let mut guard = self.ep_cache.write().await;
+            if guard.len() > 256 {
+                guard.retain(|_, (ts, _)| ts.elapsed() < EP_CACHE_TTL);
+            }
+            guard.insert(key, (Instant::now(), eps.clone()));
+        }
         Ok(eps)
     }
 
@@ -445,7 +460,6 @@ impl SourceProvider for AnimeOnProvider {
         let vo = list
             .iter()
             .find(|v| v.id == voiceover_id)
-            .or_else(|| list.first())
             .ok_or_else(|| {
                 ProviderError::StreamUnavailable("Озвучка AnimeON не найдена".into())
             })?;
@@ -488,6 +502,12 @@ impl SourceProvider for AnimeOnProvider {
             episode
         );
 
+        let vo_label = if vo.is_sub {
+            format!("{} [UA Суб]", vo.studio_name)
+        } else {
+            format!("{} [UA]", vo.studio_name)
+        };
+
         if video.video_url.contains("ashdi.vip") {
             if let Some(m3u8) = self.extract_ashdi_hls(&video.video_url).await {
                 let mut headers = HashMap::new();
@@ -501,7 +521,7 @@ impl SourceProvider for AnimeOnProvider {
                     episode,
                     title,
                     provider_id: self.id().into(),
-                    voiceover_name: format!("{} [UA]", vo.studio_name),
+                    voiceover_name: vo_label,
                     stream_kind: StreamKind::DirectVideo,
                     opening: None,
                     ending: None,
@@ -514,13 +534,13 @@ impl SourceProvider for AnimeOnProvider {
         Ok(StreamResult {
             url: video.video_url,
             proxy_url: None,
-            quality: "1080p".into(),
+            quality: "HD".into(),
             mime_type: "text/html".into(),
             headers: HashMap::new(),
             episode,
             title,
             provider_id: self.id().into(),
-            voiceover_name: format!("{} [UA]", vo.studio_name),
+            voiceover_name: vo_label,
             stream_kind: StreamKind::EmbedIframe,
             opening: None,
             ending: None,

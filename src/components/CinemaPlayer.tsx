@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type Hls from "hls.js";
 import { detectLowEndDevice, detectSlowNetwork } from "../utils/perfMode";
 import {
@@ -225,22 +225,24 @@ export function CinemaPlayer({
     }, 1100);
   }
 
-  function bumpControlsVisible() {
+  const bumpControlsVisible = useCallback(() => {
     setControlsVisible(true);
     if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
     idleTimerRef.current = window.setTimeout(() => {
-      setControlsVisible((v) => (playing && !settingsOpen && !episodesOpen ? false : v));
+      setControlsVisible((v) =>
+        playing && !settingsOpen && !episodesOpen && !hotkeysOpen ? false : v
+      );
     }, 2800);
-  }
+  }, [playing, settingsOpen, episodesOpen, hotkeysOpen]);
 
   useEffect(() => {
-    if (!playing) {
+    if (!playing || hotkeysOpen) {
       setControlsVisible(true);
       if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
     } else {
       bumpControlsVisible();
     }
-  }, [playing, settingsOpen, episodesOpen]);
+  }, [playing, settingsOpen, episodesOpen, hotkeysOpen, bumpControlsVisible]);
 
   useEffect(() => {
     localStorage.setItem("akari_auto_skip", autoSkip ? "1" : "0");
@@ -337,8 +339,35 @@ export function CinemaPlayer({
     const slowNet = detectSlowNetwork();
     const lowEnd = detectLowEndDevice();
 
+    if (volumeBoost > 1) {
+      // Apply saved boost lazily on first user-gesture / playback
+      const applyInitial = () => {
+        if (gainNodeRef.current) {
+          gainNodeRef.current.gain.value = volumeBoost;
+          return;
+        }
+        try {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          const ctx = new AudioCtx();
+          const src = ctx.createMediaElementSource(video);
+          const gain = ctx.createGain();
+          gain.gain.value = volumeBoost;
+          src.connect(gain);
+          gain.connect(ctx.destination);
+          audioCtxRef.current = ctx;
+          gainNodeRef.current = gain;
+        } catch {
+          // ignore if element already bound or unsupported
+        }
+      };
+      video.addEventListener("play", applyInitial, { once: true });
+    }
+
     if (isHls) {
-      void import("hls.js").then(({ default: HlsLib }) => {
+      void import("hls.js")
+        .then(({ default: HlsLib }) => {
         if (disposed) return;
         if (!HlsLib.isSupported()) {
           hlsRef.current = null;
@@ -407,6 +436,7 @@ export function CinemaPlayer({
           startPlay();
         });
         hls.on(HlsLib.Events.LEVEL_SWITCHED, (_evt, data) => {
+          if (disposed) return;
           const lvl = hls?.levels?.[data.level];
           if (lvl) {
             setActiveAbrLabel(
@@ -415,6 +445,7 @@ export function CinemaPlayer({
           }
         });
         hls.on(HlsLib.Events.ERROR, (_evt, data) => {
+          if (disposed) return;
           if (!data.fatal) {
             if (
               data.details === HlsLib.ErrorDetails.BUFFER_STALLED_ERROR ||
@@ -445,6 +476,11 @@ export function CinemaPlayer({
             startPlay();
           }
         });
+      })
+      .catch(() => {
+        if (disposed) return;
+        setBuffering(false);
+        setErrorMsg("Не удалось загрузить модуль видеоплеера (HLS). Проверьте подключение и нажмите «Повторить».");
       });
     } else {
       hlsRef.current = null;
@@ -522,14 +558,20 @@ export function CinemaPlayer({
     const onTimeUpdate = () => {
       const cur = video.currentTime;
       const dur = Number.isFinite(video.duration) ? video.duration : 0;
-      if (cur > 0) setErrorMsg(null);
+      if (cur > 0) setErrorMsg((prev) => (prev ? null : prev));
       if (!isTouchDraggingRef.current) {
-        setCurrentTime(cur);
+        // Quantize to whole seconds so CinemaPlayer doesn't re-render 1,950 lines 4x/sec!
+        const wholeSec = Math.floor(cur);
+        setCurrentTime((prev) => (Math.floor(prev) === wholeSec ? prev : wholeSec));
       }
-      if (dur > 0) setDuration(dur);
+      if (dur > 0) {
+        const wholeDur = Math.floor(dur);
+        setDuration((prev) => (Math.floor(prev) === wholeDur ? prev : dur));
+      }
 
-      if (video.buffered.length > 0) {
-        setBufferedEnd(video.buffered.end(video.buffered.length - 1));
+      if (video.buffered.length > 0 && dur > 0) {
+        const bEnd = video.buffered.end(video.buffered.length - 1);
+        setBufferedEnd((prev) => (Math.abs(bEnd - prev) >= 1.5 ? bEnd : prev));
       }
 
       const op = openingRef.current;
@@ -549,30 +591,30 @@ export function CinemaPlayer({
           } else {
             video.currentTime = op.end;
           }
-          setSkipAction(null);
+          setSkipAction((prev) => (prev ? null : prev));
           flashHud("Опенинг пропущен");
         } else {
-          setSkipAction({
-            kind: "op",
-            label: t.skipOpening,
-            targetSec: op.end,
-          });
+          setSkipAction((prev) =>
+            prev?.kind === "op" && prev.targetSec === op.end
+              ? prev
+              : { kind: "op", label: t.skipOpening, targetSec: op.end }
+          );
         }
       } else if (ed && cur >= ed.start && cur < ed.end) {
         if (shouldAutoSkip && autoSkippedRef.current !== "ed") {
           autoSkippedRef.current = "ed";
           video.currentTime = ed.end;
-          setSkipAction(null);
+          setSkipAction((prev) => (prev ? null : prev));
           flashHud("Эндинг пропущен");
         } else {
-          setSkipAction({
-            kind: "ed",
-            label: t.skipEnding,
-            targetSec: ed.end,
-          });
+          setSkipAction((prev) =>
+            prev?.kind === "ed" && prev.targetSec === ed.end
+              ? prev
+              : { kind: "ed", label: t.skipEnding, targetSec: ed.end }
+          );
         }
       } else {
-        setSkipAction(null);
+        setSkipAction((prev) => (prev ? null : prev));
       }
 
       const cb = onProgressRef.current;
@@ -591,7 +633,19 @@ export function CinemaPlayer({
         setAutoNextCountdown(5);
       }
     };
+    let retriedNoCors = false;
     const onError = () => {
+      if (!retriedNoCors && video.hasAttribute("crossorigin") && !hls) {
+        const curSrc = video.currentSrc || video.src;
+        if (curSrc && !curSrc.includes("127.0.0.1") && !curSrc.includes("localhost")) {
+          retriedNoCors = true;
+          video.removeAttribute("crossorigin");
+          video.src = curSrc;
+          video.load();
+          startPlay();
+          return;
+        }
+      }
       clearWaitingRecovery();
       setBuffering(false);
       setErrorMsg(
@@ -687,11 +741,37 @@ export function CinemaPlayer({
   useEffect(() => {
     if (isEmbed) return;
     function onKey(e: KeyboardEvent) {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el?.isContentEditable) return;
       const v = videoRef.current;
       if (!v) return;
       const key = e.key.toLowerCase();
+
+      if (e.key === "Escape") {
+        if (hotkeysOpen) {
+          e.stopPropagation();
+          setHotkeysOpen(false);
+          return;
+        }
+        if (settingsOpen) {
+          e.stopPropagation();
+          setSettingsOpen(false);
+          return;
+        }
+        if (episodesOpen) {
+          e.stopPropagation();
+          setEpisodesOpen(false);
+          return;
+        }
+        if (expandedRef.current) {
+          e.stopPropagation();
+          setExpanded(false);
+          return;
+        }
+        return;
+      }
 
       if (e.code === "Space" || key === "k") {
         e.preventDefault();
@@ -730,15 +810,13 @@ export function CinemaPlayer({
         stepSpeed(-1);
       } else if (e.key === "]") {
         stepSpeed(1);
-      } else if (e.key === "Escape" && expandedRef.current) {
-        setExpanded(false);
       } else if (e.key === "?") {
         setHotkeysOpen((x) => !x);
       }
     }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [isEmbed, volume, speed, skipAction]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [isEmbed, volume, speed, skipAction, hotkeysOpen, settingsOpen, episodesOpen]);
 
   function togglePlay() {
     const v = videoRef.current;
@@ -993,6 +1071,11 @@ export function CinemaPlayer({
       if (idleTimerRef.current) {
         window.clearTimeout(idleTimerRef.current);
         idleTimerRef.current = null;
+      }
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+        gainNodeRef.current = null;
       }
       androidBridge?.setFullscreen?.(false);
     };
@@ -1308,6 +1391,7 @@ export function CinemaPlayer({
           <>
             <video
               ref={videoRef}
+              crossOrigin="anonymous"
               onClick={handleVideoStageClick}
               playsInline
               style={{ filter: FILTER_CSS[filterPreset] }}
@@ -1445,9 +1529,9 @@ export function CinemaPlayer({
                   </div>
                 ) : null}
 
-                {(stream.opening || stream.ending) && (
+                {(effectiveOpening || effectiveEnding) && (
                   <div className="flex items-center justify-between pt-0.5">
-                    <span className="text-white/75">{t.autoSkipOpEd}</span>
+                    <span className="text-white/75">AniSkip · Автопропуск</span>
                     <button
                       type="button"
                       onClick={() => setAutoSkip((v) => !v)}
@@ -1910,7 +1994,7 @@ export function CinemaPlayer({
 
             {/* Playback error overlay with instant Reload + Next Studio + mpv recovery */}
             {errorMsg && (
-              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/92 p-6 text-center">
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/90 p-6 text-center">
                 <AlertTriangle size={28} className="text-rosewarn" />
                 <p className="max-w-md text-sm text-white">{errorMsg}</p>
                 <div className="flex flex-wrap items-center justify-center gap-2">

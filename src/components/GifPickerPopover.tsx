@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, Search, ShieldCheck, X } from "lucide-react";
 import { searchSafeGifs } from "../api/tauri";
 import type { SafeGifItem } from "../types/anime";
@@ -37,26 +37,50 @@ export function GifPickerPopover({
   const [items, setItems] = useState<SafeGifItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
+  const rootRef = useRef<HTMLDivElement>(null);
 
   async function runFetch(q: string, cat?: string) {
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const list = await searchSafeGifs(q, cat);
+      if (reqId !== reqIdRef.current) return;
       setItems(list);
       if (list.length === 0) {
         setError("По этому запросу ничего не найдено — попробуйте название аниме на английском (Frieren, Naruto) или выберите эмоцию.");
       }
     } catch (e) {
-      setError(String(e));
+      if (reqId === reqIdRef.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) setLoading(false);
     }
   }
 
   useEffect(() => {
     void runFetch("", "happy");
   }, []);
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    }
+    function onDocDown(e: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    }
+    window.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onDocDown);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onDocDown);
+    };
+  }, [onClose]);
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -70,7 +94,7 @@ export function GifPickerPopover({
   }
 
   return (
-    <div className="w-full max-w-md rounded-xl border border-line bg-surface p-3 shadow-2xl">
+    <div ref={rootRef} className="w-full max-w-md rounded-xl border border-line bg-surface p-3 shadow-xl">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <ShieldCheck size={14} className="text-accent" />

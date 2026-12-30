@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookmarkCheck,
   Calendar,
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { fetchWeeklySchedule } from "../api/tauri";
 import type { LangCode } from "../i18n/translations";
+import { ContextualSearchInput } from "./ContextualSearchInput";
 import {
   formatCountdown,
   pickDisplayTitle,
@@ -60,11 +61,14 @@ export function ScheduleView({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [onlyMyList, setOnlyMyList] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const reqIdRef = useRef(0);
+  const todayKey = localDateKey(nowSec);
 
   const days = useMemo(() => {
     const out: { key: string; shortLabel: string; fullLabel: string; dateNum: string }[] = [];
-    const base = new Date();
+    const base = new Date(nowSec * 1000);
     base.setHours(0, 0, 0, 0);
     for (let i = 0; i < 7; i++) {
       const d = new Date(base.getTime() + i * 86400 * 1000);
@@ -81,27 +85,39 @@ export function ScheduleView({
       out.push({ key, shortLabel, fullLabel, dateNum });
     }
     return out;
-  }, []);
+  }, [todayKey]);
 
   const [selectedDay, setSelectedDay] = useState<string>(() => days[0]?.key ?? "");
 
+  // Keep selectedDay valid if midnight passes while app runs in tray
   useEffect(() => {
-    const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
+    if (!days.some((d) => d.key === selectedDay) && days[0]) {
+      setSelectedDay(days[0].key);
+    }
+  }, [days, selectedDay]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!document.hidden) setNowSec(Math.floor(Date.now() / 1000));
+    }, 30_000);
     return () => window.clearInterval(id);
   }, []);
 
   async function load(force = false) {
+    const reqId = ++reqIdRef.current;
     if (force) setRefreshing(true);
     else setLoading(true);
     setError(null);
     try {
       const data = await fetchWeeklySchedule(includeAdult, offlineMode, force);
-      setEntries(data);
+      if (reqId === reqIdRef.current) setEntries(data);
     } catch (e) {
-      setError(String(e));
+      if (reqId === reqIdRef.current) setError(String(e));
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (reqId === reqIdRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }
 
@@ -119,25 +135,36 @@ export function ScheduleView({
     return set;
   }, [userLists]);
 
+  const qNorm = searchQuery.trim().toLowerCase();
+
+  const matchesSearch = (e: AiringScheduleEntry) => {
+    if (!qNorm) return true;
+    return [e.title.russian, e.title.romaji, e.title.english, e.title.native]
+      .filter(Boolean)
+      .some((t) => String(t).toLowerCase().includes(qNorm));
+  };
+
   const countsByDay = useMemo(() => {
     const map: Record<string, number> = {};
     for (const e of entries) {
       if (onlyMyList && !trackedIds.has(e.animeId)) continue;
+      if (qNorm && !matchesSearch(e)) continue;
       const k = localDateKey(e.airingAt);
       map[k] = (map[k] ?? 0) + 1;
     }
     return map;
-  }, [entries, onlyMyList, trackedIds]);
+  }, [entries, onlyMyList, trackedIds, qNorm]);
 
   const dayEntries = useMemo(() => {
     return entries
       .filter((e) => {
         if (localDateKey(e.airingAt) !== selectedDay) return false;
         if (onlyMyList && !trackedIds.has(e.animeId)) return false;
+        if (qNorm && !matchesSearch(e)) return false;
         return true;
       })
       .sort((a, b) => a.airingAt - b.airingAt);
-  }, [entries, selectedDay, onlyMyList, trackedIds]);
+  }, [entries, selectedDay, onlyMyList, trackedIds, qNorm]);
 
   const activeDayMeta = days.find((d) => d.key === selectedDay) ?? days[0];
 
@@ -157,7 +184,15 @@ export function ScheduleView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ContextualSearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Поиск в расписании..."
+              shortcutTarget
+              className="w-full sm:w-56"
+              debounceMs={150}
+            />
             <button
               type="button"
               onClick={() => setOnlyMyList((v) => !v)}

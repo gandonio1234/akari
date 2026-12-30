@@ -404,6 +404,39 @@ export interface CinemaSummary {
   releaseInfo: string | null;
   genres: string[];
   description: string | null;
+  originalName?: string | null;
+  kpRating?: string | null;
+  lastSeason?: number | null;
+  country?: string | null;
+  source?: string | null;
+}
+
+export interface CinemaCatalogFilter {
+  kind: "all" | "series" | "movie";
+  search?: string;
+  genre?: string;
+  year?: number;
+  sort: "popular" | "rating" | "year" | "views";
+  page: number;
+  perPage: number;
+  offlineMode: boolean;
+}
+
+export interface CinemaCatalogResponse {
+  items: CinemaSummary[];
+  currentPage: number;
+  hasNextPage: boolean;
+  sources: string[];
+  fromCache: boolean;
+}
+
+export interface CinemaSuggestion {
+  id: string;
+  kind: string;
+  name: string;
+  year?: string | null;
+  poster?: string | null;
+  subtitle?: string | null;
 }
 
 export interface CinemaEpisode {
@@ -422,6 +455,9 @@ export interface CinemaDetail {
   cast: string[];
   director: string[];
   trailerYoutubeId: string | null;
+  trailerIframeUrl?: string | null;
+  country?: string | null;
+  ageRating?: string | null;
   seasons: number[];
   episodes: CinemaEpisode[];
 }

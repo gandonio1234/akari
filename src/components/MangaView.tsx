@@ -7,7 +7,6 @@ import {
   Columns2,
   Loader2,
   Rows3,
-  Search,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -18,9 +17,9 @@ import {
   saveMangaProgress,
   searchManga,
 } from "../api/tauri";
-import { useDebounce } from "../hooks/useDebounce";
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
 import type { AkariUserProfile } from "../cloud/types";
+import { ContextualSearchInput, type ContextualSuggestion } from "./ContextualSearchInput";
 import { ReviewsSection } from "./ReviewsSection";
 import type {
   MangaChapter,
@@ -34,6 +33,7 @@ interface MangaViewProps {
   includeAdult: boolean;
   offlineMode: boolean;
   profile?: AkariUserProfile | null;
+  onRequestAuth?: () => void;
   onNotify: (msg: string, kind?: "info" | "error") => void;
 }
 
@@ -44,11 +44,11 @@ export function MangaView({
   includeAdult,
   offlineMode,
   profile,
+  onRequestAuth,
   onNotify,
 }: MangaViewProps) {
   const t = DICTIONARIES[lang];
   const [query, setQuery] = useState("");
-  const debouncedQuery = useDebounce(query.trim(), 350);
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<MangaSummary[]>([]);
   const [history, setHistory] = useState<MangaProgress[]>([]);
@@ -69,25 +69,41 @@ export function MangaView({
   const [zoomPct, setZoomPct] = useState(100);
   const detailReqIdRef = useRef(0);
   const chapterReqIdRef = useRef(0);
+  const listReqIdRef = useRef(0);
 
   const loadList = useCallback(async () => {
+    const reqId = ++listReqIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const list = await searchManga(
-        debouncedQuery || null,
+        query || null,
         lang,
         includeAdult,
         page,
         offlineMode
       );
-      setItems(list);
+      if (reqId === listReqIdRef.current) setItems(list);
     } catch (e) {
-      setError(String(e));
+      if (reqId === listReqIdRef.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (reqId === listReqIdRef.current) setLoading(false);
     }
-  }, [debouncedQuery, lang, includeAdult, page, offlineMode]);
+  }, [query, lang, includeAdult, page, offlineMode]);
+
+  const handleMangaSuggestions = useCallback(
+    async (q: string): Promise<ContextualSuggestion[]> => {
+      const list = await searchManga(q, lang, includeAdult, 1, offlineMode);
+      return list.slice(0, 6).map((m) => ({
+        id: m.id,
+        title: m.title,
+        meta: m.year ? String(m.year) : null,
+        badge: "Манга",
+        poster: m.coverUrl ?? null,
+      }));
+    },
+    [lang, includeAdult, offlineMode]
+  );
 
   useEffect(() => {
     void loadList();
@@ -558,16 +574,15 @@ export function MangaView({
                 )}
               </section>
 
-              {profile && (
-                <ReviewsSection
-                  targetType="manga"
-                  targetId={detail.summary.id}
-                  targetTitle={detail.summary.title}
-                  targetCover={detail.summary.coverUrl}
-                  profile={profile}
-                  onNotify={onNotify}
-                />
-              )}
+              <ReviewsSection
+                targetType="manga"
+                targetId={detail.summary.id}
+                targetTitle={detail.summary.title}
+                targetCover={detail.summary.coverUrl}
+                profile={profile ?? null}
+                onRequestAuth={onRequestAuth}
+                onNotify={onNotify}
+              />
             </>
           )}
         </div>
@@ -587,26 +602,26 @@ export function MangaView({
             </h1>
           </div>
 
-          <div className="relative w-full max-w-md">
-            <Search
-              size={15}
-              className="pointer-events-none absolute left-3 top-2.5 text-muted"
-            />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setPage(1);
-              }}
-              placeholder={t.mangaSearchPlaceholder}
-              className="w-full rounded-lg border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-muted/75 focus:border-accent focus:outline-none"
-            />
-          </div>
+          <ContextualSearchInput
+            value={query}
+            onChange={(next) => {
+              setQuery(next);
+              setPage(1);
+            }}
+            onSubmit={(q) => {
+              setQuery(q);
+              setPage(1);
+            }}
+            fetchSuggestions={handleMangaSuggestions}
+            onSelectSuggestion={(s) => void openManga(s.id)}
+            placeholder={t.mangaSearchPlaceholder}
+            shortcutTarget
+            className="w-full max-w-md"
+          />
         </div>
 
         {/* Instant Quick-Launch Hits (horizontal swipe on phones, wrap on desktop) */}
-        {!debouncedQuery && (
+        {!query && (
           <div className="no-scrollbar -mx-3.5 flex flex-nowrap gap-1.5 overflow-x-auto px-3.5 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
             {[
               { label: "Ван Пис", id: "ml:206--one-piece" },
@@ -630,7 +645,7 @@ export function MangaView({
         )}
 
         {/* Continue Reading strip */}
-        {history.length > 0 && !debouncedQuery && (
+        {history.length > 0 && !query.trim() && (
           <section className="space-y-2.5">
             <h2 className="text-lg font-semibold tracking-tight text-ink">
               {t.continueWatching}
@@ -718,7 +733,7 @@ export function MangaView({
                   key={m.id}
                   type="button"
                   onClick={() => void openManga(m.id)}
-                  className="group flex flex-col rounded-lg border border-line/80 bg-surface text-left transition-colors hover:border-accent"
+                  className="akari-card group flex flex-col rounded-lg border border-line/80 bg-surface text-left transition-colors hover:border-accent"
                 >
                   <div className="relative aspect-[2/3] w-full overflow-hidden rounded-t-[7px] bg-elevated">
                     {m.coverUrl && (
@@ -726,7 +741,8 @@ export function MangaView({
                         src={m.coverUrl}
                         alt={m.title}
                         loading="lazy"
-                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                        decoding="async"
+                        className="h-full w-full object-cover"
                       />
                     )}
                     {m.year && (
@@ -769,7 +785,7 @@ export function MangaView({
               </span>
               <button
                 type="button"
-                disabled={loading || items.length < 24}
+                disabled={loading || items.length < 18}
                 onClick={() => setPage((p) => p + 1)}
                 className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs text-ink hover:border-accent disabled:opacity-40"
               >

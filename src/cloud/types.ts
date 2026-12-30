@@ -14,7 +14,11 @@ export interface AkariUserProfile {
   bio: string;
   role: UserRole;
   banned: boolean;
+  bannedUntil?: number | null;
   muted: boolean;
+  mutedUntil?: number | null;
+  modReason?: string | null;
+  customBadge?: string | null;
   platform: "android" | "windows" | "linux" | "web";
   appVersion: string;
   createdAt: number;
@@ -73,6 +77,7 @@ export interface WatchRoom {
   kind?: "room" | "stream";
   voiceEnabled?: boolean;
   chatLocked?: boolean;
+  slowModeSec?: number;
 }
 
 export interface VoicePeer {
@@ -176,4 +181,83 @@ export interface AkariRoomInvite {
   fromName: string;
   fromAvatarId: string;
   createdAt: number;
+}
+
+export type AuditTargetType =
+  | "user"
+  | "review"
+  | "room"
+  | "stream"
+  | "report"
+  | "config"
+  | "announcement"
+  | "install";
+
+export interface AkariAuditLog {
+  id: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: "creator" | "moderator";
+  action: string;
+  targetType: AuditTargetType;
+  targetId: string;
+  summary: string;
+  reason?: string | null;
+  createdAt: number;
+}
+
+export type ReportKind =
+  | "broken_stream"
+  | "review_abuse"
+  | "room_abuse"
+  | "user_abuse"
+  | "bug"
+  | "other";
+
+export type ReportTargetType =
+  | "anime"
+  | "cinema"
+  | "manga"
+  | "review"
+  | "room"
+  | "user"
+  | "app";
+
+export type ReportStatus = "open" | "resolved" | "dismissed";
+
+export interface AkariReport {
+  id: string;
+  reporterUid: string;
+  reporterName: string;
+  kind: ReportKind;
+  targetType: ReportTargetType;
+  targetId: string;
+  targetTitle: string;
+  details: string;
+  status: ReportStatus;
+  createdAt: number;
+  staffNote?: string | null;
+  resolvedByUid?: string | null;
+  resolvedAt?: number | null;
+}
+
+export interface AkariStaffNote {
+  id: string;
+  title?: string | null;
+  text?: string | null;
+  items?: string[] | null;
+  kind?: string | null;
+  updatedAt?: number;
+  updatedByUid?: string | null;
+  updatedByName?: string | null;
+}
+
+export interface AkariGlobalConfig {
+  maintenanceMode: boolean;
+  maintenanceText: string;
+  minVersion: string;
+  latestCtaText: string;
+  latestCtaUrl: string;
+  updatedAt: number;
+  updatedBy: string;
 }

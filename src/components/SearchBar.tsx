@@ -10,7 +10,10 @@ interface SearchBarProps {
   lang: LangCode;
   includeAdult: boolean;
   offlineMode: boolean;
+  /** Emitted debounced (keeps giant App.tsx snappy instead of re-rendering per keystroke!). */
   onChange: (next: string) => void;
+  /** Emitted on Enter when no suggestion is highlighted (navigates Home -> Catalog). */
+  onSubmitQuery?: (query: string) => void;
   onSelectAnime: (animeId: number) => void;
   onOpenFrameSearch?: () => void;
 }
@@ -21,17 +24,31 @@ export function SearchBar({
   includeAdult,
   offlineMode,
   onChange,
+  onSubmitQuery,
   onSelectAnime,
   onOpenFrameSearch,
 }: SearchBarProps) {
   const t = DICTIONARIES[lang];
+  const [localValue, setLocalValue] = useState(value);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
   const [activeIndex, setActiveIndex] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
-  const debouncedQuery = useDebounce(value.trim(), 300);
+  useEffect(() => {
+    setLocalValue(value);
+  }, [value]);
+
+  const debouncedQuery = useDebounce(localValue.trim(), 280);
+
+  // Sync debounced text to parent only when changed
+  useEffect(() => {
+    if (debouncedQuery !== value.trim()) {
+      onChange(debouncedQuery);
+    }
+  }, [debouncedQuery]);
 
   useEffect(() => {
     let cancelled = false;
@@ -74,24 +91,55 @@ export function SearchBar({
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, []);
 
-  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (!open || suggestions.length === 0) return;
+  useEffect(() => {
+    function onFocusShortcut() {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+    window.addEventListener("akari:focus-search", onFocusShortcut);
+    return () => window.removeEventListener("akari:focus-search", onFocusShortcut);
+  }, []);
 
-    if (e.key === "ArrowDown") {
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Escape") {
+      if (open && suggestions.length > 0) {
+        setOpen(false);
+      } else if (localValue.length > 0) {
+        setLocalValue("");
+        onChange("");
+        setSuggestions([]);
+      } else {
+        inputRef.current?.blur();
+      }
+      return;
+    }
+    if (open && suggestions.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveIndex((prev) => (prev + 1) % suggestions.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveIndex((prev) =>
+          prev <= 0 ? suggestions.length - 1 : prev - 1
+        );
+        return;
+      }
+      if (e.key === "Enter" && activeIndex >= 0) {
+        e.preventDefault();
+        const chosen = suggestions[activeIndex];
+        setOpen(false);
+        onSelectAnime(chosen.id);
+        return;
+      }
+    }
+    if (e.key === "Enter" && onSubmitQuery) {
       e.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % suggestions.length);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setActiveIndex((prev) =>
-        prev <= 0 ? suggestions.length - 1 : prev - 1
-      );
-    } else if (e.key === "Enter" && activeIndex >= 0) {
-      e.preventDefault();
-      const chosen = suggestions[activeIndex];
       setOpen(false);
-      onSelectAnime(chosen.id);
-    } else if (e.key === "Escape") {
-      setOpen(false);
+      const q = localValue.trim();
+      onChange(q);
+      onSubmitQuery(q);
     }
   }
 
@@ -103,37 +151,47 @@ export function SearchBar({
           className="pointer-events-none absolute left-3 text-muted"
         />
         <input
+          ref={inputRef}
           type="text"
-          value={value}
+          value={localValue}
           onFocus={() => setOpen(true)}
           onChange={(e) => {
-            onChange(e.target.value);
+            const next = e.target.value;
+            setLocalValue(next);
             setOpen(true);
+            if (next.length === 0) {
+              onChange("");
+              setSuggestions([]);
+            }
           }}
           onKeyDown={handleKeyDown}
           placeholder={t.searchPlaceholder}
           aria-label={t.searchPlaceholder}
           className={`w-full rounded-lg border border-line bg-surface py-1.5 pl-9 text-sm text-ink placeholder:text-muted/75 transition-colors focus:border-accent focus:outline-none ${
-            onOpenFrameSearch ? "pr-16" : "pr-8"
+            onOpenFrameSearch ? "pr-24" : "pr-16"
           }`}
         />
         <div className="absolute right-2 flex items-center gap-1">
           {loading ? (
             <Loader2 size={14} className="animate-spin text-accent" />
+          ) : localValue.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                setLocalValue("");
+                onChange("");
+                setSuggestions([]);
+                inputRef.current?.focus();
+              }}
+              aria-label="Clear search"
+              className="rounded p-0.5 text-muted hover:text-ink"
+            >
+              <X size={14} />
+            </button>
           ) : (
-            value.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  onChange("");
-                  setSuggestions([]);
-                }}
-                aria-label="Clear search"
-                className="rounded p-0.5 text-muted hover:text-ink"
-              >
-                <X size={14} />
-              </button>
-            )
+            <kbd className="hidden rounded border border-line/80 bg-canvas px-1.5 py-0.5 text-[10px] font-medium text-muted sm:inline">
+              Ctrl K
+            </kbd>
           )}
           {onOpenFrameSearch && !offlineMode && (
             <button
@@ -152,7 +210,7 @@ export function SearchBar({
       {open && debouncedQuery.length >= 2 && (
         <div
           role="listbox"
-          className="absolute left-0 right-0 top-full z-50 mt-1.5 rounded-lg border border-line bg-surface shadow-md"
+          className="absolute left-0 right-0 top-full z-50 mt-1.5 rounded-lg border border-line bg-surface shadow-lg"
         >
           {suggestions.length === 0 && !loading ? (
             <div className="px-3.5 py-3 text-xs text-muted">
@@ -178,6 +236,8 @@ export function SearchBar({
                         <img
                           src={item.coverImage}
                           alt=""
+                          loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover"
                         />
                       )}

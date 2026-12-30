@@ -1,6 +1,10 @@
+import { invoke } from "@tauri-apps/api/core";
+
 export type PerfModeSetting = "auto" | "lite" | "full";
 
 const PERF_STORAGE_KEY = "akari_perf_mode";
+
+let renderEnvLiteHint: boolean | null = null;
 
 interface NetworkInfoLike {
   saveData?: boolean;
@@ -15,10 +19,21 @@ function getConnection(): NetworkInfoLike | undefined {
 
 export function detectLowEndDevice(): boolean {
   if (typeof navigator === "undefined") return false;
+  if (renderEnvLiteHint === true) return true;
   const cores = navigator.hardwareConcurrency ?? 8;
   const mem = (navigator as unknown as { deviceMemory?: number }).deviceMemory ?? 8;
   const isAndroid = /Android/i.test(navigator.userAgent);
   return cores <= 4 || mem <= 4 || (isAndroid && cores <= 6);
+}
+
+export async function probeRenderEnvLiteHint(): Promise<boolean> {
+  if (renderEnvLiteHint !== null) return renderEnvLiteHint;
+  try {
+    renderEnvLiteHint = await invoke<boolean>("get_render_env_lite_hint");
+  } catch {
+    renderEnvLiteHint = false;
+  }
+  return renderEnvLiteHint;
 }
 
 export function detectSlowNetwork(): boolean {

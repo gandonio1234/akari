@@ -17,6 +17,10 @@
     autoSkipped: null,
     hlsInstance: null,
     autoSkip: localStorage.getItem(AUTOSKIP_KEY) === "1",
+    detailReqId: 0,
+    playReqId: 0,
+    searchReqId: 0,
+    pendingMetaHandler: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -150,12 +154,14 @@
       btn.type = "button";
       btn.className = "continue-card";
       btn.innerHTML = `
-        <img src="${item.poster}" alt="" loading="lazy" />
+        <img src="${item.poster}" alt="" loading="lazy" decoding="async" />
         <div>
           <div class="continue-card-title"></div>
           <div class="continue-card-meta">Серия ${item.episode}</div>
         </div>
       `;
+      const img = btn.querySelector("img");
+      img.addEventListener("error", () => { img.src = "/avatars/icon-classic.png"; }, { once: true });
       btn.querySelector(".continue-card-title").textContent = item.title;
       btn.addEventListener("click", () => openAnimeDetail(item, item.episode, item.timeSec));
       row.appendChild(btn);
@@ -256,6 +262,8 @@
           <div class="anime-card-sub"></div>
         </div>
       `;
+      const img = btn.querySelector("img");
+      img.addEventListener("error", () => { img.src = "/avatars/icon-classic.png"; }, { once: true });
       btn.querySelector(".anime-card-title").textContent = item.title;
       btn.querySelector(".anime-card-sub").textContent = item.year ? String(item.year) : "1080p";
       btn.addEventListener("click", () => openAnimeDetail(item));
@@ -325,28 +333,33 @@
         btn.type = "button";
         btn.className = "schedule-item";
         btn.innerHTML = `
-          <img src="${m.poster}" alt="" loading="lazy" />
+          <img src="${m.poster}" alt="" loading="lazy" decoding="async" />
           <div>
             <div class="schedule-title"></div>
             <div class="schedule-meta">Серия ${entry.episode} · ${timeStr}</div>
           </div>
         `;
+        const img = btn.querySelector("img");
+        img.addEventListener("error", () => { img.src = "/avatars/icon-classic.png"; }, { once: true });
         btn.querySelector(".schedule-title").textContent = m.title;
         btn.addEventListener("click", () => openAnimeDetail(m));
         container.appendChild(btn);
       });
     } catch {
-      container.innerHTML = '<p class="status-note">Не удалось загрузить расписание.</p>';
+      initEvents._schedLoaded = false;
+      container.innerHTML = '<p class="status-note">Не удалось загрузить расписание. Нажмите вкладку «Онгоинги» ещё раз.</p>';
     }
   }
 
   async function runSearch(query) {
     const q = query.trim();
     if (!q) return;
+    const reqId = ++state.searchReqId;
     $("searchStatus").textContent = `Ищем «${q}»…`;
     $("searchGrid").innerHTML = "";
     try {
       const alRes = await anilibriaJson(`/api/v1/app/search/releases?query=${encodeURIComponent(q)}`);
+      if (reqId !== state.searchReqId) return;
       const alItems = (Array.isArray(alRes) ? alRes : []).map(mapAniLibriaRelease);
       if (alItems.length > 0) {
         $("searchStatus").textContent = `Найдено в 1080p: ${alItems.length}`;
@@ -367,12 +380,14 @@
       `,
         { q }
       );
+      if (reqId !== state.searchReqId) return;
       const items = (data?.Page?.media || []).map(mapAniListMedia);
       $("searchStatus").textContent = items.length
         ? `Найдено: ${items.length}`
         : "Ничего не найдено — попробуйте другое название.";
       renderCards($("searchGrid"), items);
     } catch {
+      if (reqId !== state.searchReqId) return;
       $("searchStatus").textContent = "Ошибка поиска. Проверьте интернет.";
     }
   }
@@ -455,7 +470,16 @@
     }
   }
 
+  function clearPendingMetaHandler() {
+    if (state.pendingMetaHandler) {
+      $("iosVideo").removeEventListener("loadedmetadata", state.pendingMetaHandler);
+      state.pendingMetaHandler = null;
+    }
+  }
+
   async function playEpisode(ep, resumeSec = 0) {
+    const reqId = ++state.playReqId;
+    clearPendingMetaHandler();
     state.currentEpisode = ep;
     state.autoSkipped = null;
     state.skipIntervals = { opening: null, ending: null };
@@ -500,12 +524,14 @@
     $("playerMetaRow").hidden = false;
     const video = $("iosVideo");
     await loadHlsFallback(video, urls[chosenQ]);
+    if (reqId !== state.playReqId) return;
 
     if (resumeSec > 3) {
       const onMeta = () => {
-        video.currentTime = resumeSec;
-        video.removeEventListener("loadedmetadata", onMeta);
+        clearPendingMetaHandler();
+        if (reqId === state.playReqId) video.currentTime = resumeSec;
       };
+      state.pendingMetaHandler = onMeta;
       video.addEventListener("loadedmetadata", onMeta);
     }
     video.play().catch(() => {});
@@ -524,7 +550,7 @@
     const malId = state.currentRelease?.mal?.id || state.currentAnime?.malId;
     if ((!relOp || !relEd) && malId) {
       fetchAniSkip(malId, ep.ordinal).then((res) => {
-        if (state.currentEpisode?.ordinal !== ep.ordinal) return;
+        if (reqId !== state.playReqId || state.currentEpisode?.ordinal !== ep.ordinal) return;
         if (!state.skipIntervals.opening && res.opening) state.skipIntervals.opening = res.opening;
         if (!state.skipIntervals.ending && res.ending) state.skipIntervals.ending = res.ending;
       });
@@ -532,6 +558,9 @@
   }
 
   async function openAnimeDetail(anime, autoEp = null, resumeSec = 0) {
+    const reqId = ++state.detailReqId;
+    state.playReqId += 1;
+    clearPendingMetaHandler();
     state.currentAnime = anime;
     state.currentRelease = null;
     state.currentEpisode = null;
@@ -547,8 +576,10 @@
     $("detailHeaderTitle").textContent = anime.title;
     $("detailTitle").textContent = anime.title;
     $("detailSub").textContent = anime.subtitle || "";
-    $("detailPoster").src = anime.poster;
-    $("detailDesc").textContent = anime.description || "Описание загружается…";
+    const detailPoster = $("detailPoster");
+    detailPoster.onerror = () => { detailPoster.src = "/avatars/icon-classic.png"; };
+    detailPoster.src = anime.poster;
+    $("detailDesc").textContent = anime.description || "Загружаем описание…";
     const meta = $("detailMeta");
     meta.innerHTML = "";
     [anime.year, anime.score ? `★ ${anime.score}` : null, ...(anime.genres || []).slice(0, 3)]
@@ -566,13 +597,17 @@
     $("detailModal").hidden = false;
 
     const release = await findAniLibriaForAnime(anime);
+    if (reqId !== state.detailReqId) return;
     if (!release || !Array.isArray(release.episodes) || !release.episodes.length) {
+      if (!anime.description) $("detailDesc").textContent = "Описание отсутствует.";
       $("epSourceNote").textContent = "Озвучка AniLibria не найдена для этого тайтла";
       return;
     }
     state.currentRelease = release;
-    if (release.description && !$("detailDesc").textContent) {
-      $("detailDesc").textContent = release.description;
+    if (release.description) {
+      if (!anime.description) $("detailDesc").textContent = release.description;
+    } else if (!anime.description) {
+      $("detailDesc").textContent = "Описание отсутствует.";
     }
     const eps = [...release.episodes].sort((a, b) => a.ordinal - b.ordinal);
     $("epSourceNote").textContent = `AniLibria · ${eps.length} сер. · Без рекламы`;
@@ -623,6 +658,9 @@
     });
 
     $("closeDetailBtn").addEventListener("click", () => {
+      state.detailReqId += 1;
+      state.playReqId += 1;
+      clearPendingMetaHandler();
       destroyHls();
       const v = $("iosVideo");
       v.pause();

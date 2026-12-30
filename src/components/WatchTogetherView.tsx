@@ -77,7 +77,9 @@ import type {
   WatchRoom,
 } from "../cloud/types";
 import { SelectMenu } from "./SelectMenu";
+import { ContextualSearchInput } from "./ContextualSearchInput";
 import { VoicePanel } from "./VoicePanel";
+import { isUserActivelyMuted } from "../cloud/cloudService";
 import {
   formatTimecode,
   type SearchSuggestion,
@@ -134,6 +136,7 @@ export function WatchTogetherView({
   onNotify,
 }: WatchTogetherViewProps) {
   const [lobbyTab, setLobbyTab] = useState<"rooms" | "streams" | "friends">("rooms");
+  const [lobbyQuery, setLobbyQuery] = useState("");
   const [friendUsername, setFriendUsername] = useState("");
   const [addingFriend, setAddingFriend] = useState(false);
   const [friendsOnline, setFriendsOnline] = useState<
@@ -221,6 +224,8 @@ export function WatchTogetherView({
   const lastAppliedSeqRef = useRef<number>(0);
   const pendingSeekRef = useRef<number | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastChatSentRef = useRef<number>(0);
   const seenReactionRef = useRef<Set<string>>(new Set());
   const inviteWrapRef = useRef<HTMLDivElement | null>(null);
   const emojiTimersRef = useRef<Set<number>>(new Set());
@@ -251,9 +256,26 @@ export function WatchTogetherView({
   );
   const canAdmin = isHost || isStaff;
   const amMuted = Boolean(room && room.mutedUids?.includes(profile.uid));
-  const shownRooms = publicRooms.filter((r) =>
-    lobbyTab === "streams" ? r.kind === "stream" : r.kind !== "stream"
-  );
+  const globallyMuted = isUserActivelyMuted(profile);
+  const lobbyNeedle = lobbyQuery.trim().toLowerCase();
+  const shownRooms = publicRooms.filter((r) => {
+    if (lobbyTab === "streams" ? r.kind !== "stream" : r.kind === "stream") return false;
+    if (!lobbyNeedle) return true;
+    return (
+      r.title.toLowerCase().includes(lobbyNeedle) ||
+      r.animeTitle.toLowerCase().includes(lobbyNeedle) ||
+      r.hostName.toLowerCase().includes(lobbyNeedle) ||
+      r.code.toLowerCase().includes(lobbyNeedle) ||
+      (r.voiceoverName || "").toLowerCase().includes(lobbyNeedle)
+    );
+  });
+  const filteredFriends = lobbyNeedle
+    ? friends.filter(
+        (f) =>
+          f.displayName.toLowerCase().includes(lobbyNeedle) ||
+          f.username.toLowerCase().includes(lobbyNeedle)
+      )
+    : friends;
   const myActiveStream = publicRooms.find(
     (r) => r.kind === "stream" && r.hostUid === profile.uid && r.status === "active"
   );
@@ -369,12 +391,18 @@ export function WatchTogetherView({
       setSuggestions([]);
       return;
     }
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       void fetchSearchSuggestions(searchQ.trim(), false, false)
-        .then(setSuggestions)
+        .then((res) => {
+          if (!cancelled) setSuggestions(res);
+        })
         .catch(() => {});
     }, 300);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [createOpen, searchQ]);
 
   // Subscribe active room state, members, and messages
@@ -429,7 +457,12 @@ export function WatchTogetherView({
   }, [activeRoomId, profile.uid, resetActiveRoomState]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distFromBottom < 140 || messages.length <= 2) {
+      chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
   }, [messages.length]);
 
   // Load host voiceovers for switching inside admin panel
@@ -501,9 +534,11 @@ export function WatchTogetherView({
   }, [mediaKey]);
 
   const computeLiveTargetSec = useCallback((r: WatchRoom): number => {
-    const elapsedSec = r.isPlaying
-      ? Math.max(0, (Date.now() - r.updatedAt) / 1000) * (r.playbackRate || 1)
+    const rawElapsed = (Date.now() - (r.updatedAt || Date.now())) / 1000;
+    const safeElapsed = Number.isFinite(rawElapsed)
+      ? Math.min(Math.max(0, rawElapsed), 6 * 3600)
       : 0;
+    const elapsedSec = r.isPlaying ? safeElapsed * (r.playbackRate || 1) : 0;
     return Math.max(0, (r.positionSec || 0) + elapsedSec);
   }, []);
 
@@ -751,6 +786,9 @@ export function WatchTogetherView({
       });
       setCreateOpen(false);
       onClearInitialAnime?.();
+      if (activeRoomId && activeRoomId !== created.id) {
+        await leaveWatchRoom(activeRoomId, profile.uid).catch(() => {});
+      }
       resetActiveRoomState();
       setActiveRoomId(created.id);
       setRoom(created);
@@ -768,6 +806,9 @@ export function WatchTogetherView({
 
   async function handleJoinRoom(target: WatchRoom) {
     try {
+      if (activeRoomId && activeRoomId !== target.id) {
+        await leaveWatchRoom(activeRoomId, profile.uid).catch(() => {});
+      }
       await joinWatchRoom(target, profile);
       resetActiveRoomState();
       setActiveRoomId(target.id);
@@ -901,14 +942,26 @@ export function WatchTogetherView({
   async function handleSendChat(e: React.FormEvent) {
     e.preventDefault();
     if (!room || !chatInput.trim()) return;
-    if (amMuted || profile.muted || chatBlocked) {
-      onNotify(chatBlocked ? "Хост закрыл чат в этом стриме." : "Вам ограничена отправка сообщений в этой комнате.", "error");
+    if (amMuted || globallyMuted || chatBlocked) {
+      onNotify(
+        chatBlocked
+          ? "Хост закрыл чат в этом стриме."
+          : "Вам ограничена отправка сообщений.",
+        "error"
+      );
+      return;
+    }
+    const slowMs = !canAdmin && (room.slowModeSec || 0) > 0 ? (room.slowModeSec || 0) * 1000 : 0;
+    if (slowMs > 0 && Date.now() - lastChatSentRef.current < slowMs) {
+      const waitSec = Math.ceil((slowMs - (Date.now() - lastChatSentRef.current)) / 1000);
+      onNotify(`Медленный режим чата: подождите ещё ${waitSec} с.`, "error");
       return;
     }
     const text = chatInput;
     setChatInput("");
     try {
       await sendRoomMessage(room.id, profile, text, "chat");
+      lastChatSentRef.current = Date.now();
     } catch (err) {
       setChatInput(text);
       onNotify(err instanceof Error ? err.message : String(err), "error");
@@ -917,20 +970,32 @@ export function WatchTogetherView({
 
   async function handleSendGif(gifUrl: string, label: string) {
     if (!room) return;
-    if (amMuted || profile.muted || chatBlocked) {
-      onNotify(chatBlocked ? "Хост закрыл чат в этом стриме." : "Вам ограничена отправка сообщений в этой комнате.", "error");
+    if (amMuted || globallyMuted || chatBlocked) {
+      onNotify(
+        chatBlocked
+          ? "Хост закрыл чат в этом стриме."
+          : "Вам ограничена отправка сообщений.",
+        "error"
+      );
+      return;
+    }
+    const slowMs = !canAdmin && (room.slowModeSec || 0) > 0 ? (room.slowModeSec || 0) * 1000 : 0;
+    if (slowMs > 0 && Date.now() - lastChatSentRef.current < slowMs) {
+      const waitSec = Math.ceil((slowMs - (Date.now() - lastChatSentRef.current)) / 1000);
+      onNotify(`Медленный режим чата: подождите ещё ${waitSec} с.`, "error");
       return;
     }
     setChatGifOpen(false);
     try {
       await sendRoomMessage(room.id, profile, label || "GIF", "gif", gifUrl);
+      lastChatSentRef.current = Date.now();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), "error");
     }
   }
 
   async function handleReaction(emoji: string) {
-    if (!room || amMuted || profile.muted) return;
+    if (!room || amMuted || globallyMuted) return;
     try {
       await sendRoomMessage(room.id, profile, emoji, "reaction");
     } catch (err) {
@@ -940,10 +1005,18 @@ export function WatchTogetherView({
 
   function handleCopyCode() {
     if (!room) return;
-    void navigator.clipboard?.writeText(room.code);
-    setCopied(true);
-    onNotify(`Код ${room.code} скопирован!`);
-    window.setTimeout(() => setCopied(false), 1800);
+    if (!navigator.clipboard?.writeText) {
+      onNotify(`Код комнаты: ${room.code}`);
+      return;
+    }
+    void navigator.clipboard
+      .writeText(room.code)
+      .then(() => {
+        setCopied(true);
+        onNotify(`Код ${room.code} скопирован!`);
+        window.setTimeout(() => setCopied(false), 1800);
+      })
+      .catch(() => onNotify(`Код комнаты: ${room.code}`));
   }
 
   // ==================== ACTIVE ROOM UI ====================
@@ -1003,7 +1076,7 @@ export function WatchTogetherView({
             </span>
 
             {inviteOpen && (
-              <div className="absolute right-0 top-full z-40 mt-2 w-72 rounded-xl border border-line bg-surface p-3 shadow-2xl">
+              <div className="absolute right-0 top-full z-40 mt-2 w-72 rounded-xl border border-line bg-surface p-3 shadow-xl">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-xs font-bold text-ink">Позвать друзей</span>
                   <button
@@ -1177,7 +1250,7 @@ export function WatchTogetherView({
                   <span
                     key={item.id}
                     style={{ left: `${item.leftPct}%` }}
-                    className="absolute bottom-6 animate-bounce text-3xl drop-shadow-lg"
+                    className="absolute bottom-8 text-3xl opacity-95 transition-transform"
                   >
                     {item.emoji}
                   </span>
@@ -1431,7 +1504,7 @@ export function WatchTogetherView({
 
             {sideTab === "chat" && (
               <>
-                <div className="flex-1 space-y-2 overflow-y-auto p-3">
+                <div ref={chatScrollRef} className="flex-1 space-y-2 overflow-y-auto p-3">
                   {messages.filter((m) => m.kind !== "reaction").map((m) =>
                     m.kind === "system" ? (
                       <p
@@ -1481,7 +1554,7 @@ export function WatchTogetherView({
 
                 <div className="relative border-t border-line">
                   {chatGifOpen && (
-                    <div className="absolute bottom-full right-2 z-40 mb-2 w-[310px] sm:w-[340px]">
+                    <div className="absolute bottom-full right-2 z-40 mb-2 w-[310px] max-w-[calc(100vw-2rem)] sm:w-[340px]">
                       <GifPickerPopover
                         title="Отправить SFW GIF в чат"
                         onSelect={(url, label) => void handleSendGif(url, label)}
@@ -1495,7 +1568,7 @@ export function WatchTogetherView({
                   >
                     <button
                       type="button"
-                      disabled={amMuted || profile.muted || chatBlocked}
+                      disabled={amMuted || globallyMuted || chatBlocked}
                       onClick={() => setChatGifOpen((v) => !v)}
                       title="Отправить безопасную GIF"
                       className={`rounded-md border p-1.5 transition-colors disabled:opacity-40 ${
@@ -1509,14 +1582,14 @@ export function WatchTogetherView({
                     <input
                       type="text"
                       value={chatInput}
-                      disabled={amMuted || profile.muted || chatBlocked}
+                      disabled={amMuted || globallyMuted || chatBlocked}
                       onChange={(e) => setChatInput(e.target.value)}
-                      placeholder={chatBlocked ? "Чат закрыт хостом" : amMuted ? "Чат отключён" : "Написать сообщение..."}
+                      placeholder={chatBlocked ? "Чат закрыт хостом" : amMuted || globallyMuted ? "Чат отключён" : "Написать сообщение..."}
                       className="min-w-0 flex-1 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
                     />
                     <button
                       type="submit"
-                      disabled={amMuted || profile.muted || chatBlocked || !chatInput.trim()}
+                      disabled={amMuted || globallyMuted || chatBlocked || !chatInput.trim()}
                       className="rounded-md bg-accent p-1.5 text-accent-ink disabled:opacity-40"
                     >
                       <Send size={14} />
@@ -1626,21 +1699,23 @@ export function WatchTogetherView({
                   <span>Мини-админ комнаты</span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void runRoomAction(() => hostUpdateRoom(room.id, { isPublic: !room.isPublic }))
-                    }
-                    className={`flex items-center justify-center gap-1.5 rounded-md border py-2 font-medium ${
-                      room.isPublic
-                        ? "border-accent bg-accent/15 text-accent"
-                        : "border-line bg-canvas text-muted"
-                    }`}
-                  >
-                    <Globe size={13} />
-                    <span>{room.isPublic ? "Публичная" : "По коду"}</span>
-                  </button>
+                <div className={`grid gap-2 ${isStream ? "grid-cols-1" : "grid-cols-2"}`}>
+                  {!isStream && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runRoomAction(() => hostUpdateRoom(room.id, { isPublic: !room.isPublic }))
+                      }
+                      className={`flex items-center justify-center gap-1.5 rounded-md border py-2 font-medium ${
+                        room.isPublic
+                          ? "border-accent bg-accent/15 text-accent"
+                          : "border-line bg-canvas text-muted"
+                      }`}
+                    >
+                      <Globe size={13} />
+                      <span>{room.isPublic ? "Публичная" : "По коду"}</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1702,6 +1777,10 @@ export function WatchTogetherView({
                       onChange={(nextId) => {
                         const v = hostVoices.find((x) => x.id === nextId);
                         if (!v) return;
+                        const nextEp =
+                          v.episodeCount > 0
+                            ? Math.min(room.episode, v.episodeCount)
+                            : room.episode;
                         void runRoomAction(() =>
                           updateRoomMedia(room.id, profile.uid, (room.syncSeq || 0) + 1, {
                             anilistId: room.anilistId,
@@ -1713,7 +1792,7 @@ export function WatchTogetherView({
                             providerId: v.providerId,
                             voiceoverId: v.id,
                             voiceoverName: v.name,
-                            episode: room.episode,
+                            episode: nextEp,
                             quality: room.quality,
                           })
                         );
@@ -1735,6 +1814,30 @@ export function WatchTogetherView({
                   <MessageCircle size={13} />
                   <span>{room.chatLocked ? "Чат закрыт (только хост)" : "Закрыть чат для зрителей"}</span>
                 </button>
+
+                <div className="space-y-1">
+                  <p className="text-[11px] text-muted">Медленный режим чата</p>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[0, 5, 10, 30].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() =>
+                          void runRoomAction(() =>
+                            hostUpdateRoom(room.id, { slowModeSec: sec })
+                          )
+                        }
+                        className={`rounded border py-1 text-[10px] font-medium ${
+                          (room.slowModeSec || 0) === sec
+                            ? "border-accent bg-accent/15 text-accent"
+                            : "border-line bg-canvas text-muted"
+                        }`}
+                      >
+                        {sec === 0 ? "Выкл" : `${sec}с`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
                 {confirmCloseRoom ? (
                   <div className="space-y-2 rounded-md border border-rosewarn/50 bg-rosewarn/10 p-2.5">
@@ -1874,30 +1977,46 @@ export function WatchTogetherView({
 
         {/* Active Public Rooms / Streams */}
         <section className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs font-semibold">
-              {(["rooms", "streams", "friends"] as const).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setLobbyTab(k)}
-                  className={`rounded-md px-3 py-1.5 ${
-                    lobbyTab === k ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"
-                  }`}
-                >
-                  {k === "rooms"
-                    ? "Комнаты"
-                    : k === "streams"
-                      ? "Стримы"
-                      : `Друзья (${friends.length})`}
-                </button>
-              ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs font-semibold">
+                {(["rooms", "streams", "friends"] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setLobbyTab(k)}
+                    className={`rounded-md px-3 py-1.5 ${
+                      lobbyTab === k ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    {k === "rooms"
+                      ? "Комнаты"
+                      : k === "streams"
+                        ? "Стримы"
+                        : `Друзья (${friends.length})`}
+                  </button>
+                ))}
+              </div>
+              {lobbyTab !== "friends" && (
+                <span className="rounded bg-elevated px-2 py-0.5 text-xs tabular-nums text-muted">
+                  {shownRooms.length}
+                </span>
+              )}
             </div>
-            {lobbyTab !== "friends" && (
-              <span className="rounded bg-elevated px-2 py-0.5 text-xs tabular-nums text-muted">
-                {shownRooms.length}
-              </span>
-            )}
+
+            <ContextualSearchInput
+              value={lobbyQuery}
+              onChange={setLobbyQuery}
+              placeholder={
+                lobbyTab === "friends"
+                  ? "Найти друга по имени или @нику..."
+                  : lobbyTab === "streams"
+                    ? "Поиск стримов по аниме, коду или хосту..."
+                    : "Поиск комнат по названию, аниме или коду..."
+              }
+              shortcutTarget
+              className="w-full sm:w-80"
+            />
           </div>
 
           {lobbyTab === "friends" ? (
@@ -1934,9 +2053,13 @@ export function WatchTogetherView({
                     Добавьте друга по @нику — потом можно звать в любую комнату или стрим в один клик.
                   </p>
                 </div>
+              ) : filteredFriends.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-line bg-surface/50 px-5 py-10 text-center text-xs text-muted">
+                  По запросу «{lobbyQuery}» друзья не найдены.
+                </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {friends.map((f) => {
+                  {filteredFriends.map((f) => {
                     const online = friendsOnline[f.uid]?.online;
                     return (
                       <div
@@ -2016,6 +2139,8 @@ export function WatchTogetherView({
                       <img
                         src={rm.animeCover}
                         alt=""
+                        loading="lazy"
+                        decoding="async"
                         className="h-24 w-16 shrink-0 rounded-md object-cover"
                       />
                     )}
@@ -2034,7 +2159,7 @@ export function WatchTogetherView({
                         сер. {rm.episode} · {rm.voiceoverName}
                       </p>
                       <div className="flex items-center gap-1.5 pt-1">
-                        <UserAvatar avatarId={rm.hostAvatarId} size="xs" />
+                        <UserAvatar avatarId={rm.hostAvatarId} displayName={rm.hostName} size="xs" />
                         <span className="truncate text-[11px] text-muted">
                           {rm.hostName}
                         </span>
@@ -2080,7 +2205,7 @@ export function WatchTogetherView({
         >
           <form
             onSubmit={(e) => void handleCreateRoom(e)}
-            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl"
+            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xl"
           >
             <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
               <h2 className="text-sm font-bold text-ink sm:text-base">
@@ -2135,13 +2260,14 @@ export function WatchTogetherView({
                         type="button"
                         onClick={() => {
                           setPickedAnime(s);
+                          setPickedEpisode(1);
                           setSearchQ(s.title.russian || s.title.romaji);
                           setSuggestions([]);
                         }}
                         className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs hover:bg-elevated"
                       >
                         {s.coverImage && (
-                          <img src={s.coverImage} alt="" className="h-9 w-6 rounded object-cover" />
+                          <img src={s.coverImage} alt="" decoding="async" className="h-9 w-6 rounded object-cover" />
                         )}
                         <span className="truncate font-medium text-ink">
                           {s.title.russian || s.title.romaji}
@@ -2251,30 +2377,32 @@ export function WatchTogetherView({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setRoomPublic(true)}
-                  className={`rounded-lg border py-2 font-medium ${
-                    roomPublic
-                      ? "border-accent bg-accent/15 text-accent"
-                      : "border-line bg-canvas text-muted"
-                  }`}
-                >
-                  Открыта для всех
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRoomPublic(false)}
-                  className={`rounded-lg border py-2 font-medium ${
-                    !roomPublic
-                      ? "border-accent bg-accent/15 text-accent"
-                      : "border-line bg-canvas text-muted"
-                  }`}
-                >
-                  Только по коду
-                </button>
-              </div>
+              {createKind !== "stream" && (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setRoomPublic(true)}
+                    className={`rounded-lg border py-2 font-medium ${
+                      roomPublic
+                        ? "border-accent bg-accent/15 text-accent"
+                        : "border-line bg-canvas text-muted"
+                    }`}
+                  >
+                    Открыта для всех
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRoomPublic(false)}
+                    className={`rounded-lg border py-2 font-medium ${
+                      !roomPublic
+                        ? "border-accent bg-accent/15 text-accent"
+                        : "border-line bg-canvas text-muted"
+                    }`}
+                  >
+                    Только по коду
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <button

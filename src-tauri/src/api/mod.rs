@@ -852,47 +852,57 @@ impl CatalogService {
             SAFE_CATEGORIES.iter().copied().find(|&x| x == low)
         } else if !q_trim.is_empty() {
             let low = q_trim.to_lowercase();
-            if low.contains("рад") || low.contains("счаст") || low.contains("ура") || low.contains("happy") {
+            let words: Vec<&str> = low
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            let has_word = |targets: &[&str]| words.iter().any(|w| targets.contains(w));
+            let has_stem = |stems: &[&str]| {
+                words
+                    .iter()
+                    .any(|w| stems.iter().any(|s| w.starts_with(s)))
+            };
+            if has_stem(&["рад", "счаст", "happy"]) || has_word(&["ура"]) {
                 Some("happy")
-            } else if low.contains("смех") || low.contains("хах") || low.contains("лол") || low.contains("ржу") || low.contains("laugh") {
+            } else if has_stem(&["смех", "ржу", "laugh"]) || has_word(&["хах", "хаха", "лол", "lol"]) {
                 Some("laugh")
-            } else if low.contains("улыб") || low.contains("smile") {
+            } else if has_stem(&["улыб", "smile"]) {
                 Some("smile")
-            } else if low.contains("обним") || low.contains("hug") {
+            } else if has_stem(&["обним", "обня", "hug"]) {
                 Some("hug")
-            } else if low.contains("глад") || low.contains("pat") {
+            } else if has_stem(&["глад", "поглад", "pat"]) {
                 Some("pat")
-            } else if low.contains("привет") || low.contains("пока") || low.contains("wave") || low.contains("хай") {
+            } else if has_stem(&["привет", "wave"]) || has_word(&["пока", "хай", "hi", "hey", "bye"]) {
                 Some("wave")
-            } else if low.contains("подмиг") || low.contains("wink") {
+            } else if has_stem(&["подмиг", "wink"]) {
                 Some("wink")
-            } else if low.contains("смущ") || low.contains("любов") || low.contains("мил") || low.contains("blush") {
+            } else if has_stem(&["смущ", "любов", "мил", "blush"]) {
                 Some("blush")
-            } else if low.contains("танц") || low.contains("dance") || low.contains("вайб") {
+            } else if has_stem(&["танц", "dance", "вайб"]) {
                 Some("dance")
-            } else if low.contains("крут") || low.contains("пафос") || low.contains("smug") || low.contains("имба") {
+            } else if has_stem(&["крут", "пафос", "smug", "имба"]) {
                 Some("smug")
-            } else if low.contains("аплод") || low.contains("браво") || low.contains("clap") {
+            } else if has_stem(&["аплод", "браво", "clap"]) {
                 Some("clap")
-            } else if low.contains("лайк") || low.contains("класс") || low.contains("ок") || low.contains("thumbs") {
+            } else if has_stem(&["лайк", "класс", "thumbs"]) || has_word(&["ок", "ok", "окей", "топ"]) {
                 Some("thumbsup")
-            } else if low.contains("плач") || low.contains("груст") || low.contains("cry") || low.contains("печал") {
+            } else if has_stem(&["плач", "груст", "печал", "cry"]) {
                 Some("cry")
-            } else if low.contains("зл") || low.contains("обид") || low.contains("pout") {
+            } else if has_stem(&["обид", "злю", "злость", "злой", "злая", "pout"]) {
                 Some("pout")
-            } else if low.contains("хз") || low.contains("плеч") || low.contains("shrug") {
+            } else if has_stem(&["плеч", "shrug"]) || has_word(&["хз"]) {
                 Some("shrug")
-            } else if low.contains("фейспалм") || low.contains("рукалицо") || low.contains("кринж") || low.contains("facepalm") {
+            } else if has_stem(&["фейспалм", "рукалиц", "кринж", "facepalm"]) {
                 Some("facepalm")
-            } else if low.contains("сон") || low.contains("спат") || low.contains("sleep") {
+            } else if has_stem(&["спат", "sleep", "спит"]) || has_word(&["сон", "сонный"]) {
                 Some("sleep")
-            } else if low.contains("шок") || low.contains("смотр") || low.contains("stare") {
+            } else if has_stem(&["смотр", "stare"]) || has_word(&["шок", "взгляд"]) {
                 Some("stare")
-            } else if low.contains("дума") || low.contains("think") {
+            } else if has_stem(&["дума", "think"]) {
                 Some("think")
-            } else if low.contains("нет") || low.contains("nope") {
+            } else if has_word(&["нет", "не", "nope", "no"]) {
                 Some("nope")
-            } else if low.contains("да") || low.contains("кив") || low.contains("nod") {
+            } else if has_stem(&["кив", "nod"]) || has_word(&["да", "yes", "ага"]) {
                 Some("nod")
             } else {
                 None

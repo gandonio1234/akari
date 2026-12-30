@@ -109,10 +109,13 @@ export function WrappedCardModal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
   useEffect(() => {
@@ -188,7 +191,7 @@ export function WrappedCardModal({
       const avX = pad + 32;
       const avY = y + 28;
       const avSize = 112;
-      const avatarSrc = profile.avatarDataUrl || null;
+      const avatarSrc = profile.avatarGifUrl || profile.avatarDataUrl || null;
       const img = avatarSrc ? await loadImageSafe(avatarSrc) : null;
       if (cancelled) return;
 
@@ -449,7 +452,7 @@ export function WrappedCardModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
+      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xl">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <div className="flex items-center gap-2">
             <Flame size={17} className="text-accent" />

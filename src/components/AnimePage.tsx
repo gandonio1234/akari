@@ -1029,13 +1029,13 @@ export function AnimePage({
               episodesList={activeVoiceover?.episodes.map((e) => ({
                 number: e.number,
               }))}
-              currentEpisode={selectedEpisode}
+              currentEpisode={activeStream.episode || selectedEpisode}
               malId={detail.idMal}
               externalSeek={externalSeek}
               onCommentAtTimecode={(sec) => {
                 setDraftTimecodeSignal({
                   sec,
-                  episode: selectedEpisode,
+                  episode: activeStream.episode || selectedEpisode,
                   nonce: Date.now(),
                 });
               }}
@@ -1055,12 +1055,12 @@ export function AnimePage({
                         nextVo.episodes.find((e) => e.number === selectedEpisode) ??
                         nextVo.episodes[0];
                       if (sameEp) {
-                        void startPlayback(
-                          detail,
-                          nextVo,
-                          sameEp.number,
-                          sameEp.qualities[0] ?? "720p"
-                        );
+                        const prefQ = localStorage.getItem("akari_preferred_quality");
+                        const qPick =
+                          prefQ && sameEp.qualities.includes(prefQ)
+                            ? prefQ
+                            : (sameEp.qualities[0] ?? "720p");
+                        void startPlayback(detail, nextVo, sameEp.number, qPick);
                       }
                     }
                   : undefined
@@ -1068,19 +1068,19 @@ export function AnimePage({
               onSelectEpisode={(epNum) => {
                 if (!activeVoiceover) return;
                 const found = activeVoiceover.episodes.find((e) => e.number === epNum);
-                void startPlayback(
-                  detail,
-                  activeVoiceover,
-                  epNum,
-                  found?.qualities[0] ?? selectedQuality
-                );
+                const prefQ = localStorage.getItem("akari_preferred_quality");
+                const qPick =
+                  prefQ && found?.qualities.includes(prefQ)
+                    ? prefQ
+                    : (found?.qualities[0] ?? selectedQuality);
+                void startPlayback(detail, activeVoiceover, epNum, qPick);
               }}
               onSelectQuality={(q, currentSec) => {
                 if (!activeVoiceover) return;
                 void startPlayback(
                   detail,
                   activeVoiceover,
-                  selectedEpisode,
+                  activeStream.episode || selectedEpisode,
                   q,
                   undefined,
                   currentSec
@@ -1088,12 +1088,15 @@ export function AnimePage({
               }}
               onProgress={(pos, dur) => {
                 if (!activeVoiceover) return;
+                // P0 FIX: Always bind saved progress to activeStream.episode, NEVER the pending selectedEpisode
+                // while switching episodes, so Episode 1's timestamp can't overwrite Episode 2!
+                const streamEp = activeStream.episode || selectedEpisode;
                 setCurrentPlayerSec(pos);
-                const epStreakKey = `${detail.id}:${selectedEpisode}`;
+                const epStreakKey = `${detail.id}:${streamEp}`;
                 if (pos >= 30 && streakLoggedEpRef.current !== epStreakKey) {
                   streakLoggedEpRef.current = epStreakKey;
                   recordWatchActivity({
-                    voiceoverName: activeVoiceover.name,
+                    voiceoverName: activeStream.voiceoverName || activeVoiceover.name,
                     genres: detail.genres,
                   });
                 }
@@ -1101,18 +1104,18 @@ export function AnimePage({
                 const now = Math.floor(Date.now() / 1000);
                 const updated: EpisodeProgress = {
                   anilistId: detail.id,
-                  episode: selectedEpisode,
+                  episode: streamEp,
                   positionSec: pos,
                   durationSec: dur,
                   completed,
-                  providerId: activeVoiceover.providerId,
+                  providerId: activeStream.providerId || activeVoiceover.providerId,
                   voiceoverId: activeVoiceover.id,
-                  voiceoverName: activeVoiceover.name,
+                  voiceoverName: activeStream.voiceoverName || activeVoiceover.name,
                   updatedAt: now,
                 };
                 episodeProgressRef.current = {
                   ...episodeProgressRef.current,
-                  [selectedEpisode]: updated,
+                  [streamEp]: updated,
                 };
                 setEpisodeProgressMap(episodeProgressRef.current);
 
@@ -1121,12 +1124,12 @@ export function AnimePage({
                   titleRomaji: detail.title.romaji,
                   titleRussian: detail.title.russian,
                   coverImage: detail.coverImage,
-                  episode: selectedEpisode,
+                  episode: streamEp,
                   positionSec: pos,
                   durationSec: dur,
-                  providerId: activeVoiceover.providerId,
+                  providerId: activeStream.providerId || activeVoiceover.providerId,
                   voiceoverId: activeVoiceover.id,
-                  voiceoverName: activeVoiceover.name,
+                  voiceoverName: activeStream.voiceoverName || activeVoiceover.name,
                   updatedAt: now,
                 };
                 void saveWatchProgress(wp).catch(() => {});
@@ -1188,7 +1191,7 @@ export function AnimePage({
                     onClick={() => !isCurrent && onNavigateAnime(item.id)}
                     className={`flex items-center gap-3 rounded-lg border p-2 text-left transition-colors ${
                       isCurrent
-                        ? "border-accent bg-accent/12"
+                        ? "border-accent bg-accent/10"
                         : "border-line bg-elevated/50 hover:border-accent/60"
                     }`}
                   >
@@ -1198,6 +1201,7 @@ export function AnimePage({
                           src={item.coverImage}
                           alt={item.title.romaji}
                           loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover"
                         />
                       )}

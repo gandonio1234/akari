@@ -47,17 +47,43 @@ import {
 import { CREATOR_UID } from "./firebaseConfig";
 import type {
   AkariAnnouncement,
+  AkariAuditLog,
   AkariFriend,
+  AkariGlobalConfig,
   AkariInstallRecord,
+  AkariReport,
   AkariReview,
   AkariRoomInvite,
+  AkariStaffNote,
   AkariUserProfile,
+  AuditTargetType,
+  ReportKind,
+  ReportStatus,
+  ReportTargetType,
   RoomMember,
   RoomMessage,
   SyncPreferences,
   UserRole,
   WatchRoom,
 } from "./types";
+
+export function isUserActivelyBanned(
+  profile: Pick<AkariUserProfile, "banned" | "bannedUntil"> | null | undefined,
+  now = Date.now()
+): boolean {
+  if (!profile) return false;
+  if (profile.banned) return true;
+  return typeof profile.bannedUntil === "number" && profile.bannedUntil > now;
+}
+
+export function isUserActivelyMuted(
+  profile: Pick<AkariUserProfile, "muted" | "mutedUntil"> | null | undefined,
+  now = Date.now()
+): boolean {
+  if (!profile) return false;
+  if (profile.muted) return true;
+  return typeof profile.mutedUntil === "number" && profile.mutedUntil > now;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, msg: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -877,6 +903,7 @@ export async function mergeProgressWithCloud(
 
   const snap = await getDocs(collection(handle.db, "users", uid, "sync_progress"));
   const merged = new Map<number, WatchProgress>();
+  const cloudMap = new Map<number, WatchProgress>();
 
   for (const item of localItems) {
     merged.set(item.anilistId, item);
@@ -884,6 +911,7 @@ export async function mergeProgressWithCloud(
 
   for (const d of snap.docs) {
     const raw = d.data() as WatchProgress;
+    cloudMap.set(Number(d.id), raw);
     const cloud: WatchProgress = { ...raw, updatedAt: toEpochSec(raw.updatedAt) };
     const local = merged.get(cloud.anilistId);
     if (!local || toEpochMs(cloud.updatedAt) > toEpochMs(local.updatedAt)) {
@@ -894,8 +922,7 @@ export async function mergeProgressWithCloud(
 
   // Push any newer local progress (like Demon Slayer / Tokyo Ghoul) up to the cloud!
   for (const item of localItems) {
-    const cloudDoc = snap.docs.find((d) => Number(d.id) === item.anilistId);
-    const cloudData = cloudDoc?.data() as WatchProgress | undefined;
+    const cloudData = cloudMap.get(item.anilistId);
     if (!cloudData || toEpochMs(item.updatedAt) > toEpochMs(cloudData.updatedAt)) {
       await pushWatchProgressToCloud(uid, item);
     }
@@ -1137,7 +1164,7 @@ export function streamEligibility(
   if (profile.role === "creator" || profile.role === "moderator") {
     return { ok: true, daysLeft: 0, reason: null };
   }
-  if (profile.banned || profile.muted) {
+  if (isUserActivelyBanned(profile) || isUserActivelyMuted(profile)) {
     return { ok: false, daysLeft: 0, reason: "Аккаунт ограничен модерацией." };
   }
   if (!emailVerified) {
@@ -1421,6 +1448,7 @@ export async function hostUpdateRoom(
     Pick<
       WatchRoom,
       | "title"
+      | "description"
       | "isPublic"
       | "locked"
       | "controlMode"
@@ -1431,15 +1459,23 @@ export async function hostUpdateRoom(
       | "status"
       | "voiceEnabled"
       | "chatLocked"
+      | "slowModeSec"
+      | "kickedUids"
+      | "mutedUids"
     >
   >
 ): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
-  await updateDoc(doc(handle.db, "rooms", roomId), {
-    ...patch,
-    updatedAt: Date.now(),
-  });
+  const clean: Record<string, unknown> = { ...patch, updatedAt: Date.now() };
+  if (typeof patch.title === "string") clean.title = patch.title.trim().slice(0, 80);
+  if (typeof patch.description === "string") {
+    clean.description = patch.description.trim().slice(0, 240);
+  }
+  if (typeof patch.slowModeSec === "number") {
+    clean.slowModeSec = Math.max(0, Math.min(120, Math.round(patch.slowModeSec)));
+  }
+  await updateDoc(doc(handle.db, "rooms", roomId), clean);
 }
 
 export async function hostKickMember(roomId: string, targetUid: string): Promise<void> {
@@ -1549,7 +1585,7 @@ export async function submitReview(params: {
 }): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) throw new Error("Облако не подключено.");
-  if (params.author.muted || params.author.banned) {
+  if (isUserActivelyMuted(params.author) || isUserActivelyBanned(params.author)) {
     throw new Error("Ваш аккаунт временно ограничен в публикации отзывов.");
   }
   const clean = params.text.trim();
@@ -1620,7 +1656,8 @@ export async function deleteReview(reviewId: string): Promise<void> {
 // ================= CREATOR / MODERATION MINI-APP =================
 
 export function subscribeAllUsersForAdmin(
-  onUpdate: (users: AkariUserProfile[]) => void
+  onUpdate: (users: AkariUserProfile[]) => void,
+  onError?: (err: string) => void
 ): Unsubscribe {
   const handle = getCloudHandle();
   if (!handle) return () => {};
@@ -1632,12 +1669,13 @@ export function subscribeAllUsersForAdmin(
   return onSnapshot(
     q,
     (snap) => onUpdate(snap.docs.map((d) => d.data() as AkariUserProfile)),
-    () => {}
+    (err) => onError?.(err.message)
   );
 }
 
 export function subscribeInstallsForAdmin(
-  onUpdate: (installs: AkariInstallRecord[]) => void
+  onUpdate: (installs: AkariInstallRecord[]) => void,
+  onError?: (err: string) => void
 ): Unsubscribe {
   const handle = getCloudHandle();
   if (!handle) return () => {};
@@ -1649,12 +1687,13 @@ export function subscribeInstallsForAdmin(
   return onSnapshot(
     q,
     (snap) => onUpdate(snap.docs.map((d) => d.data() as AkariInstallRecord)),
-    () => {}
+    (err) => onError?.(err.message)
   );
 }
 
 export function subscribeAllReviewsForAdmin(
-  onUpdate: (reviews: AkariReview[]) => void
+  onUpdate: (reviews: AkariReview[]) => void,
+  onError?: (err: string) => void
 ): Unsubscribe {
   const handle = getCloudHandle();
   if (!handle) return () => {};
@@ -1667,12 +1706,13 @@ export function subscribeAllReviewsForAdmin(
     q,
     (snap) =>
       onUpdate(snap.docs.map((d) => ({ ...(d.data() as AkariReview), id: d.id }))),
-    () => {}
+    (err) => onError?.(err.message)
   );
 }
 
 export function subscribeAllRoomsForAdmin(
-  onUpdate: (rooms: WatchRoom[]) => void
+  onUpdate: (rooms: WatchRoom[]) => void,
+  onError?: (err: string) => void
 ): Unsubscribe {
   const handle = getCloudHandle();
   if (!handle) return () => {};
@@ -1684,23 +1724,103 @@ export function subscribeAllRoomsForAdmin(
   return onSnapshot(
     q,
     (snap) => onUpdate(snap.docs.map((d) => ({ ...(d.data() as WatchRoom), id: d.id }))),
-    () => {}
+    (err) => onError?.(err.message)
   );
 }
 
 export async function moderateUser(
   uid: string,
-  patch: Partial<Pick<AkariUserProfile, "role" | "banned" | "muted">>
+  patch: Partial<
+    Pick<
+      AkariUserProfile,
+      | "role"
+      | "banned"
+      | "bannedUntil"
+      | "muted"
+      | "mutedUntil"
+      | "modReason"
+      | "customBadge"
+    >
+  >
 ): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
-  await updateDoc(doc(handle.db, "users", uid), patch);
+  const clean: Record<string, unknown> = {};
+  if (patch.role !== undefined) clean.role = patch.role;
+  if (patch.banned !== undefined) clean.banned = patch.banned;
+  if (patch.bannedUntil !== undefined) clean.bannedUntil = patch.bannedUntil;
+  if (patch.muted !== undefined) clean.muted = patch.muted;
+  if (patch.mutedUntil !== undefined) clean.mutedUntil = patch.mutedUntil;
+  if (patch.modReason !== undefined) {
+    clean.modReason = patch.modReason ? patch.modReason.trim().slice(0, 200) : null;
+  }
+  if (patch.customBadge !== undefined) {
+    clean.customBadge = patch.customBadge ? patch.customBadge.trim().slice(0, 28) : null;
+  }
+  await updateDoc(doc(handle.db, "users", uid), clean);
 }
 
-export async function deleteUserProfileAsCreator(uid: string): Promise<void> {
+export async function deleteUserProfileAsCreator(
+  uid: string,
+  usernameLower?: string
+): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
   await deleteDoc(doc(handle.db, "users", uid));
+  await deleteDoc(doc(handle.db, "userPrivate", uid)).catch(() => {});
+  if (usernameLower && /^[a-z0-9._-]{3,24}$/.test(usernameLower)) {
+    await deleteDoc(doc(handle.db, "usernames", usernameLower)).catch(() => {});
+  }
+}
+
+export async function getUserPrivateEmail(uid: string): Promise<string | null> {
+  const handle = getCloudHandle();
+  if (!handle) return null;
+  const snap = await getDoc(doc(handle.db, "userPrivate", uid));
+  if (!snap.exists()) return null;
+  const email = snap.data()?.email;
+  return typeof email === "string" ? email : null;
+}
+
+export async function deleteInstallRecord(deviceId: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "installs", deviceId));
+}
+
+export async function deleteRoomDoc(roomId: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await cleanupRoomSubcollections(roomId);
+  await deleteDoc(doc(handle.db, "rooms", roomId));
+}
+
+export async function deleteRoomMessage(roomId: string, msgId: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "rooms", roomId, "messages", msgId));
+}
+
+export async function lookupEmailRegistryOwner(
+  rawEmail: string
+): Promise<{ hash: string; uid: string; createdAt: number } | null> {
+  const handle = getCloudHandle();
+  if (!handle) return null;
+  const canonical = canonicalizeEmail(rawEmail);
+  const hash = await sha256Hex(canonical);
+  const snap = await getDoc(doc(handle.db, "emailRegistry", hash));
+  if (!snap.exists()) return null;
+  const d = snap.data();
+  return { hash, uid: String(d.uid || ""), createdAt: Number(d.createdAt || 0) };
+}
+
+export async function releaseEmailRegistryHash(hash: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  if (!/^[a-f0-9]{64}$/.test(hash)) {
+    throw new Error("Некорректный SHA-256 хеш.");
+  }
+  await deleteDoc(doc(handle.db, "emailRegistry", hash));
 }
 
 export async function moderateReview(
@@ -1727,7 +1847,199 @@ export function subscribeAnnouncement(
 export async function saveAnnouncement(ann: AkariAnnouncement): Promise<void> {
   const handle = getCloudHandle();
   if (!handle) return;
-  await setDoc(doc(handle.db, "meta", "announcement"), ann);
+  await setDoc(doc(handle.db, "meta", "announcement"), {
+    active: Boolean(ann.active),
+    text: ann.text.trim().slice(0, 500),
+    kind: ann.kind,
+    updatedAt: Date.now(),
+    updatedBy: (ann.updatedBy || "Staff").slice(0, 128),
+  });
+}
+
+export function subscribeGlobalConfig(
+  onUpdate: (cfg: AkariGlobalConfig | null) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  return onSnapshot(
+    doc(handle.db, "meta", "config"),
+    (snap) => onUpdate(snap.exists() ? (snap.data() as AkariGlobalConfig) : null),
+    () => {}
+  );
+}
+
+export async function saveGlobalConfig(cfg: AkariGlobalConfig): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await setDoc(doc(handle.db, "meta", "config"), {
+    maintenanceMode: Boolean(cfg.maintenanceMode),
+    maintenanceText: (cfg.maintenanceText || "").trim().slice(0, 300),
+    minVersion: (cfg.minVersion || "").trim().slice(0, 20),
+    latestCtaText: (cfg.latestCtaText || "").trim().slice(0, 80),
+    latestCtaUrl: (cfg.latestCtaUrl || "").trim().slice(0, 300),
+    updatedAt: Date.now(),
+    updatedBy: (cfg.updatedBy || "Staff").slice(0, 128),
+  });
+}
+
+export async function writeAuditLog(params: {
+  actor: AkariUserProfile;
+  action: string;
+  targetType: AuditTargetType;
+  targetId: string;
+  summary: string;
+  reason?: string | null;
+}): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  if (params.actor.role !== "creator" && params.actor.role !== "moderator") return;
+  const payload: Record<string, unknown> = {
+    actorUid: params.actor.uid,
+    actorName: (params.actor.displayName || params.actor.username || "Staff").slice(0, 40),
+    actorRole: params.actor.role,
+    action: params.action.slice(0, 48),
+    targetType: params.targetType,
+    targetId: (params.targetId || "").slice(0, 128),
+    summary: params.summary.slice(0, 240),
+    createdAt: Date.now(),
+  };
+  if (params.reason && params.reason.trim()) {
+    payload.reason = params.reason.trim().slice(0, 200);
+  }
+  await addDoc(collection(handle.db, "audit_logs"), payload).catch(() => {});
+}
+
+export function subscribeAuditLogs(
+  onUpdate: (logs: AkariAuditLog[]) => void,
+  onError?: (err: string) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "audit_logs"),
+    orderBy("createdAt", "desc"),
+    limit(150)
+  );
+  return onSnapshot(
+    q,
+    (snap) => onUpdate(snap.docs.map((d) => ({ ...(d.data() as Omit<AkariAuditLog, "id">), id: d.id }))),
+    (err) => onError?.(err.message)
+  );
+}
+
+export async function submitReport(params: {
+  reporter: AkariUserProfile;
+  kind: ReportKind;
+  targetType: ReportTargetType;
+  targetId: string;
+  targetTitle: string;
+  details: string;
+}): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) throw new Error("Облако не подключено.");
+  if (isUserActivelyBanned(params.reporter)) {
+    throw new Error("Ваш аккаунт заблокирован.");
+  }
+  const cleanDetails = params.details.trim();
+  if (cleanDetails.length < 3) {
+    throw new Error("Опишите проблему хотя бы в нескольких словах.");
+  }
+  await addDoc(collection(handle.db, "reports"), {
+    reporterUid: params.reporter.uid,
+    reporterName: (params.reporter.displayName || params.reporter.username || "User").slice(0, 40),
+    kind: params.kind,
+    targetType: params.targetType,
+    targetId: params.targetId.slice(0, 128),
+    targetTitle: params.targetTitle.slice(0, 160),
+    details: cleanDetails.slice(0, 600),
+    status: "open" as ReportStatus,
+    createdAt: Date.now(),
+  });
+}
+
+export function subscribeReportsForAdmin(
+  onUpdate: (reports: AkariReport[]) => void,
+  onError?: (err: string) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(
+    collection(handle.db, "reports"),
+    orderBy("createdAt", "desc"),
+    limit(150)
+  );
+  return onSnapshot(
+    q,
+    (snap) => onUpdate(snap.docs.map((d) => ({ ...(d.data() as Omit<AkariReport, "id">), id: d.id }))),
+    (err) => onError?.(err.message)
+  );
+}
+
+export async function updateReportStatus(
+  reportId: string,
+  staffUid: string,
+  status: ReportStatus,
+  staffNote?: string | null
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await updateDoc(doc(handle.db, "reports", reportId), {
+    status,
+    staffNote: staffNote ? staffNote.trim().slice(0, 300) : null,
+    resolvedByUid: status === "open" ? null : staffUid,
+    resolvedAt: status === "open" ? null : Date.now(),
+  });
+}
+
+export async function deleteReport(reportId: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "reports", reportId));
+}
+
+export function subscribeStaffNotes(
+  onUpdate: (notes: AkariStaffNote[]) => void,
+  onError?: (err: string) => void
+): Unsubscribe {
+  const handle = getCloudHandle();
+  if (!handle) return () => {};
+  const q = query(collection(handle.db, "staff_notes"), limit(40));
+  return onSnapshot(
+    q,
+    (snap) =>
+      onUpdate(
+        snap.docs
+          .map((d) => ({ ...(d.data() as Omit<AkariStaffNote, "id">), id: d.id }))
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      ),
+    (err) => onError?.(err.message)
+  );
+}
+
+export async function saveStaffNote(
+  id: string,
+  actor: AkariUserProfile,
+  data: { title?: string; text?: string; items?: string[]; kind?: string }
+): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  const safeId = id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) || `note_${Date.now()}`;
+  const payload: Record<string, unknown> = {
+    title: (data.title || "").trim().slice(0, 80) || null,
+    text: (data.text || "").trim().slice(0, 2000) || null,
+    items: data.items ? data.items.slice(0, 30).map((s) => s.slice(0, 200)) : null,
+    kind: (data.kind || "note").slice(0, 32),
+    updatedAt: Date.now(),
+    updatedByUid: actor.uid,
+    updatedByName: (actor.displayName || actor.username || "Staff").slice(0, 40),
+  };
+  await setDoc(doc(handle.db, "staff_notes", safeId), payload);
+}
+
+export async function deleteStaffNote(id: string): Promise<void> {
+  const handle = getCloudHandle();
+  if (!handle) return;
+  await deleteDoc(doc(handle.db, "staff_notes", id));
 }
 
 // ================= BOOKMARKS / LISTS CLOUD SYNC =================
@@ -1792,12 +2104,14 @@ export async function mergeUserListsWithCloud(
   if (!snap) return localItems;
 
   const merged = new Map<number, UserListItem>();
+  const cloudMap = new Map<number, UserListItem>();
   for (const item of localItems) {
     merged.set(item.anilistId, item);
   }
 
   for (const d of snap.docs) {
     const raw = d.data() as UserListItem;
+    cloudMap.set(Number(d.id), raw);
     const cloud: UserListItem = {
       ...raw,
       malId: null,
@@ -1811,8 +2125,7 @@ export async function mergeUserListsWithCloud(
   }
 
   for (const item of localItems) {
-    const cloudDoc = snap.docs.find((d) => Number(d.id) === item.anilistId);
-    const cloudData = cloudDoc?.data() as UserListItem | undefined;
+    const cloudData = cloudMap.get(item.anilistId);
     if (!cloudData || toEpochMs(item.updatedAt) > toEpochMs(cloudData.updatedAt)) {
       await pushUserListToCloud(uid, item);
     }

@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   ChevronRight,
   Clock,
@@ -23,6 +22,7 @@ import {
   type WatchProgress,
 } from "../types/anime";
 import { AnimeCard } from "./AnimeCard";
+import { ContextualSearchInput } from "./ContextualSearchInput";
 import { StarRating } from "./StarRating";
 
 interface HomeViewProps {
@@ -40,7 +40,7 @@ interface HomeViewProps {
   onRetry: () => void;
 }
 
-export function HomeView({
+export const HomeView = memo(function HomeView({
   showcase,
   loading,
   error,
@@ -56,26 +56,36 @@ export function HomeView({
 }: HomeViewProps) {
   const t = DICTIONARIES[lang];
   const [heroIdx, setHeroIdx] = useState(0);
+  const [genreQuery, setGenreQuery] = useState("");
   const [nowEpochSec, setNowEpochSec] = useState(() =>
     Math.floor(Date.now() / 1000)
   );
 
-  // Tick every 30s so ongoing episode countdowns stay live
   useEffect(() => {
     const id = window.setInterval(() => {
-      setNowEpochSec(Math.floor(Date.now() / 1000));
+      if (!document.hidden) setNowEpochSec(Math.floor(Date.now() / 1000));
     }, 30_000);
     return () => window.clearInterval(id);
   }, []);
 
   const heroList = showcase?.hero ?? [];
   useEffect(() => {
-    if (heroList.length <= 1) return;
+    if (onlyGenreChampions || heroList.length <= 1) return;
     const id = window.setInterval(() => {
-      setHeroIdx((prev) => (prev + 1) % heroList.length);
+      if (!document.hidden) setHeroIdx((prev) => (prev + 1) % heroList.length);
     }, 8000);
     return () => window.clearInterval(id);
-  }, [heroList.length, heroIdx]);
+  }, [onlyGenreChampions, heroList.length]);
+
+  const filteredChampions = useMemo(() => {
+    const list = showcase?.genreChampions ?? [];
+    const q = genreQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(({ genre, anime }) => {
+      const hay = `${genre} ${t.genres[genre] ?? ""} ${anime.title.russian ?? ""} ${anime.title.romaji} ${anime.title.english ?? ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [showcase?.genreChampions, genreQuery, t.genres]);
 
   if (loading && !showcase) {
     return (
@@ -104,40 +114,50 @@ export function HomeView({
 
   if (onlyGenreChampions) {
     return (
-      <main className="flex-1 overflow-y-auto px-6 py-6">
+      <main className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
         <div className="mx-auto max-w-7xl space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <Crown size={20} className="text-accent" />
               <h1 className="text-2xl font-bold tracking-tight text-ink">
                 {t.topByGenre}
               </h1>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenCatalog("SCORE_DESC")}
-              className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
-            >
-              <span>{t.openAll}</span>
-              <ChevronRight size={14} />
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <ContextualSearchInput
+                value={genreQuery}
+                onChange={setGenreQuery}
+                placeholder="Поиск жанра или аниме..."
+                shortcutTarget
+                debounceMs={150}
+                className="w-56 sm:w-64"
+              />
+              <button
+                type="button"
+                onClick={() => onOpenCatalog("SCORE_DESC")}
+                className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+              >
+                <span>{t.openAll}</span>
+                <ChevronRight size={14} />
+              </button>
+            </div>
           </div>
 
-          {showcase.genreChampions.length === 0 ? (
+          {filteredChampions.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-line bg-surface/40 px-6 py-16 text-center">
               <Crown size={26} className="text-muted/60" />
               <p className="text-sm font-medium text-ink">{t.noResults}</p>
               <button
                 type="button"
-                onClick={onRetry}
+                onClick={() => (genreQuery ? setGenreQuery("") : onRetry())}
                 className="rounded-md bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
               >
-                {t.retry}
+                {genreQuery ? "Сбросить поиск" : t.retry}
               </button>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-              {showcase.genreChampions.map(({ genre, anime }) => (
+              {filteredChampions.map(({ genre, anime }) => (
                 <div key={genre} className="space-y-1.5">
                   <div className="flex items-center justify-between px-0.5">
                     <span className="text-xs font-semibold text-ink">
@@ -156,7 +176,7 @@ export function HomeView({
                     lang={lang}
                     nowEpochSec={nowEpochSec}
                     genreChampionLabel={`${t.topGenreBadge} · ${t.genres[genre] ?? genre}`}
-                    onSelect={(id) => onSelectAnime(id)}
+                    onSelect={onSelectAnime}
                   />
                 </div>
               ))}
@@ -179,22 +199,16 @@ export function HomeView({
             <div className="relative min-h-[340px] w-full sm:min-h-[390px]">
               {(activeHero.bannerImage || activeHero.coverImage) && (
                 <img
-                  key={activeHero.id}
                   src={activeHero.bannerImage ?? activeHero.coverImage ?? ""}
                   alt=""
+                  decoding="async"
                   className="absolute inset-0 h-full w-full object-cover object-center"
                 />
               )}
               <div className="absolute inset-0 bg-gradient-to-r from-[#090b10] via-[#090b10]/85 to-[#090b10]/25" />
               <div className="absolute inset-0 bg-gradient-to-t from-[#090b10] via-transparent to-transparent" />
 
-              <motion.div
-                key={activeHero.id}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.25 }}
-                className="relative z-10 flex h-full min-h-[340px] max-w-2xl flex-col justify-end gap-3.5 p-5 pb-12 sm:min-h-[390px] sm:gap-4 sm:p-9"
-              >
+              <div className="relative z-10 flex h-full min-h-[340px] max-w-2xl flex-col justify-end gap-3.5 p-5 pb-12 sm:min-h-[390px] sm:gap-4 sm:p-9">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 rounded bg-accent px-2 py-0.5 text-xs font-bold text-accent-ink">
                     <Crown size={12} />
@@ -306,6 +320,8 @@ export function HomeView({
                             <img
                               src={ch.imageUrl}
                               alt={ch.name}
+                              loading="lazy"
+                              decoding="async"
                               className="h-full w-full object-cover object-top"
                             />
                           )}
@@ -314,7 +330,7 @@ export function HomeView({
                     </div>
                   )}
                 </div>
-              </motion.div>
+              </div>
 
               {/* Carousel selectors */}
               {heroList.length > 1 && (
@@ -377,6 +393,8 @@ export function HomeView({
                           <img
                             src={item.coverImage}
                             alt={label}
+                            loading="lazy"
+                            decoding="async"
                             className="h-full w-full object-cover"
                           />
                         )}
@@ -453,7 +471,7 @@ export function HomeView({
                   anime={anime}
                   lang={lang}
                   nowEpochSec={nowEpochSec}
-                  onSelect={(id) => onSelectAnime(id)}
+                  onSelect={onSelectAnime}
                 />
               ))}
             </div>
@@ -488,7 +506,7 @@ export function HomeView({
                   lang={lang}
                   nowEpochSec={nowEpochSec}
                   genreChampionLabel={`${t.topGenreBadge} · ${t.genres[genre] ?? genre}`}
-                  onSelect={(id) => onSelectAnime(id)}
+                  onSelect={onSelectAnime}
                 />
               ))}
             </div>
@@ -522,7 +540,7 @@ export function HomeView({
                 lang={lang}
                 nowEpochSec={nowEpochSec}
                 rankBadge={index + 1}
-                onSelect={(id) => onSelectAnime(id)}
+                onSelect={onSelectAnime}
               />
             ))}
           </div>
@@ -562,4 +580,4 @@ export function HomeView({
       </div>
     </main>
   );
-}
+});

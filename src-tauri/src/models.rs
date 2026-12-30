@@ -513,6 +513,68 @@ pub struct CinemaSummary {
     pub release_info: Option<String>,
     pub genres: Vec<String>,
     pub description: Option<String>,
+    #[serde(default)]
+    pub original_name: Option<String>,
+    #[serde(default)]
+    pub kp_rating: Option<String>,
+    #[serde(default)]
+    pub last_season: Option<i32>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CinemaCatalogFilter {
+    #[serde(default = "default_cinema_kind")]
+    pub kind: String, // "all" | "series" | "movie"
+    pub search: Option<String>,
+    pub genre: Option<String>,
+    pub year: Option<i32>,
+    #[serde(default = "default_cinema_sort")]
+    pub sort: String, // "popular" | "rating" | "year" | "views"
+    #[serde(default = "default_cinema_page")]
+    pub page: i32,
+    #[serde(default = "default_cinema_per_page")]
+    pub per_page: i32,
+    #[serde(default)]
+    pub offline_mode: bool,
+}
+
+fn default_cinema_kind() -> String {
+    "all".into()
+}
+fn default_cinema_sort() -> String {
+    "popular".into()
+}
+fn default_cinema_page() -> i32 {
+    1
+}
+fn default_cinema_per_page() -> i32 {
+    48
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CinemaCatalogResponse {
+    pub items: Vec<CinemaSummary>,
+    pub current_page: i32,
+    pub has_next_page: bool,
+    pub sources: Vec<String>,
+    pub from_cache: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CinemaSuggestion {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub year: Option<String>,
+    pub poster: Option<String>,
+    pub subtitle: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -535,6 +597,12 @@ pub struct CinemaDetail {
     pub cast: Vec<String>,
     pub director: Vec<String>,
     pub trailer_youtube_id: Option<String>,
+    #[serde(default)]
+    pub trailer_iframe_url: Option<String>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub age_rating: Option<String>,
     pub seasons: Vec<i32>,
     pub episodes: Vec<CinemaEpisode>,
 }

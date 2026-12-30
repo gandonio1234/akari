@@ -50,7 +50,7 @@ function formatMb(bytes: number): string {
 
 export function UpdateModal({
   initialInfo,
-  appVersion = "5.4.0",
+  appVersion = "5.9.0",
   onClose,
   onUpdateFound,
   onNotify,
@@ -121,7 +121,9 @@ export function UpdateModal({
     if (!downloading) return;
     const id = window.setInterval(() => {
       void getUpdateProgress()
-        .then(setProgress)
+        .then((p) => {
+          if (mountedRef.current) setProgress(p);
+        })
         .catch(() => {});
     }, 300);
     return () => window.clearInterval(id);
@@ -204,6 +206,11 @@ export function UpdateModal({
         lang: localStorage.getItem("akari_lang"),
         autoSkip: localStorage.getItem("akari_auto_skip"),
         watchQueue: localStorage.getItem("akari_watch_queue"),
+        watchStreak: localStorage.getItem("akari_watch_streak_v1"),
+        favStudios: localStorage.getItem("akari_favorite_studios"),
+        preferredQuality: localStorage.getItem("akari_preferred_quality"),
+        appIcon: localStorage.getItem("akari_app_icon"),
+        perfMode: localStorage.getItem("akari_perf_mode"),
       });
       const json = await exportUserBackup(extra);
       const blob = new Blob([json], { type: "application/json" });
@@ -231,10 +238,30 @@ export function UpdateModal({
       try {
         const parsed = JSON.parse(text);
         const fe = parsed?.frontendState;
-        if (fe?.theme) localStorage.setItem("akari_theme", fe.theme);
-        if (fe?.lang) localStorage.setItem("akari_lang", fe.lang);
-        if (fe?.autoSkip) localStorage.setItem("akari_auto_skip", fe.autoSkip);
-        if (fe?.watchQueue) localStorage.setItem("akari_watch_queue", fe.watchQueue);
+        if (fe && typeof fe === "object") {
+          const validStr = (v: unknown, maxLen: number) =>
+            typeof v === "string" && v.length > 0 && v.length <= maxLen;
+          if (validStr(fe.theme, 40)) localStorage.setItem("akari_theme", fe.theme);
+          if (validStr(fe.lang, 8)) localStorage.setItem("akari_lang", fe.lang);
+          if (fe.autoSkip === "0" || fe.autoSkip === "1") localStorage.setItem("akari_auto_skip", fe.autoSkip);
+          if (validStr(fe.watchQueue, 200_000)) {
+            JSON.parse(fe.watchQueue);
+            localStorage.setItem("akari_watch_queue", fe.watchQueue);
+          }
+          if (validStr(fe.watchStreak, 200_000)) {
+            JSON.parse(fe.watchStreak);
+            localStorage.setItem("akari_watch_streak_v1", fe.watchStreak);
+          }
+          if (validStr(fe.favStudios, 20_000)) {
+            JSON.parse(fe.favStudios);
+            localStorage.setItem("akari_favorite_studios", fe.favStudios);
+          }
+          if (validStr(fe.preferredQuality, 20)) localStorage.setItem("akari_preferred_quality", fe.preferredQuality);
+          if (validStr(fe.appIcon, 64)) localStorage.setItem("akari_app_icon", fe.appIcon);
+          if (fe.perfMode === "auto" || fe.perfMode === "lite" || fe.perfMode === "full") {
+            localStorage.setItem("akari_perf_mode", fe.perfMode);
+          }
+        }
       } catch {
         // ignore optional frontend state
       }
