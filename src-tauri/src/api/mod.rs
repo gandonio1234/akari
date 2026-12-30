@@ -464,36 +464,172 @@ impl CatalogService {
         }
     }
 
-    /// Identifies an anime scene/screenshot via the public Trace.moe API (`api.trace.moe`).
+    /// High-accuracy multi-pass anime frame search via Trace.moe (`api.trace.moe`)
+    /// + parallel Shikimori Russian localization & AniList cover enrichment.
+    /// Runs primary cleaned frame + optional smart 16:9 center-crop concurrently and merges
+    /// results by highest similarity!
     pub async fn search_anime_by_frame(
         &self,
         image_bytes: Vec<u8>,
         mime_type: &str,
+        alt_crop_bytes: Option<Vec<u8>>,
+        image_url: Option<String>,
         include_adult: bool,
     ) -> Result<Vec<FrameSearchMatch>, String> {
-        if image_bytes.is_empty() || image_bytes.len() > 10 * 1024 * 1024 {
-            return Err("Размер изображения должен быть от 1 КБ до 10 МБ.".into());
-        }
-        let ct = match mime_type.trim().to_lowercase().as_str() {
-            "image/png" => "image/png",
-            "image/webp" => "image/webp",
-            "image/gif" => "image/gif",
-            _ => "image/jpeg",
-        };
+        let mut raw_hits: Vec<FrameSearchMatch> = Vec::new();
+        let mut last_err: Option<String> = None;
 
+        if let Some(ref url_raw) = image_url {
+            let trimmed = url_raw.trim();
+            if !trimmed.is_empty() {
+                if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+                    return Err("Ссылка на картинку должна начинаться с https:// или http://".into());
+                }
+                let endpoint = format!(
+                    "https://api.trace.moe/search?anilistInfo&cutBorders&url={}",
+                    urlencoding::encode(trimmed)
+                );
+                match self
+                    .query_tracemoe_get(&endpoint, include_adult, "url")
+                    .await
+                {
+                    Ok(mut hits) => raw_hits.append(&mut hits),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+        }
+
+        if raw_hits.is_empty() && !image_bytes.is_empty() {
+            if image_bytes.len() > 10 * 1024 * 1024 {
+                return Err("Размер изображения должен быть до 10 МБ.".into());
+            }
+            let ct = match mime_type.trim().to_lowercase().as_str() {
+                "image/png" => "image/png",
+                "image/webp" => "image/webp",
+                "image/gif" => "image/gif",
+                _ => "image/jpeg",
+            };
+
+            let primary_fut = self.query_tracemoe_post(image_bytes, ct, include_adult, "primary");
+            let alt_fut = async {
+                if let Some(crop) = alt_crop_bytes {
+                    if !crop.is_empty() && crop.len() <= 10 * 1024 * 1024 {
+                        return Some(
+                            self.query_tracemoe_post(crop, "image/jpeg", include_adult, "crop16x9")
+                                .await,
+                        );
+                    }
+                }
+                None
+            };
+
+            let (p_res, a_res) = tokio::join!(primary_fut, alt_fut);
+            match p_res {
+                Ok(mut hits) => raw_hits.append(&mut hits),
+                Err(e) => last_err = Some(e),
+            }
+            if let Some(res) = a_res {
+                match res {
+                    Ok(mut hits) => raw_hits.append(&mut hits),
+                    Err(e) => {
+                        if last_err.is_none() {
+                            last_err = Some(e);
+                        }
+                    }
+                }
+            }
+        }
+
+        if raw_hits.is_empty() {
+            if let Some(err) = last_err {
+                return Err(err);
+            }
+            return Ok(Vec::new());
+        }
+
+        // Sort highest similarity first, then deduplicate by (anilist_id, episode) keeping best match!
+        raw_hits.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
+        let mut best_map: Vec<FrameSearchMatch> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for hit in raw_hits {
+            let key = (hit.anilist_id, hit.episode.map(|e| (e * 10.0) as i32));
+            if seen.insert(key) {
+                best_map.push(hit);
+                if best_map.len() >= 8 {
+                    break;
+                }
+            }
+        }
+
+        // Enrich top matches in parallel with Russian title (Shikimori) using fast SQLite cache
+        let mal_ids: Vec<Option<i64>> = best_map.iter().map(|m| m.id_mal).collect();
+        let ru_results = join_all(mal_ids.into_iter().map(|opt_id| async move {
+            match opt_id {
+                Some(id) => self.get_shikimori_ru(id).await,
+                None => None,
+            }
+        }))
+        .await;
+
+        for (hit, ru_opt) in best_map.iter_mut().zip(ru_results) {
+            if let Some(ru) = ru_opt {
+                if ru.russian_title.is_some() {
+                    hit.title_russian = ru.russian_title;
+                }
+            }
+        }
+
+        Ok(best_map)
+    }
+
+    async fn query_tracemoe_get(
+        &self,
+        url: &str,
+        include_adult: bool,
+        pass_label: &str,
+    ) -> Result<Vec<FrameSearchMatch>, String> {
+        let resp = self
+            .http
+            .get(url)
+            .timeout(std::time::Duration::from_secs(16))
+            .send()
+            .await
+            .map_err(|e| format!("Не удалось связаться с Trace.moe: {e}"))?;
+        self.parse_tracemoe_response(resp, include_adult, pass_label)
+            .await
+    }
+
+    async fn query_tracemoe_post(
+        &self,
+        image_bytes: Vec<u8>,
+        content_type: &str,
+        include_adult: bool,
+        pass_label: &str,
+    ) -> Result<Vec<FrameSearchMatch>, String> {
         let resp = self
             .http
             .post("https://api.trace.moe/search?anilistInfo&cutBorders")
-            .header("Content-Type", ct)
-            .timeout(std::time::Duration::from_secs(20))
+            .header("Content-Type", content_type)
+            .timeout(std::time::Duration::from_secs(18))
             .body(image_bytes)
             .send()
             .await
             .map_err(|e| format!("Не удалось связаться с Trace.moe: {e}"))?;
+        self.parse_tracemoe_response(resp, include_adult, pass_label)
+            .await
+    }
 
+    async fn parse_tracemoe_response(
+        &self,
+        resp: reqwest::Response,
+        include_adult: bool,
+        pass_label: &str,
+    ) -> Result<Vec<FrameSearchMatch>, String> {
         if !resp.status().is_success() {
             let code = resp.status().as_u16();
-            return Err(format!("Сервер распознавания кадра вернул HTTP {code}. Попробуйте другой скриншот."));
+            return Err(format!(
+                "Сервер распознавания кадра вернул HTTP {code}. Попробуйте другой кадр или режим кропа."
+            ));
         }
 
         let body: serde_json::Value = resp
@@ -514,8 +650,6 @@ impl CatalogService {
             .unwrap_or_default();
 
         let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-
         for item in arr {
             let Some(ani) = item.get("anilist") else { continue };
             let anilist_id = ani.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -526,16 +660,12 @@ impl CatalogService {
             if !include_adult && is_adult {
                 continue;
             }
+            let id_mal = ani.get("idMal").and_then(|v| v.as_i64());
             let episode = item.get("episode").and_then(|v| {
                 v.as_f64()
                     .map(|n| n as f32)
                     .or_else(|| v.as_str().and_then(|s| s.parse::<f32>().ok()))
             });
-            let dedup_key = (anilist_id, episode.map(|e| (e * 10.0) as i32));
-            if !seen.insert(dedup_key) {
-                continue;
-            }
-
             let title_romaji = ani
                 .pointer("/title/romaji")
                 .and_then(|v| v.as_str())
@@ -557,9 +687,12 @@ impl CatalogService {
 
             out.push(FrameSearchMatch {
                 anilist_id,
+                id_mal,
                 title_romaji,
                 title_english,
                 title_native,
+                title_russian: None,
+                cover_image: None,
                 is_adult,
                 episode,
                 from_sec,
@@ -567,12 +700,9 @@ impl CatalogService {
                 similarity,
                 image_url,
                 video_url,
+                matched_pass: pass_label.to_string(),
             });
-            if out.len() >= 6 {
-                break;
-            }
         }
-
         Ok(out)
     }
 }

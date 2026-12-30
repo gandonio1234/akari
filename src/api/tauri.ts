@@ -444,11 +444,15 @@ export async function fetchWeeklySchedule(
 export async function searchAnimeByFrame(
   imageBytes: number[],
   mimeType: string,
-  includeAdult: boolean
+  includeAdult: boolean,
+  altCropBytes?: number[] | null,
+  imageUrl?: string | null
 ): Promise<FrameSearchMatch[]> {
   return invoke<FrameSearchMatch[]>("search_anime_by_frame", {
     imageBytes,
     mimeType,
+    altCropBytes: altCropBytes ?? null,
+    imageUrl: imageUrl ?? null,
     includeAdult,
   });
 }

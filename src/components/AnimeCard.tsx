@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { memo } from "react";
 import { Clock, Crown, Film } from "lucide-react";
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
 import {
@@ -37,7 +37,7 @@ function compactFormat(raw: string | null): string | null {
   }
 }
 
-export function AnimeCard({
+export const AnimeCard = memo(function AnimeCard({
   anime,
   lang,
   rankBadge,
@@ -56,11 +56,7 @@ export function AnimeCard({
   const airing = anime.nextAiringEpisode;
 
   return (
-    <motion.article
-      layout
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.18, ease: "easeOut" }}
+    <article
       onClick={() => onSelect(anime.id)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -70,7 +66,7 @@ export function AnimeCard({
       }}
       role="button"
       tabIndex={0}
-      className="group relative flex cursor-pointer flex-col rounded-lg border border-line/80 bg-surface transition-colors duration-150 hover:border-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      className="akari-card group relative flex cursor-pointer flex-col rounded-lg border border-line/80 bg-surface transition-colors duration-150 hover:border-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
     >
       {genreChampionLabel && (
         <div className="flex items-center gap-1.5 rounded-t-[7px] border-b border-line bg-elevated/90 px-2.5 py-1.5 text-[11px] font-semibold text-accent">
@@ -89,6 +85,7 @@ export function AnimeCard({
             src={anime.coverImage}
             alt={displayTitle}
             loading="lazy"
+            decoding="async"
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           />
         ) : (
@@ -192,6 +189,6 @@ export function AnimeCard({
           )}
         </div>
       </div>
-    </motion.article>
+    </article>
   );
-}
+});

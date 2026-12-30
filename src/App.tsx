@@ -87,17 +87,14 @@ import type {
   AkariUserProfile,
 } from "./cloud/types";
 import { AnimeCard } from "./components/AnimeCard";
-import { AnimePage } from "./components/AnimePage";
-import { AuthGateScreen } from "./components/AuthGateScreen";
-import { DiscordRpcModal } from "./components/DiscordRpcModal";
 import { FilterPanel } from "./components/FilterPanel";
 import { HomeView } from "./components/HomeView";
-import { ListsView } from "./components/ListsView";
-import { OfflineQueueView } from "./components/OfflineQueueView";
-import { ProfileModal } from "./components/ProfileModal";
 import { SearchBar } from "./components/SearchBar";
-import { SourcesModal } from "./components/SourcesModal";
-import { UpdateModal } from "./components/UpdateModal";
+import {
+  applyPerfModeClass,
+  loadPerfMode,
+  type PerfModeSetting,
+} from "./utils/perfMode";
 import { useDebounce } from "./hooks/useDebounce";
 import {
   DICTIONARIES,
@@ -123,6 +120,30 @@ import {
 
 const CinemaPlayer = lazy(() =>
   import("./components/CinemaPlayer").then((m) => ({ default: m.CinemaPlayer }))
+);
+const AnimePage = lazy(() =>
+  import("./components/AnimePage").then((m) => ({ default: m.AnimePage }))
+);
+const AuthGateScreen = lazy(() =>
+  import("./components/AuthGateScreen").then((m) => ({ default: m.AuthGateScreen }))
+);
+const DiscordRpcModal = lazy(() =>
+  import("./components/DiscordRpcModal").then((m) => ({ default: m.DiscordRpcModal }))
+);
+const ListsView = lazy(() =>
+  import("./components/ListsView").then((m) => ({ default: m.ListsView }))
+);
+const OfflineQueueView = lazy(() =>
+  import("./components/OfflineQueueView").then((m) => ({ default: m.OfflineQueueView }))
+);
+const ProfileModal = lazy(() =>
+  import("./components/ProfileModal").then((m) => ({ default: m.ProfileModal }))
+);
+const SourcesModal = lazy(() =>
+  import("./components/SourcesModal").then((m) => ({ default: m.SourcesModal }))
+);
+const UpdateModal = lazy(() =>
+  import("./components/UpdateModal").then((m) => ({ default: m.UpdateModal }))
 );
 const MangaView = lazy(() =>
   import("./components/MangaView").then((m) => ({ default: m.MangaView }))
@@ -183,9 +204,34 @@ interface ToastState {
   kind: "info" | "error";
 }
 
+const SHOWCASE_SNAP_KEY = "akari_showcase_snap_v1";
+
+function loadShowcaseSnapshot(): HomeShowcase | null {
+  try {
+    const raw = localStorage.getItem(SHOWCASE_SNAP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as HomeShowcase;
+    return parsed && Array.isArray(parsed.hero) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveShowcaseSnapshot(data: HomeShowcase) {
+  try {
+    localStorage.setItem(SHOWCASE_SNAP_KEY, JSON.stringify(data));
+  } catch {
+    // ignore storage quota errors on tight devices
+  }
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeId>(
     () => (localStorage.getItem("akari_theme") as ThemeId) || "akari"
+  );
+  const [perfMode, setPerfMode] = useState<PerfModeSetting>(() => loadPerfMode());
+  const [perfLiteOn, setPerfLiteOn] = useState<boolean>(() =>
+    applyPerfModeClass(loadPerfMode())
   );
   const [lang, setLang] = useState<LangCode>(
     () => (localStorage.getItem("akari_lang") as LangCode) || "ru"
@@ -202,8 +248,12 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [filter, setFilter] = useState<CatalogFilter>(INITIAL_FILTER);
-  const [showcase, setShowcase] = useState<HomeShowcase | null>(null);
-  const [showcaseLoading, setShowcaseLoading] = useState<boolean>(true);
+  const [showcase, setShowcase] = useState<HomeShowcase | null>(() =>
+    loadShowcaseSnapshot()
+  );
+  const [showcaseLoading, setShowcaseLoading] = useState<boolean>(
+    () => !loadShowcaseSnapshot()
+  );
   const [showcaseError, setShowcaseError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState<boolean>(false);
 
@@ -258,8 +308,8 @@ export function App() {
   const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig | null>(null);
 
   // Cloud Auth, Profile, Sync & Announcement (instant boot from cached profile — never hangs on spinner!)
-  const [appVersion, setAppVersion] = useState<string>("5.5.0");
-  const appVersionRef = useRef<string>("5.5.0");
+  const [appVersion, setAppVersion] = useState<string>("5.6.0");
+  const appVersionRef = useRef<string>("5.6.0");
   const [userProfile, setUserProfile] = useState<AkariUserProfile | null>(() =>
     loadCachedProfile()
   );
@@ -632,9 +682,14 @@ export function App() {
     refreshHistory();
   }, [refreshHistory, selectedAnime]);
 
+  useEffect(() => {
+    setPerfLiteOn(applyPerfModeClass(perfMode));
+  }, [perfMode]);
+
   const loadShowcase = useCallback(
     async (forceRefresh = false, silent = false) => {
-      if (!silent) setShowcaseLoading(true);
+      const hasSnap = Boolean(loadShowcaseSnapshot());
+      if (!silent && !hasSnap) setShowcaseLoading(true);
       setShowcaseError(null);
       try {
         const data = await fetchHomeShowcase(
@@ -643,10 +698,11 @@ export function App() {
           forceRefresh
         );
         setShowcase(data);
+        if (!filter.includeAdult) saveShowcaseSnapshot(data);
       } catch (e) {
-        if (!silent) setShowcaseError(String(e));
+        if (!silent && !hasSnap) setShowcaseError(String(e));
       } finally {
-        if (!silent) setShowcaseLoading(false);
+        setShowcaseLoading(false);
       }
     },
     [filter.includeAdult, offlineMode]
@@ -935,19 +991,27 @@ export function App() {
 
   if (!userProfile && !guestMode) {
     return (
-      <MotionConfig reducedMotion="user">
-        <AuthGateScreen
-          appVersion={appVersion}
-          onAuthenticated={(prof) => {
-            setUserProfile(prof);
-            setGuestMode(false);
-            localStorage.removeItem("akari_guest_mode");
-          }}
-          onContinueAsGuest={() => {
-            localStorage.setItem("akari_guest_mode", "1");
-            setGuestMode(true);
-          }}
-        />
+      <MotionConfig reducedMotion={perfLiteOn ? "always" : "user"}>
+        <Suspense
+          fallback={
+            <div className="flex h-screen w-screen items-center justify-center bg-canvas text-ink">
+              <Loader2 size={28} className="animate-spin text-accent" />
+            </div>
+          }
+        >
+          <AuthGateScreen
+            appVersion={appVersion}
+            onAuthenticated={(prof) => {
+              setUserProfile(prof);
+              setGuestMode(false);
+              localStorage.removeItem("akari_guest_mode");
+            }}
+            onContinueAsGuest={() => {
+              localStorage.setItem("akari_guest_mode", "1");
+              setGuestMode(true);
+            }}
+          />
+        </Suspense>
       </MotionConfig>
     );
   }
@@ -973,7 +1037,7 @@ export function App() {
   }
 
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion={perfLiteOn ? "always" : "user"}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-ink md:flex-row">
         {/* Desktop & Tablet Left Navigation Rail (hidden on phones — phones use bottom thumb nav!) */}
         <nav
@@ -1250,6 +1314,33 @@ export function App() {
                         ))}
                       </div>
                     )}
+                    <div className="mt-2 border-t border-line pt-2">
+                      <p className="mb-1.5 px-2 text-[10px] font-medium text-muted">
+                        Скорость (слабый ПК / телефон)
+                      </p>
+                      <div className="grid grid-cols-3 gap-1 px-1">
+                        {(
+                          [
+                            { id: "auto", label: "Авто" },
+                            { id: "lite", label: "Турбо" },
+                            { id: "full", label: "Полный" },
+                          ] as { id: PerfModeSetting; label: string }[]
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setPerfMode(opt.id)}
+                            className={`rounded-md border py-1 text-[10px] font-semibold transition-colors ${
+                              perfMode === opt.id
+                                ? "border-accent bg-accent text-accent-ink"
+                                : "border-line bg-canvas text-muted hover:text-ink"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1432,6 +1523,33 @@ export function App() {
                         ))}
                       </div>
                     </div>
+                    <div className="mt-2 border-t border-line pt-2">
+                      <p className="mb-1.5 px-2 text-[10px] font-medium text-muted">
+                        Скорость (слабый ПК / телефон)
+                      </p>
+                      <div className="grid grid-cols-3 gap-1 px-1">
+                        {(
+                          [
+                            { id: "auto", label: "Авто" },
+                            { id: "lite", label: "Турбо" },
+                            { id: "full", label: "Полный" },
+                          ] as { id: PerfModeSetting; label: string }[]
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setPerfMode(opt.id)}
+                            className={`rounded-md border py-1 text-[10px] font-semibold transition-colors ${
+                              perfMode === opt.id
+                                ? "border-accent bg-accent text-accent-ink"
+                                : "border-line bg-canvas text-muted hover:text-ink"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1529,6 +1647,33 @@ export function App() {
                         ))}
                       </div>
                     </div>
+                    <div className="mt-2 border-t border-line pt-2">
+                      <p className="mb-1.5 px-2 text-[10px] font-medium text-muted">
+                        Скорость (слабый ПК / телефон)
+                      </p>
+                      <div className="grid grid-cols-3 gap-1 px-1">
+                        {(
+                          [
+                            { id: "auto", label: "Авто" },
+                            { id: "lite", label: "Турбо" },
+                            { id: "full", label: "Полный" },
+                          ] as { id: PerfModeSetting; label: string }[]
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setPerfMode(opt.id)}
+                            className={`rounded-md border py-1 text-[10px] font-semibold transition-colors ${
+                              perfMode === opt.id
+                                ? "border-accent bg-accent text-accent-ink"
+                                : "border-line bg-canvas text-muted hover:text-ink"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1569,6 +1714,33 @@ export function App() {
                         <span className="text-[11px] text-muted">{l.short}</span>
                       </button>
                     ))}
+                    <div className="mt-2 border-t border-line pt-2">
+                      <p className="mb-1.5 px-2 text-[10px] font-medium text-muted">
+                        Скорость (слабый ПК / телефон)
+                      </p>
+                      <div className="grid grid-cols-3 gap-1 px-1">
+                        {(
+                          [
+                            { id: "auto", label: "Авто" },
+                            { id: "lite", label: "Турбо" },
+                            { id: "full", label: "Полный" },
+                          ] as { id: PerfModeSetting; label: string }[]
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setPerfMode(opt.id)}
+                            className={`rounded-md border py-1 text-[10px] font-semibold transition-colors ${
+                              perfMode === opt.id
+                                ? "border-accent bg-accent text-accent-ink"
+                                : "border-line bg-canvas text-muted hover:text-ink"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1694,41 +1866,49 @@ export function App() {
 
           {/* Route Body */}
           {selectedAnime !== null ? (
-            <AnimePage
-              animeId={selectedAnime.id}
-              lang={lang}
-              includeAdult={filter.includeAdult}
-              offlineMode={offlineMode}
-              autoWatch={selectedAnime.autoWatch}
-              profile={userProfile}
-              listItem={
-                userLists.find((x) => x.anilistId === selectedAnime.id) ?? null
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center p-16 text-muted">
+                  <Loader2 size={24} className="animate-spin text-accent" />
+                </div>
               }
-              onUpsertListItem={handleUpsertListItem}
-              onRemoveListItem={handleRemoveListItem}
-              onRequestAuth={() => setAuthModalOpen(true)}
-              onPresenceHint={handlePresenceHint}
-              onStartWatchParty={(payload) => {
-                if (!userProfile) {
-                  setAuthModalOpen(true);
-                  notify("Войдите в аккаунт, чтобы создать комнату с другом.");
-                  return;
+            >
+              <AnimePage
+                animeId={selectedAnime.id}
+                lang={lang}
+                includeAdult={filter.includeAdult}
+                offlineMode={offlineMode}
+                autoWatch={selectedAnime.autoWatch}
+                profile={userProfile}
+                listItem={
+                  userLists.find((x) => x.anilistId === selectedAnime.id) ?? null
                 }
-                setPendingPartyAnime(payload);
-                setSelectedAnime(null);
-                setActiveTab("rooms");
-              }}
-              onBack={() => setSelectedAnime(null)}
-              onNavigateAnime={(nextId) => setSelectedAnime({ id: nextId })}
-              onAddToQueue={(item) => {
-                setWatchQueue((prev) => [...prev, item]);
-                notify(
-                  `${t.addToQueue}: ${item.anime.titleRussian || item.anime.titleRomaji} (${t.epShort} ${item.episode})`,
-                  "info"
-                );
-              }}
-              onNotify={notify}
-            />
+                onUpsertListItem={handleUpsertListItem}
+                onRemoveListItem={handleRemoveListItem}
+                onRequestAuth={() => setAuthModalOpen(true)}
+                onPresenceHint={handlePresenceHint}
+                onStartWatchParty={(payload) => {
+                  if (!userProfile) {
+                    setAuthModalOpen(true);
+                    notify("Войдите в аккаунт, чтобы создать комнату с другом.");
+                    return;
+                  }
+                  setPendingPartyAnime(payload);
+                  setSelectedAnime(null);
+                  setActiveTab("rooms");
+                }}
+                onBack={() => setSelectedAnime(null)}
+                onNavigateAnime={(nextId) => setSelectedAnime({ id: nextId })}
+                onAddToQueue={(item) => {
+                  setWatchQueue((prev) => [...prev, item]);
+                  notify(
+                    `${t.addToQueue}: ${item.anime.titleRussian || item.anime.titleRomaji} (${t.epShort} ${item.episode})`,
+                    "info"
+                  );
+                }}
+                onNotify={notify}
+              />
+            </Suspense>
           ) : activeTab === "schedule" ? (
             <Suspense
               fallback={
@@ -1746,30 +1926,38 @@ export function App() {
               />
             </Suspense>
           ) : activeTab === "lists" ? (
-            <ListsView
-              items={userLists}
-              lang={lang}
-              onSelectAnime={(id) => setSelectedAnime({ id })}
-              onUpsertItem={handleUpsertListItem}
-              onRemoveItem={handleRemoveListItem}
-              onImported={async (importedItems) => {
-                refreshLists();
-                if (userProfile) {
-                  const cloudSyncLimit = 80;
-                  for (const it of importedItems.slice(0, cloudSyncLimit)) {
-                    void pushUserListToCloud(userProfile.uid, it).catch(
-                      () => {}
-                    );
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center p-16 text-muted">
+                  <Loader2 size={24} className="animate-spin text-accent" />
+                </div>
+              }
+            >
+              <ListsView
+                items={userLists}
+                lang={lang}
+                onSelectAnime={(id) => setSelectedAnime({ id })}
+                onUpsertItem={handleUpsertListItem}
+                onRemoveItem={handleRemoveListItem}
+                onImported={async (importedItems) => {
+                  refreshLists();
+                  if (userProfile) {
+                    const cloudSyncLimit = 80;
+                    for (const it of importedItems.slice(0, cloudSyncLimit)) {
+                      void pushUserListToCloud(userProfile.uid, it).catch(
+                        () => {}
+                      );
+                    }
+                    if (importedItems.length > cloudSyncLimit) {
+                      notify(
+                        `Локально сохранено ${importedItems.length} тайтлов, в облако синхронизированы первые ${cloudSyncLimit}.`
+                      );
+                    }
                   }
-                  if (importedItems.length > cloudSyncLimit) {
-                    notify(
-                      `Локально сохранено ${importedItems.length} тайтлов, в облако синхронизированы первые ${cloudSyncLimit}.`
-                    );
-                  }
-                }
-              }}
-              onNotify={notify}
-            />
+                }}
+                onNotify={notify}
+              />
+            </Suspense>
           ) : activeTab === "home" || activeTab === "genres" ? (
             <HomeView
               showcase={showcase}
@@ -1891,20 +2079,28 @@ export function App() {
               />
             </Suspense>
           ) : activeTab === "offline" ? (
-            <OfflineQueueView
-              lang={lang}
-              watchQueue={watchQueue}
-              onPlayQueueItem={(idx) => void playQueueAt(idx)}
-              onRemoveQueueItem={(id) =>
-                setWatchQueue((prev) => prev.filter((x) => x.id !== id))
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center p-16 text-muted">
+                  <Loader2 size={24} className="animate-spin text-accent" />
+                </div>
               }
-              onClearQueue={() => setWatchQueue([])}
-              onPlayLocalStream={(stream) => {
-                setQueuePlayIndex(null);
-                setStandaloneStream(stream);
-              }}
-              onNotify={notify}
-            />
+            >
+              <OfflineQueueView
+                lang={lang}
+                watchQueue={watchQueue}
+                onPlayQueueItem={(idx) => void playQueueAt(idx)}
+                onRemoveQueueItem={(id) =>
+                  setWatchQueue((prev) => prev.filter((x) => x.id !== id))
+                }
+                onClearQueue={() => setWatchQueue([])}
+                onPlayLocalStream={(stream) => {
+                  setQueuePlayIndex(null);
+                  setStandaloneStream(stream);
+                }}
+                onNotify={notify}
+              />
+            </Suspense>
           ) : (
             /* Catalog View with responsive slide-over drawer on mobile & sidebar on desktop */
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -2109,32 +2305,34 @@ export function App() {
         )}
 
         {profileOpen && userProfile && (
-          <ProfileModal
-            profile={userProfile}
-            userEmail={authUserEmail}
-            emailVerified={authEmailVerified}
-            appVersion={appVersion}
-            appIcon={appIcon}
-            customIcons={customIcons}
-            watchHistory={watchHistory}
-            userLists={userLists}
-            onSelectAppIcon={(id) => void handleSelectAppIcon(id)}
-            onUploadCustomIcon={handleUploadCustomIcon}
-            onDeleteCustomIcon={handleDeleteCustomIcon}
-            onOpenDiscordStudio={() => setDiscordOpen(true)}
-            onClose={() => setProfileOpen(false)}
-            onUpdated={setUserProfile}
-            onEmailVerified={(v) => setAuthEmailVerified(v)}
-            onNotify={notify}
-          />
+          <Suspense fallback={null}>
+            <ProfileModal
+              profile={userProfile}
+              userEmail={authUserEmail}
+              emailVerified={authEmailVerified}
+              appVersion={appVersion}
+              appIcon={appIcon}
+              customIcons={customIcons}
+              watchHistory={watchHistory}
+              userLists={userLists}
+              onSelectAppIcon={(id) => void handleSelectAppIcon(id)}
+              onUploadCustomIcon={handleUploadCustomIcon}
+              onDeleteCustomIcon={handleDeleteCustomIcon}
+              onOpenDiscordStudio={() => setDiscordOpen(true)}
+              onClose={() => setProfileOpen(false)}
+              onUpdated={setUserProfile}
+              onEmailVerified={(v) => setAuthEmailVerified(v)}
+              onNotify={notify}
+            />
+          </Suspense>
         )}
 
         {frameSearchOpen && (
           <Suspense fallback={null}>
             <FrameSearchModal
               includeAdult={filter.includeAdult}
-              onSelectAnime={(id) => {
-                setSelectedAnime({ id });
+              onSelectAnime={(id, autoWatch) => {
+                setSelectedAnime({ id, autoWatch });
                 setFrameSearchOpen(false);
               }}
               onClose={() => setFrameSearchOpen(false)}
@@ -2143,83 +2341,91 @@ export function App() {
         )}
 
         {discordOpen && (
-          <DiscordRpcModal
-            isCreator={userProfile?.role === "creator"}
-            appVersion={appVersion}
-            onClose={() => setDiscordOpen(false)}
-            onConfigSaved={(cfg) => setDiscordConfig(cfg)}
-            onNotify={notify}
-          />
+          <Suspense fallback={null}>
+            <DiscordRpcModal
+              isCreator={userProfile?.role === "creator"}
+              appVersion={appVersion}
+              onClose={() => setDiscordOpen(false)}
+              onConfigSaved={(cfg) => setDiscordConfig(cfg)}
+              onNotify={notify}
+            />
+          </Suspense>
         )}
 
         {authModalOpen && !userProfile && (
           <div className="fixed inset-0 z-50 overflow-y-auto bg-canvas/95">
-            <AuthGateScreen
-              appVersion={appVersion}
-              onClose={() => setAuthModalOpen(false)}
-              onAuthenticated={(prof) => {
-                setUserProfile(prof);
-                setAuthModalOpen(false);
-                setGuestMode(false);
-                localStorage.removeItem("akari_guest_mode");
-              }}
-            />
+            <Suspense fallback={null}>
+              <AuthGateScreen
+                appVersion={appVersion}
+                onClose={() => setAuthModalOpen(false)}
+                onAuthenticated={(prof) => {
+                  setUserProfile(prof);
+                  setAuthModalOpen(false);
+                  setGuestMode(false);
+                  localStorage.removeItem("akari_guest_mode");
+                }}
+              />
+            </Suspense>
           </div>
         )}
 
         {updateOpen && (
-          <UpdateModal
-            initialInfo={availableUpdate}
-            appVersion={appVersion}
-            onClose={() => setUpdateOpen(false)}
-            onUpdateFound={setAvailableUpdate}
-            onNotify={notify}
-            onHistoryRestored={() => {
-              refreshHistory();
-              refreshLists();
-              const nextTheme = localStorage.getItem("akari_theme") as ThemeId | null;
-              const resolvedTheme =
-                nextTheme && THEMES.some((th) => th.id === nextTheme)
-                  ? nextTheme
-                  : theme;
-              if (nextTheme && THEMES.some((th) => th.id === nextTheme)) {
-                setTheme(nextTheme);
-              }
-              const nextLang = localStorage.getItem("akari_lang") as LangCode | null;
-              const resolvedLang =
-                nextLang && LANGUAGES.some((l) => l.code === nextLang)
-                  ? nextLang
-                  : lang;
-              if (nextLang && LANGUAGES.some((l) => l.code === nextLang)) {
-                setLang(nextLang);
-              }
-              const rawQueue = localStorage.getItem("akari_watch_queue");
-              if (rawQueue) {
-                try {
-                  const parsed = JSON.parse(rawQueue);
-                  if (Array.isArray(parsed)) setWatchQueue(parsed);
-                } catch {
-                  // ignore malformed backup queue
+          <Suspense fallback={null}>
+            <UpdateModal
+              initialInfo={availableUpdate}
+              appVersion={appVersion}
+              onClose={() => setUpdateOpen(false)}
+              onUpdateFound={setAvailableUpdate}
+              onNotify={notify}
+              onHistoryRestored={() => {
+                refreshHistory();
+                refreshLists();
+                const nextTheme = localStorage.getItem("akari_theme") as ThemeId | null;
+                const resolvedTheme =
+                  nextTheme && THEMES.some((th) => th.id === nextTheme)
+                    ? nextTheme
+                    : theme;
+                if (nextTheme && THEMES.some((th) => th.id === nextTheme)) {
+                  setTheme(nextTheme);
                 }
-              }
-              if (userProfile) {
-                void saveCloudPreferences(userProfile.uid, {
-                  theme: resolvedTheme,
-                  lang: resolvedLang,
-                  autoSkip: localStorage.getItem("akari_auto_skip") === "1",
-                  favorites: [],
-                  updatedAt: Date.now(),
-                });
-              }
-            }}
-          />
+                const nextLang = localStorage.getItem("akari_lang") as LangCode | null;
+                const resolvedLang =
+                  nextLang && LANGUAGES.some((l) => l.code === nextLang)
+                    ? nextLang
+                    : lang;
+                if (nextLang && LANGUAGES.some((l) => l.code === nextLang)) {
+                  setLang(nextLang);
+                }
+                const rawQueue = localStorage.getItem("akari_watch_queue");
+                if (rawQueue) {
+                  try {
+                    const parsed = JSON.parse(rawQueue);
+                    if (Array.isArray(parsed)) setWatchQueue(parsed);
+                  } catch {
+                    // ignore malformed backup queue
+                  }
+                }
+                if (userProfile) {
+                  void saveCloudPreferences(userProfile.uid, {
+                    theme: resolvedTheme,
+                    lang: resolvedLang,
+                    autoSkip: localStorage.getItem("akari_auto_skip") === "1",
+                    favorites: [],
+                    updatedAt: Date.now(),
+                  });
+                }
+              }}
+            />
+          </Suspense>
         )}
 
         {sourcesOpen && (
-          <SourcesModal
-            onClose={() => setSourcesOpen(false)}
-            onSaved={(msg) => notify(msg, "info")}
-          />
+          <Suspense fallback={null}>
+            <SourcesModal
+              onClose={() => setSourcesOpen(false)}
+              onSaved={(msg) => notify(msg, "info")}
+            />
+          </Suspense>
         )}
 
         {toast && (

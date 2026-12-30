@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { CharacterSummary } from "../types/anime";
 
 interface ChibiHeroesProps {
@@ -8,7 +9,7 @@ interface ChibiHeroesProps {
  * Renders 2–3 main heroes from AniList `characters(role: MAIN, perPage: 3)`
  * as circular stylized medallions cresting the top corner of an anime card.
  */
-export function ChibiHeroes({ characters }: ChibiHeroesProps) {
+export const ChibiHeroes = memo(function ChibiHeroes({ characters }: ChibiHeroesProps) {
   const heroes = characters.filter((c) => Boolean(c.imageUrl)).slice(0, 3);
   if (heroes.length === 0) return null;
 
@@ -28,10 +29,11 @@ export function ChibiHeroes({ characters }: ChibiHeroesProps) {
             src={hero.imageUrl ?? undefined}
             alt={hero.name}
             loading="lazy"
+            decoding="async"
             className="chibi-avatar h-9 w-9 bg-elevated ring-1 ring-gold/60 hover:scale-105"
           />
         </div>
       ))}
     </div>
   );
-}
+});

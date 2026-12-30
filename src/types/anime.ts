@@ -75,9 +75,12 @@ export interface AiringScheduleEntry {
 
 export interface FrameSearchMatch {
   anilistId: number;
+  idMal: number | null;
   titleRomaji: string;
   titleEnglish: string | null;
   titleNative: string | null;
+  titleRussian: string | null;
+  coverImage: string | null;
   isAdult: boolean;
   episode: number | null;
   fromSec: number;
@@ -85,6 +88,7 @@ export interface FrameSearchMatch {
   similarity: number;
   imageUrl: string | null;
   videoUrl: string | null;
+  matchedPass: string;
 }
 
 export interface AnimeRelation {

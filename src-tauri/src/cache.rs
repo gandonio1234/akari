@@ -31,6 +31,10 @@ impl SqliteCache {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+        let _ = conn.pragma_update(None, "cache_size", -4000_i32);
+        let _ = conn.pragma_update(None, "mmap_size", 16_777_216_i64);
+        let _ = conn.pragma_update(None, "busy_timeout", 4000_i32);
         Self::init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),

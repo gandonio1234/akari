@@ -591,9 +591,12 @@ pub struct AiringScheduleEntry {
 #[serde(rename_all = "camelCase")]
 pub struct FrameSearchMatch {
     pub anilist_id: i64,
+    pub id_mal: Option<i64>,
     pub title_romaji: String,
     pub title_english: Option<String>,
     pub title_native: Option<String>,
+    pub title_russian: Option<String>,
+    pub cover_image: Option<String>,
     pub is_adult: bool,
     pub episode: Option<f32>,
     pub from_sec: f64,
@@ -601,6 +604,7 @@ pub struct FrameSearchMatch {
     pub similarity: f64,
     pub image_url: Option<String>,
     pub video_url: Option<String>,
+    pub matched_pass: String,
 }
 
 pub fn score_to_stars(score: Option<i32>) -> f32 {

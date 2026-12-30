@@ -936,11 +936,13 @@ async fn search_anime_by_frame(
     state: State<'_, AppState>,
     image_bytes: Vec<u8>,
     mime_type: String,
+    alt_crop_bytes: Option<Vec<u8>>,
+    image_url: Option<String>,
     include_adult: bool,
 ) -> Result<Vec<crate::models::FrameSearchMatch>, String> {
     state
         .catalog
-        .search_anime_by_frame(image_bytes, &mime_type, include_adult)
+        .search_anime_by_frame(image_bytes, &mime_type, alt_crop_bytes, image_url, include_adult)
         .await
 }
 
@@ -1071,9 +1073,11 @@ pub fn run() {
             let http = Client::builder()
                 .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                 .dns_resolver(Arc::clone(&dns_resolver))
-                .connect_timeout(Duration::from_secs(6))
-                .timeout(Duration::from_secs(18))
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(16))
                 .tcp_nodelay(true)
+                .tcp_keepalive(Some(Duration::from_secs(30)))
+                .pool_max_idle_per_host(6)
                 .pool_idle_timeout(Duration::from_secs(60))
                 .build()
                 .expect("failed to build HTTP client");

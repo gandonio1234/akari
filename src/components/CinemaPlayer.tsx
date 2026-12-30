@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import Hls from "hls.js";
+import type Hls from "hls.js";
+import { detectLowEndDevice, detectSlowNetwork } from "../utils/perfMode";
 import {
   AlertTriangle,
   Camera,
@@ -294,6 +295,7 @@ export function CinemaPlayer({
     video.playbackRate = speed;
 
     let hls: Hls | null = null;
+    let disposed = false;
     let appliedResume = false;
     let networkRetries = 0;
 
@@ -313,108 +315,121 @@ export function CinemaPlayer({
     };
 
     const startPlay = () => {
-      if (userPausedRef.current) return;
+      if (userPausedRef.current || disposed) return;
       void video.play().catch(() => {});
     };
 
-    if (isHls && Hls.isSupported()) {
-      hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        // Don't compete with the very first segment on slow H+/3G networks
-        startFragPrefetch: false,
-        // Real ABR: start sharp (2.4 Mbps) on normal Wi-Fi/PC so 720p/1080p loads immediately,
-        // and smoothly downshift to 480p/360p if mobile H+/3G bandwidth drops!
-        startLevel: -1,
-        abrEwmaDefaultEstimate: 2_400_000,
-        abrBandWidthFactor: 0.85,
-        abrBandWidthUpFactor: 0.7,
-        backBufferLength: 30,
-        maxBufferLength: 20,
-        maxMaxBufferLength: 45,
-        maxBufferHole: 2.5,
-        nudgeOffset: 0.25,
-        nudgeMaxRetry: 12,
-        maxStarvationDelay: 2,
-        maxLoadingDelay: 2,
-        fragLoadingMaxRetry: 8,
-        fragLoadingRetryDelay: 400,
-        fragLoadingTimeOut: 40000,
-        manifestLoadingMaxRetry: 5,
-        manifestLoadingTimeOut: 15000,
-        levelLoadingMaxRetry: 5,
-        levelLoadingTimeOut: 15000,
-      });
-      hlsRef.current = hls;
-      hls.loadSource(playableSrc);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
-        if (data.levels && data.levels.length > 1) {
-          const parsed = data.levels.map((lvl, index) => ({
-            index,
-            label:
-              lvl.name ||
-              (lvl.height ? `${lvl.height}p` : `L${index + 1}`),
-          }));
-          setHlsLevels(parsed);
-          const prefQ =
-            (selectedQuality && selectedQuality !== "auto"
-              ? selectedQuality
-              : localStorage.getItem("akari_preferred_quality")) || "auto";
-          const matchedLvl =
-            prefQ !== "auto"
-              ? parsed.find((l) => l.label.toLowerCase() === prefQ.toLowerCase())
-              : undefined;
-          if (matchedLvl && hls) {
-            hls.currentLevel = matchedLvl.index;
-            setSelectedHlsLevel(matchedLvl.index);
-            setActiveAbrLabel(matchedLvl.label);
-          } else {
-            setSelectedHlsLevel(-1);
-          }
-        }
-        tryApplyResume();
-        startPlay();
-      });
-      hls.on(Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
-        const lvl = hls?.levels?.[data.level];
-        if (lvl) {
-          setActiveAbrLabel(
-            lvl.name || (lvl.height ? `${lvl.height}p` : null)
-          );
-        }
-      });
-      hls.on(Hls.Events.ERROR, (_evt, data) => {
-        // Recover proactively on non-fatal stalls or slow segment loads on weak mobile networks
-        if (!data.fatal) {
-          if (
-            data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
-            data.details === Hls.ErrorDetails.BUFFER_NUDGE_ON_STALL ||
-            data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
-            data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT
-          ) {
-            if (hls && hls.autoLevelEnabled && hls.levels.length > 1) {
-              hls.nextLoadLevel = 0;
-            }
-          }
-          return;
-        }
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 8) {
-          networkRetries += 1;
-          if (hls && hls.levels.length > 1) {
-            hls.nextLoadLevel = 0;
-          }
-          hls?.startLoad(video.currentTime > 0 ? video.currentTime : -1);
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          hls?.recoverMediaError();
-        } else {
-          hls?.destroy();
-          hls = null;
+    const slowNet = detectSlowNetwork();
+    const lowEnd = detectLowEndDevice();
+
+    if (isHls) {
+      void import("hls.js").then(({ default: HlsLib }) => {
+        if (disposed) return;
+        if (!HlsLib.isSupported()) {
           hlsRef.current = null;
           video.src = playableSrc;
           video.load();
           startPlay();
+          return;
         }
+        hls = new HlsLib({
+          enableWorker: true,
+          lowLatencyMode: false,
+          startFragPrefetch: false,
+          startLevel: -1,
+          // Adaptive for weak internet & potato phones: starts fast at 650 Kbps on 2G/3G/SaveData,
+          // caps resolution to actual player size on weak devices, and keeps RAM buffer lean!
+          abrEwmaDefaultEstimate: slowNet ? 650_000 : 2_400_000,
+          abrBandWidthFactor: slowNet ? 0.72 : 0.85,
+          abrBandWidthUpFactor: slowNet ? 0.55 : 0.7,
+          capLevelToPlayerSize: lowEnd || slowNet,
+          backBufferLength: lowEnd ? 12 : 25,
+          maxBufferLength: lowEnd ? 14 : slowNet ? 18 : 22,
+          maxMaxBufferLength: lowEnd ? 28 : 45,
+          maxBufferHole: 2.5,
+          nudgeOffset: 0.25,
+          nudgeMaxRetry: 12,
+          maxStarvationDelay: 2,
+          maxLoadingDelay: 2,
+          fragLoadingMaxRetry: 10,
+          fragLoadingRetryDelay: slowNet ? 250 : 400,
+          fragLoadingTimeOut: 45000,
+          manifestLoadingMaxRetry: 6,
+          manifestLoadingTimeOut: 18000,
+          levelLoadingMaxRetry: 6,
+          levelLoadingTimeOut: 18000,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(playableSrc);
+        hls.attachMedia(video);
+        hls.on(HlsLib.Events.MANIFEST_PARSED, (_evt, data) => {
+          if (disposed) return;
+          if (data.levels && data.levels.length > 1) {
+            const parsed = data.levels.map((lvl, index) => ({
+              index,
+              label:
+                lvl.name ||
+                (lvl.height ? `${lvl.height}p` : `L${index + 1}`),
+            }));
+            setHlsLevels(parsed);
+            const prefQ =
+              (selectedQuality && selectedQuality !== "auto"
+                ? selectedQuality
+                : localStorage.getItem("akari_preferred_quality")) || "auto";
+            const matchedLvl =
+              !slowNet && prefQ !== "auto"
+                ? parsed.find((l) => l.label.toLowerCase() === prefQ.toLowerCase())
+                : undefined;
+            if (matchedLvl && hls) {
+              hls.currentLevel = matchedLvl.index;
+              setSelectedHlsLevel(matchedLvl.index);
+              setActiveAbrLabel(matchedLvl.label);
+            } else {
+              setSelectedHlsLevel(-1);
+            }
+          }
+          tryApplyResume();
+          startPlay();
+        });
+        hls.on(HlsLib.Events.LEVEL_SWITCHED, (_evt, data) => {
+          const lvl = hls?.levels?.[data.level];
+          if (lvl) {
+            setActiveAbrLabel(
+              lvl.name || (lvl.height ? `${lvl.height}p` : null)
+            );
+          }
+        });
+        hls.on(HlsLib.Events.ERROR, (_evt, data) => {
+          if (!data.fatal) {
+            if (
+              data.details === HlsLib.ErrorDetails.BUFFER_STALLED_ERROR ||
+              data.details === HlsLib.ErrorDetails.BUFFER_NUDGE_ON_STALL ||
+              data.details === HlsLib.ErrorDetails.FRAG_LOAD_ERROR ||
+              data.details === HlsLib.ErrorDetails.FRAG_LOAD_TIMEOUT
+            ) {
+              if (hls && hls.autoLevelEnabled && hls.levels.length > 1) {
+                hls.nextLoadLevel = 0;
+              }
+            }
+            return;
+          }
+          if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR && networkRetries < 10) {
+            networkRetries += 1;
+            if (hls && hls.levels.length > 1) {
+              hls.nextLoadLevel = 0;
+            }
+            hls?.startLoad(video.currentTime > 0 ? video.currentTime : -1);
+          } else if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR) {
+            hls?.recoverMediaError();
+          } else {
+            hls?.destroy();
+            hls = null;
+            hlsRef.current = null;
+            video.src = playableSrc;
+            video.load();
+            startPlay();
+          }
+        });
       });
     } else {
       hlsRef.current = null;
@@ -605,6 +620,7 @@ export function CinemaPlayer({
     video.addEventListener("error", onError);
 
     return () => {
+      disposed = true;
       window.clearTimeout(softNudge);
       window.clearTimeout(stallWatchdog);
       clearWaitingRecovery();

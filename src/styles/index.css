@@ -181,6 +181,31 @@
   aspect-ratio: auto !important;
 }
 
+/* Zero-cost offscreen card rendering (60 FPS scrolling on low-end phones & older PCs) */
+.akari-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 190px 330px;
+  contain: layout style paint;
+}
+
+/* Adaptive low-end / slow-device performance mode — keeps identical palette & layout without GPU-heavy blur/filters */
+.perf-lite .backdrop-blur-sm,
+.perf-lite .backdrop-blur,
+.perf-lite .backdrop-blur-md {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.perf-lite .chibi-avatar {
+  filter: none !important;
+  box-shadow: 0 0 0 2px rgb(var(--c-canvas)) !important;
+  transition: none !important;
+}
+
+.perf-lite .group:hover img {
+  transform: none !important;
+}
+
 .akari-player-root:fullscreen .akari-player-stage video,
 .akari-player-root:-webkit-full-screen .akari-player-stage video,
 .akari-player-fs .akari-player-stage video {

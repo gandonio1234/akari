@@ -247,13 +247,15 @@ struct CustomStreamResponse {
     voiceover_name: Option<String>,
 }
 
-/// Aggregates AniLibria, AnimeVost, AnimeLib (30+ studios) and user JSON sources.
+/// Aggregates AniLibria, AnimeVost, AnimeON, AniTube, YummyAnime, AnimeLib and user JSON sources.
 pub struct ProviderRegistry {
     http: Client,
     config_path: PathBuf,
     builtin: Vec<Arc<dyn SourceProvider>>,
     custom: RwLock<Vec<Arc<dyn SourceProvider>>>,
     custom_configs: RwLock<Vec<CustomSourceConfig>>,
+    /// Short in-memory cache (5 min) so reopening an anime on slow networks is instantaneous.
+    vo_mem_cache: RwLock<HashMap<i64, (std::time::Instant, Vec<VoiceoverInfo>)>>,
 }
 
 impl ProviderRegistry {
@@ -276,6 +278,7 @@ impl ProviderRegistry {
             builtin,
             custom: RwLock::new(custom_providers),
             custom_configs: RwLock::new(configs),
+            vo_mem_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -353,11 +356,21 @@ impl ProviderRegistry {
         Ok(active_count)
     }
 
-    /// Queries all providers concurrently so multi-studio results load in ~1s.
+    /// Queries all providers concurrently so multi-studio results load fast even on poor networks.
     pub async fn get_all_voiceovers(
         &self,
         anime: &AnimeLookup,
     ) -> Result<Vec<VoiceoverInfo>, ProviderError> {
+        // Fast 5-minute RAM cache hit avoids waiting on 6 providers on repeat visits
+        {
+            let guard = self.vo_mem_cache.read().await;
+            if let Some((ts, cached)) = guard.get(&anime.anilist_id) {
+                if ts.elapsed() < Duration::from_secs(300) && !cached.is_empty() {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+
         let mut all_providers = self.builtin.clone();
         all_providers.extend(self.custom.read().await.iter().cloned());
 
@@ -365,13 +378,13 @@ impl ProviderRegistry {
             let lookup = anime.clone();
             async move {
                 let res = match tokio::time::timeout(
-                    Duration::from_millis(8500),
+                    Duration::from_millis(6200),
                     provider.get_voiceovers(&lookup),
                 )
                 .await
                 {
                     Ok(inner) => inner,
-                    Err(_) => Err(ProviderError::Network("Таймаут провайдера (8.5с)".into())),
+                    Err(_) => Err(ProviderError::Network("Таймаут провайдера (6.2с)".into())),
                 };
                 (provider.display_name().to_string(), res)
             }
@@ -480,6 +493,14 @@ impl ProviderRegistry {
                 .then_with(|| b.episode_count.cmp(&a.episode_count))
                 .then_with(|| a.name.cmp(&b.name))
         });
+
+        {
+            let mut guard = self.vo_mem_cache.write().await;
+            if guard.len() > 64 {
+                guard.retain(|_, (ts, _)| ts.elapsed() < Duration::from_secs(300));
+            }
+            guard.insert(anime.anilist_id, (std::time::Instant::now(), results.clone()));
+        }
 
         Ok(results)
     }

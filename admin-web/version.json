@@ -1,28 +1,28 @@
 {
-  "version": "5.5.0",
-  "tag": "v5.5.0",
-  "releaseName": "Akari v5.5.0 — Провайдер AnimeON UA (1080p HLS), Календарь онгоингов, Поиск по кадру, Любимые озвучки и Уровень профиля",
-  "publishedAt": "2026-12-30T12:06:00Z",
-  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.5.0",
-  "changelog": "• Встроен источник AnimeON UA (прямые 1080p HLS потоки через Ashdi без рекламы: FanVoxUA, Glass Moon, Inari, Amanogawa, 4UA, Далі буде, Рідний Голос и др. + офлайн-загрузка).\n• Интерактивный Календарь онгоингов по дням недели (Сегодня, Завтра, Пн–Вс) с точным временем выхода по вашему часовому поясу, таймером и фильтром «Из моих списков».\n• Поиск аниме по скриншоту / кадру (Trace.moe AI) прямо в строке поиска — загрузка файла, перетаскивание или вставка Ctrl+V, с определением серии и таймкода.\n• Любимые озвучки (★): закрепите любимые студии, и плеер будет поднимать их наверх и выбирать автоматически в каждом новом аниме.\n• Карточка статистики, уровень профиля и реальные достижения в окне профиля на основе вашей истории просмотра и списков.",
+  "version": "5.6.0",
+  "tag": "v5.6.0",
+  "releaseName": "Akari v5.6.0 — Турбо-оптимизация под слабые ПК/телефоны и плохой интернет + Сверхточный 2-проходный поиск по кадру",
+  "publishedAt": "2026-12-30T12:35:00Z",
+  "htmlUrl": "https://github.com/gandonio1234/akari/releases/tag/v5.6.0",
+  "changelog": "• Мгновенный запуск даже на слабых телефонах, старых ПК и плохом интернете (3G/2G): стартовый JS уменьшен на 31% (278 КБ), ленивая подгрузка hls.js (600 КБ только при запуске видео), мгновенный показ витрины из локального кэша (SWR), SQLite WAL+mmap кэш и 5-минутный RAM-кэш озвучек.\n• 60 FPS скролл без лагов: убран тяжёлый framer-motion layout с каждой карточки аниме (React.memo + CSS content-visibility: auto + decoding=async), плюс адаптивный Турбо-режим (Авто / Турбо / Полный) в меню тем — визуал сохранён 1-в-1.\n• Адаптивный HLS-плеер для слабого интернета и малого ОЗУ: автоматическое снижение стартового битрейта и размера буфера на 2G/3G/слабом железе, плавный откат качества без зависаний.\n• Сверхточный поиск аниме по кадру: автообрезка чёрных/белых рамок, двойной параллельный поиск (полный кадр + центр 16:9 для скриншотов из TikTok/Shorts), сжатие до ~80 КБ (быстро даже на 3G), поиск по видео-клипу (MP4/WebM с ползунком выбора кадра), поиск по прямой ссылке, русские названия и живое видео-превью найденной сцены.",
   "assets": {
     "android": {
       "name": "Akari-Android.apk",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.5.0/Akari-Android.apk",
-      "size": 23663637,
-      "sha256": "d6358c1e93e93acc440c563298b6915113c6e80a1e62b99de28c9e9a1cf525e6"
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.6.0/Akari-Android.apk",
+      "size": 23712561,
+      "sha256": "e6ddeae5970798b29a1d56e344542c71ae7900f78154bec3484146bf3f9227a1"
     },
     "windows": {
       "name": "Akari-Windows-x64.exe",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.5.0/Akari-Windows-x64.exe",
-      "size": 24014336,
-      "sha256": "2c7677931ff893484e5d92c5a5f0e29e3bf7cde3811a7c8afe86e1ba25ef5794"
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.6.0/Akari-Windows-x64.exe",
+      "size": 24089600,
+      "sha256": "242f6d281144dd2594daae0401cee715a0cd2815f3034e12f75fd45b780d0e8f"
     },
     "linux": {
       "name": "akari-linux-x86_64",
-      "url": "https://github.com/gandonio1234/akari/releases/download/v5.5.0/akari-linux-x86_64",
-      "size": 20040904,
-      "sha256": "407f52dd26e0ad53caa7d171a14c78e48f8be74327cec5250f85a516da335264"
+      "url": "https://github.com/gandonio1234/akari/releases/download/v5.6.0/akari-linux-x86_64",
+      "size": 20087176,
+      "sha256": "5f664c5061737ddddd4ae79675b8f2058f51fa2df1d0b24d2ce0d2c0ff00c99b"
     }
   }
 }
