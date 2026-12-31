@@ -346,3 +346,80 @@ button:hover .akari-cosmetic-pulse {
   width: 100% !important;
   height: 100% !important;
 }
+
+@keyframes akari-chibi-float {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(1deg);
+  }
+}
+
+@keyframes akari-chibi-think {
+  0%, 100% {
+    transform: translateY(0px) rotate(-3deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(3deg);
+  }
+}
+
+@keyframes akari-chibi-happy {
+  0%, 100% {
+    transform: translateY(0px) scale(1);
+  }
+  30% {
+    transform: translateY(-11px) scale(1.05, 0.96);
+  }
+  60% {
+    transform: translateY(-2px) scale(0.98, 1.03);
+  }
+}
+
+@keyframes akari-chibi-refuse {
+  0%, 100% {
+    transform: translateX(0px);
+  }
+  20% {
+    transform: translateX(-6px) rotate(-4deg);
+  }
+  45% {
+    transform: translateX(6px) rotate(4deg);
+  }
+  70% {
+    transform: translateX(-3px) rotate(-2deg);
+  }
+}
+
+.akari-chibi-idle {
+  animation: akari-chibi-float 3.8s ease-in-out infinite;
+}
+
+.akari-chibi-thinking {
+  animation: akari-chibi-think 1.1s ease-in-out infinite;
+}
+
+.akari-chibi-happy {
+  animation: akari-chibi-happy 0.65s ease-out 2;
+}
+
+.akari-chibi-refuse {
+  animation: akari-chibi-refuse 0.45s ease-in-out 1;
+}
+
+.perf-lite .akari-chibi-idle,
+.perf-lite .akari-chibi-thinking,
+.perf-lite .akari-chibi-happy,
+.perf-lite .akari-chibi-refuse {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .akari-chibi-idle,
+  .akari-chibi-thinking,
+  .akari-chibi-happy,
+  .akari-chibi-refuse {
+    animation: none !important;
+  }
+}

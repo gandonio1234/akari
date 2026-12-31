@@ -106,6 +106,7 @@ import {
   type PerfModeSetting,
 } from "./utils/perfMode";
 import { isTauriRuntime } from "./utils/runtime";
+import { loadChibiHidden, saveChibiHidden } from "./utils/chibiBrain";
 import { WebDownloadModal } from "./components/WebDownloadModal";
 import { useDebounce } from "./hooks/useDebounce";
 import {
@@ -171,6 +172,11 @@ const WatchTogetherView = lazy(() =>
 const ModerationView = lazy(() =>
   import("./components/ModerationView").then((m) => ({
     default: m.ModerationView,
+  }))
+);
+const ChibiCompanion = lazy(() =>
+  import("./components/ChibiCompanion").then((m) => ({
+    default: m.ChibiCompanion,
   }))
 );
 const ScheduleView = lazy(() =>
@@ -326,6 +332,7 @@ export function App() {
   const [sourcesOpen, setSourcesOpen] = useState<boolean>(false);
   const [updateOpen, setUpdateOpen] = useState<boolean>(false);
   const [webDownloadOpen, setWebDownloadOpen] = useState<boolean>(false);
+  const [chibiHidden, setChibiHidden] = useState<boolean>(() => loadChibiHidden());
   const [pwaInstallPrompt, setPwaInstallPrompt] = useState<{
     prompt: () => Promise<void>;
     userChoice: Promise<{ outcome: string }>;
@@ -1883,6 +1890,23 @@ export function App() {
                       </div>
                     </div>
                     <div className="mt-2 border-t border-line pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !chibiHidden;
+                          setChibiHidden(next);
+                          saveChibiHidden(next);
+                          setMobileMenuOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[11px] font-medium text-ink hover:bg-elevated"
+                      >
+                        <span>Чиби-помощник</span>
+                        <span className={chibiHidden ? "text-muted" : "text-accent"}>
+                          {chibiHidden ? "Скрыт" : "Показан"}
+                        </span>
+                      </button>
+                    </div>
+                    <div className="mt-2 border-t border-line pt-2">
                       <p className="mb-1.5 px-2 text-[10px] font-medium text-muted">
                         Скорость (слабый ПК / телефон)
                       </p>
@@ -2034,6 +2058,23 @@ export function App() {
                           </button>
                         ))}
                       </div>
+                    </div>
+                    <div className="mt-2 border-t border-line pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !chibiHidden;
+                          setChibiHidden(next);
+                          saveChibiHidden(next);
+                          setThemeMenuOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[11px] font-medium text-ink hover:bg-elevated"
+                      >
+                        <span>Чиби-помощник</span>
+                        <span className={chibiHidden ? "text-muted" : "text-accent"}>
+                          {chibiHidden ? "Скрыт" : "Показан"}
+                        </span>
+                      </button>
                     </div>
                   </div>
                 )}
@@ -2910,6 +2951,25 @@ export function App() {
             <SourcesModal
               onClose={() => setSourcesOpen(false)}
               onSaved={(msg) => notify(msg, "info")}
+            />
+          </Suspense>
+        )}
+
+        {!chibiHidden && activeTab !== "rooms" && activeTab !== "moderation" && (
+          <Suspense fallback={null}>
+            <ChibiCompanion
+              lang={lang}
+              includeAdult={Boolean(filter.includeAdult)}
+              onHide={() => {
+                setChibiHidden(true);
+                saveChibiHidden(true);
+              }}
+              onOpenAnime={(animeId) => setSelectedAnime({ id: animeId })}
+              onOpenSection={(section) => {
+                setSelectedAnime(null);
+                setActiveTab(section);
+              }}
+              onNotify={notify}
             />
           </Suspense>
         )}
