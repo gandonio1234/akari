@@ -21,8 +21,8 @@
     "linux": {
       "name": "akari-linux-x86_64",
       "url": "https://github.com/gandonio1234/akari/releases/download/v6.0.0/akari-linux-x86_64",
-      "size": 21049384,
-      "sha256": "0f6cd80456ba3c7c0cbc928599a4bfb4bf1612da0083599e704f88311f8f1216"
+      "size": 21049512,
+      "sha256": "850c3464101db4b821e0e391356eff071ee63bf6ecb58a939618dcd17b752fcd"
     }
   }
 }

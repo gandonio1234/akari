@@ -148,7 +148,7 @@ GitHub Actions собирает файл `Akari-iOS-Unsigned.ipa` на `macos-15
 | --- | --- |
 | `Akari-Android.apk` | `f4f723a8b9dad9fb61ad546a4d3c57e6023413b34ec9cb084d47b10227a09076` |
 | `Akari-Windows-x64.exe` | `2d0d022ace1527676e9c8669e8805960e9830056f48867b22523031ddd70a47b` |
-| `akari-linux-x86_64` | `0f6cd80456ba3c7c0cbc928599a4bfb4bf1612da0083599e704f88311f8f1216` |
+| `akari-linux-x86_64` | `850c3464101db4b821e0e391356eff071ee63bf6ecb58a939618dcd17b752fcd` |
 
 ---
 
