@@ -5,9 +5,19 @@ description = "Akari — ad-free cross-platform anime catalog & cinema player (R
 authors = ["Akari Contributors"]
 edition = "2021"
 
+default-run = "anime-launcher"
+
 [lib]
 name = "anime_launcher_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "anime-launcher"
+path = "src/main.rs"
+
+[[bin]]
+name = "akari-web"
+path = "src/bin/akari_web.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

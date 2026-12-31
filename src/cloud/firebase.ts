@@ -120,6 +120,14 @@ export function getCloudHandle(): AkariCloudHandle | null {
 }
 
 export function detectPlatform(): "android" | "windows" | "linux" | "web" {
+  // Always report "web" when running in a browser (outside native Tauri shell)
+  // so ModerationView clearly labels browser users as "Через браузер".
+  if (
+    typeof window !== "undefined" &&
+    !(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+  ) {
+    return "web";
+  }
   const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
   if (
     ua.includes("android") ||

@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Скачать Akari — выбор системы</title>
+    <meta
+      name="description"
+      content="Выберите систему для загрузки лаунчера Akari: Android APK, Windows x64, Linux x86-64, iPhone / iPad (iOS) или откройте веб-версию прямо в браузере."
+    />
+    <link rel="icon" type="image/png" href="/avatars/icon-classic.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --canvas: #0a0c12;
+        --surface: #121621;
+        --elevated: #181d2b;
+        --line: #22293a;
+        --ink: #f2f4f8;
+        --muted: #94a0b8;
+        --accent: #eeac48;
+        --accent-hover: #f6bc63;
+        --accent-ink: #11131a;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--canvas);
+        color: var(--ink);
+        font-family: "Fira Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        line-height: 1.55;
+        -webkit-font-smoothing: antialiased;
+      }
+      a { color: inherit; }
+      a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .container { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+      .topbar { border-bottom: 1px solid var(--line); }
+      .topbar-inner { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
+      .brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 800; font-size: 18px; }
+      .brand img { width: 30px; height: 30px; border-radius: 7px; }
+      .nav-links { display: flex; align-items: center; gap: 20px; font-size: 14px; color: var(--muted); }
+      .nav-links a { text-decoration: none; }
+      .nav-links a:hover { color: var(--ink); }
+      main { padding: 48px 0 72px; }
+      h1 { font-size: clamp(28px, 4vw, 40px); line-height: 1.15; letter-spacing: -0.025em; margin: 0 0 12px; }
+      .lead { color: var(--muted); max-width: 64ch; margin: 0 0 28px; font-size: 16px; }
+      .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+      .card {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 18px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 22px;
+      }
+      .card.recommended { border-color: var(--accent); background: #161822; }
+      .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      .card h2 { margin: 0; font-size: 20px; font-weight: 700; }
+      .tag {
+        font-size: 12px;
+        font-weight: 700;
+        padding: 3px 9px;
+        border-radius: 6px;
+        background: var(--accent);
+        color: var(--accent-ink);
+      }
+      .desc { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
+      .meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; word-break: break-word; margin-top: 8px; }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 14px;
+        border-radius: 8px;
+        padding: 11px 16px;
+        background: var(--accent);
+        color: var(--accent-ink);
+        transition: background 0.15s;
+      }
+      .btn:hover { background: var(--accent-hover); }
+      .btn-secondary {
+        background: var(--elevated);
+        color: var(--ink);
+        border: 1px solid var(--line);
+      }
+      .btn-secondary:hover { border-color: var(--accent); background: var(--elevated); }
+      .web-bar {
+        margin-top: 24px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 20px 22px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .web-bar p { margin: 4px 0 0; font-size: 14px; color: var(--muted); }
+      .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+      .steps { margin-top: 36px; border-top: 1px solid var(--line); padding-top: 28px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+      .steps h3 { margin: 0 0 8px; font-size: 15px; }
+      .steps ol { margin: 0; padding-left: 18px; color: var(--muted); font-size: 14px; }
+      .steps li { margin-bottom: 4px; }
+      footer { border-top: 1px solid var(--line); padding: 24px 0; color: var(--muted); font-size: 13px; }
+      footer .row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+      @media (max-width: 720px) {
+        .grid, .steps { grid-template-columns: 1fr; }
+        .nav-links a.hide-sm { display: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="/">
+          <img src="/avatars/icon-classic.png" alt="Логотип Akari" width="30" height="30" />
+          <span>Akari</span>
+        </a>
+        <nav class="nav-links" aria-label="Навигация">
+          <a href="/app/">Открыть в браузере</a>
+          <a class="hide-sm" href="/">О проекте</a>
+          <a href="https://github.com/gandonio1234/akari" target="_blank" rel="noreferrer">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container">
+      <h1>На какую систему скачать Akari?</h1>
+      <p class="lead" id="verLead">
+        Выберите устройство — лаунчер бесплатный, без рекламы и синхронизируется с сайтом через один аккаунт.
+      </p>
+
+      <div class="grid" id="osGrid">
+        <article class="card" data-os="android">
+          <div>
+            <div class="card-head">
+              <h2>Android</h2>
+              <span class="tag" hidden>Ваша система</span>
+            </div>
+            <p class="desc">Отдельный APK для телефонов и планшетов Android 7.0+ (arm64-v8a).</p>
+            <div class="meta" id="metaAndroid">Akari-Android.apk</div>
+          </div>
+          <a class="btn" id="btnAndroid" href="https://github.com/gandonio1234/akari/releases/latest">Скачать APK</a>
+        </article>
+
+        <article class="card" data-os="windows">
+          <div>
+            <div class="card-head">
+              <h2>Windows x64</h2>
+              <span class="tag" hidden>Ваша система</span>
+            </div>
+            <p class="desc">Портативный файл для Windows 10 и 11. Работает с Discord-статусом и треем.</p>
+            <div class="meta" id="metaWindows">Akari-Windows-x64.exe</div>
+          </div>
+          <a class="btn" id="btnWindows" href="https://github.com/gandonio1234/akari/releases/latest">Скачать для Windows</a>
+        </article>
+
+        <article class="card" data-os="linux">
+          <div>
+            <div class="card-head">
+              <h2>Linux x86-64</h2>
+              <span class="tag" hidden>Ваша система</span>
+            </div>
+            <p class="desc">Исполняемый бинарник для Arch, Garuda, Ubuntu, Fedora и Hyprland/Wayland.</p>
+            <div class="meta" id="metaLinux">akari-linux-x86_64</div>
+          </div>
+          <a class="btn" id="btnLinux" href="https://github.com/gandonio1234/akari/releases/latest">Скачать для Linux</a>
+        </article>
+
+        <article class="card" data-os="ios">
+          <div>
+            <div class="card-head">
+              <h2>iPhone / iPad (iOS)</h2>
+              <span class="tag" hidden>Ваша система</span>
+            </div>
+            <p class="desc">Откройте сайт в Safari и нажмите «На экран Домой», либо скачайте unsigned .ipa для AltStore / SideStore.</p>
+            <div class="meta">PWA (5 сек) или Akari-iOS-Unsigned.ipa</div>
+          </div>
+          <div class="actions">
+            <a class="btn" href="/app/">Открыть веб-версию</a>
+            <a class="btn btn-secondary" href="https://github.com/gandonio1234/akari/releases/latest" target="_blank" rel="noreferrer">.ipa на GitHub</a>
+          </div>
+        </article>
+      </div>
+
+      <section class="web-bar">
+        <div>
+          <strong>Не хотите ничего устанавливать?</strong>
+          <p>Запустите полный Akari (аниме, манга, фильмы, сериалы, мультфильмы и комнаты «Вместе») прямо в браузере — прогресс сохранится в том же аккаунте.</p>
+        </div>
+        <div class="actions">
+          <a class="btn" href="/app/">Открыть в браузере</a>
+          <a class="btn btn-secondary" id="githubAllBtn" href="https://github.com/gandonio1234/akari/releases/latest" target="_blank" rel="noreferrer">Все релизы GitHub</a>
+        </div>
+      </section>
+
+      <section class="steps">
+        <div>
+          <h3>Android и Windows</h3>
+          <ol>
+            <li>Скачайте файл для своей системы и откройте его.</li>
+            <li>На Android разрешите установку из браузера или проводника.</li>
+            <li>На Windows при первом окне SmartScreen нажмите «Подробнее», затем «Выполнить в любом случае».</li>
+          </ol>
+        </div>
+        <div>
+          <h3>Linux x86-64</h3>
+          <ol>
+            <li>Выдайте права: <code>chmod +x akari-linux-x86_64</code></li>
+            <li>Запустите: <code>./akari-linux-x86_64</code></li>
+            <li>Для проверки подлинности сравните <code>sha256sum</code> со значением под карточкой.</li>
+          </ol>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container row">
+        <span>Akari — открытый проект на Rust, WebAssembly и React.</span>
+        <a href="https://github.com/gandonio1234/akari" target="_blank" rel="noreferrer">github.com/gandonio1234/akari</a>
+      </div>
+    </footer>
+
+    <script>
+      (function () {
+        var ua = navigator.userAgent.toLowerCase();
+        var os = /iphone|ipad|ipod/.test(ua)
+          ? "ios"
+          : ua.includes("android")
+            ? "android"
+            : ua.includes("windows")
+              ? "windows"
+              : ua.includes("linux")
+                ? "linux"
+                : "";
+        var grid = document.getElementById("osGrid");
+        if (os && grid) {
+          var card = grid.querySelector('[data-os="' + os + '"]');
+          if (card) {
+            card.classList.add("recommended");
+            var tag = card.querySelector(".tag");
+            if (tag) tag.hidden = false;
+            grid.prepend(card);
+          }
+        }
+        function fmtSize(b) {
+          return b ? (b / (1024 * 1024)).toFixed(1) + " МБ" : "";
+        }
+        fetch("/version.json")
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (d) {
+            if (!d) return;
+            var lead = document.getElementById("verLead");
+            if (lead) lead.textContent = "Актуальная версия v" + d.version + ". Выберите устройство — всё бесплатно, без рекламы и с общей синхронизацией через аккаунт.";
+            var gh = document.getElementById("githubAllBtn");
+            if (gh && d.htmlUrl) gh.href = d.htmlUrl;
+            var map = [
+              ["android", "btnAndroid", "metaAndroid"],
+              ["windows", "btnWindows", "metaWindows"],
+              ["linux", "btnLinux", "metaLinux"]
+            ];
+            map.forEach(function (row) {
+              var a = d.assets && d.assets[row[0]];
+              if (!a) return;
+              var btn = document.getElementById(row[1]);
+              var meta = document.getElementById(row[2]);
+              if (btn && a.url) btn.href = a.url;
+              if (meta) {
+                meta.textContent = a.name + " · " + fmtSize(a.size) + (a.sha256 ? " · SHA-256: " + a.sha256.slice(0, 16) + "…" : "");
+              }
+            });
+          })
+          .catch(function () {});
+      })();
+    </script>
+  </body>
+</html>

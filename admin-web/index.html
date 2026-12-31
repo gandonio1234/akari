@@ -522,8 +522,9 @@
           <span>Akari</span>
         </a>
         <nav class="nav-links" aria-label="Навигация">
+          <a href="/app/">Открыть в браузере</a>
           <a href="#preview">Интерфейс</a>
-          <a href="#downloads">Скачать</a>
+          <a href="/download.html">Скачать</a>
           <a href="#faq">Частые вопросы</a>
           <a href="https://github.com/gandonio1234/akari" target="_blank" rel="noreferrer">GitHub</a>
         </nav>
@@ -542,24 +543,24 @@
               Бесплатно на Android, iPhone (iOS), Windows и Linux.
             </p>
             <div class="cta-group">
-              <a class="btn-primary" id="primaryDownloadBtn" href="https://github.com/gandonio1234/akari/releases/latest">
-                Скачать Akari
+              <a class="btn-primary" href="/app/">
+                Открыть в браузере
               </a>
               <a
                 class="btn-secondary"
-                href="https://github.com/gandonio1234/akari/releases/latest"
-                target="_blank"
-                rel="noreferrer"
+                id="primaryDownloadBtn"
+                href="/download.html"
               >
-                Все файлы и SHA-256
+                Скачать лаунчер
               </a>
             </div>
             <div class="platform-row" id="otherPlatforms">
-              <span>Другие системы:</span>
-              <a id="altAndroid" href="#downloads">Android APK</a>
+              <span>Системы:</span>
+              <a id="altAndroid" href="/download.html">Android APK</a>
               <a id="altIos" href="/app/">iPhone (iOS)</a>
-              <a id="altWindows" href="#downloads">Windows x64</a>
-              <a id="altLinux" href="#downloads">Linux x86_64</a>
+              <a id="altWindows" href="/download.html">Windows x64</a>
+              <a id="altLinux" href="/download.html">Linux x86_64</a>
+              <a href="https://github.com/gandonio1234/akari" target="_blank" rel="noreferrer">GitHub</a>
             </div>
           </div>
 
@@ -766,8 +767,8 @@
 
         var primaryBtn = document.getElementById("primaryDownloadBtn");
         if (primaryBtn) {
-          primaryBtn.textContent = labels[detected];
-          if (detected === "ios") primaryBtn.href = "/app/";
+          primaryBtn.textContent = "Скачать лаунчер (выбор ОС)";
+          primaryBtn.href = "/download.html";
         }
 
         function fmtMb(bytes) {
@@ -808,9 +809,8 @@
 
             var chosen = a[detected];
             if (chosen && chosen.url && primaryBtn) {
-              primaryBtn.href = chosen.url;
-              primaryBtn.textContent =
-                labels[detected] + " (" + fmtMb(chosen.size) + ")";
+              primaryBtn.textContent = "Скачать лаунчер (v" + (data.version || "6.0.0") + ")";
+              primaryBtn.href = "/download.html";
             }
           })
           .catch(function () {});

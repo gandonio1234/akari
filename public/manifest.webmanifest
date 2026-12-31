@@ -1,0 +1,19 @@
+{
+  "name": "Akari — Аниме, манга, кино и мультфильмы",
+  "short_name": "Akari",
+  "description": "Бесплатный веб-лаунчер аниме, манги, фильмов, сериалов и мультфильмов без рекламы (Rust + WASM + React).",
+  "start_url": "/app/",
+  "scope": "/app/",
+  "display": "standalone",
+  "background_color": "#0a0c12",
+  "theme_color": "#0a0c12",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/avatars/icon-classic.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -104,6 +104,8 @@ import {
   probeRenderEnvLiteHint,
   type PerfModeSetting,
 } from "./utils/perfMode";
+import { isTauriRuntime } from "./utils/runtime";
+import { WebDownloadModal } from "./components/WebDownloadModal";
 import { useDebounce } from "./hooks/useDebounce";
 import {
   DICTIONARIES,
@@ -298,7 +300,9 @@ export function App() {
   } | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState<boolean>(false);
   const [updateOpen, setUpdateOpen] = useState<boolean>(false);
+  const [webDownloadOpen, setWebDownloadOpen] = useState<boolean>(false);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(false);
+  const isTauriApp = isTauriRuntime();
   const [profileOpen, setProfileOpen] = useState<boolean>(false);
   const [discordOpen, setDiscordOpen] = useState<boolean>(false);
   const [frameSearchOpen, setFrameSearchOpen] = useState<boolean>(false);
@@ -371,7 +375,7 @@ export function App() {
   // Native OS window dragging for Hyprland/Wayland, X11, and Windows (safe on interactive controls)
   const handleWindowDragMouseDown = useCallback(
     (e: ReactMouseEvent<HTMLElement>) => {
-      if (isMobileUa || e.button !== 0) return;
+      if (!isTauriApp || isMobileUa || e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       if (
         target?.closest(
@@ -386,7 +390,7 @@ export function App() {
         void getCurrentWindow().startDragging().catch(() => {});
       }
     },
-    [isMobileUa]
+    [isTauriApp, isMobileUa]
   );
 
   // Apply theme CSS token set immediately
@@ -678,6 +682,7 @@ export function App() {
         setFrameSearchOpen(false);
         setDiscordOpen(false);
         setUpdateOpen(false);
+        setWebDownloadOpen(false);
         setProfileOpen(false);
         setSourcesOpen(false);
         setAuthModalOpen(false);
@@ -1240,41 +1245,64 @@ export function App() {
             })}
           </div>
 
-          {/* Bottom Discord Studio + Update + Online/Offline switch */}
-          <button
-            type="button"
-            onClick={() => setDiscordOpen(true)}
-            className={`mt-2 flex items-center justify-start gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
-              discordConfig?.enabled
-                ? "border-accent/50 bg-accent/10 text-accent"
-                : "border-line bg-canvas/60 text-muted hover:border-accent/50 hover:text-ink"
-            }`}
-          >
-            <Gamepad2 size={15} className="shrink-0" />
-            <span className="truncate">Discord Статус</span>
-          </button>
+          {/* Bottom Download/Discord + Update + Online/Offline switch */}
+          {isTauriApp ? (
+            <button
+              type="button"
+              onClick={() => setDiscordOpen(true)}
+              className={`mt-2 flex items-center justify-start gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+                discordConfig?.enabled
+                  ? "border-accent/50 bg-accent/10 text-accent"
+                  : "border-line bg-canvas/60 text-muted hover:border-accent/50 hover:text-ink"
+              }`}
+            >
+              <Gamepad2 size={15} className="shrink-0" />
+              <span className="truncate">Discord Статус</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setWebDownloadOpen(true)}
+              className="mt-2 flex items-center justify-start gap-2 rounded-lg border border-accent/60 bg-accent/10 px-2.5 py-2 text-xs font-semibold text-accent transition-colors hover:bg-accent/20"
+            >
+              <ArrowDownToLine size={15} className="shrink-0" />
+              <span className="truncate">Скачать лаунчер</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => setUpdateOpen(true)}
-            className={`mt-2 flex items-center justify-start gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
-              availableUpdate
-                ? "border-accent bg-accent/15 text-accent"
-                : "border-line bg-canvas/60 text-muted hover:border-accent/50 hover:text-ink"
-            }`}
-          >
-            <span className="relative shrink-0">
-              <ArrowDownToLine size={15} className={availableUpdate ? "text-accent" : ""} />
-              {availableUpdate && (
-                <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-accent" />
-              )}
-            </span>
-            <span className="truncate">
-              {availableUpdate
-                ? `Обновить v${availableUpdate.latestVersion}`
-                : "Обновления"}
-            </span>
-          </button>
+          {isTauriApp ? (
+            <button
+              type="button"
+              onClick={() => setUpdateOpen(true)}
+              className={`mt-2 flex items-center justify-start gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+                availableUpdate
+                  ? "border-accent bg-accent/15 text-accent"
+                  : "border-line bg-canvas/60 text-muted hover:border-accent/50 hover:text-ink"
+              }`}
+            >
+              <span className="relative shrink-0">
+                <ArrowDownToLine size={15} className={availableUpdate ? "text-accent" : ""} />
+                {availableUpdate && (
+                  <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-accent" />
+                )}
+              </span>
+              <span className="truncate">
+                {availableUpdate
+                  ? `Обновить v${availableUpdate.latestVersion}`
+                  : "Обновления"}
+              </span>
+            </button>
+          ) : (
+            <a
+              href="https://github.com/gandonio1234/akari"
+              target="_blank"
+              rel="noreferrer"
+              className="mt-2 flex items-center justify-start gap-2 rounded-lg border border-line bg-canvas/60 px-2.5 py-2 text-xs font-medium text-muted transition-colors hover:border-accent/50 hover:text-ink"
+            >
+              <Globe size={15} className="shrink-0" />
+              <span className="truncate">GitHub · Rust Web</span>
+            </a>
+          )}
 
           <button
             type="button"
@@ -1962,8 +1990,20 @@ export function App() {
                 </button>
               )}
 
+              {!isTauriApp && (
+                <button
+                  type="button"
+                  onClick={() => setWebDownloadOpen(true)}
+                  title="Скачать лаунчер (Android, Windows, Linux, iOS)"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent/50 bg-accent/10 px-2.5 py-1.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/20 lg:hidden"
+                >
+                  <ArrowDownToLine size={13} />
+                  <span className="hidden sm:inline">Скачать</span>
+                </button>
+              )}
+
               {/* Desktop Window Controls (Minimize / Maximize / Close) */}
-              {!isMobileUa && (
+              {isTauriApp && !isMobileUa && (
                 <div className="ml-1 hidden items-center gap-0.5 border-l border-line pl-1.5 md:flex">
                   <button
                     type="button"
@@ -2644,6 +2684,12 @@ export function App() {
             </Suspense>
           </div>
         )}
+
+        <WebDownloadModal
+          open={webDownloadOpen}
+          onClose={() => setWebDownloadOpen(false)}
+          onNotify={notify}
+        />
 
         {updateOpen && (
           <Suspense fallback={null}>

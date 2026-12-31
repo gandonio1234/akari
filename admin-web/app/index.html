@@ -1,221 +1,24 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <title>Akari — Аниме на iPhone без рекламы</title>
-    <meta
-      name="description"
-      content="Akari iOS Web-приложение: аниме в 1080p Full HD без рекламы, AniSkip пропуск опенинга, расписание онгоингов и стрик просмотра."
-    />
-    <meta name="theme-color" content="#0a0c12" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="Akari" />
-    <link rel="manifest" href="/app/manifest.webmanifest" />
+    <meta name="theme-color" content="#0A0915" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/avatars/icon-classic.png" />
-    <link rel="icon" type="image/png" href="/avatars/icon-classic.png" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;500;600;700;800&display=swap"
-      rel="stylesheet"
-    />
-    <link rel="stylesheet" href="/app/app.css" />
+    <link rel="icon" type="image/svg+xml" href="./akari-icon.svg" />
+    <title>Akari — Аниме, манга, кино и мультфильмы</title>
+    <script type="module" crossorigin src="/app/assets/index-DyAVfNVW.js"></script>
+    <link rel="modulepreload" crossorigin href="/app/assets/motion-BGfW49tq.js">
+    <link rel="modulepreload" crossorigin href="/app/assets/icons-ZjSbdd7A.js">
+    <link rel="modulepreload" crossorigin href="/app/assets/firebase-D8Cvmy2G.js">
+    <link rel="stylesheet" crossorigin href="/app/assets/index-BuY5WQad.css">
   </head>
-  <body>
-    <header class="ios-header">
-      <div class="ios-header-inner">
-        <a href="/app/" class="brand" aria-label="Akari Главная">
-          <img src="/avatars/icon-classic.png" alt="" width="28" height="28" />
-          <span>Akari</span>
-          <span class="ios-pill">iOS</span>
-        </a>
-        <div class="header-actions">
-          <button type="button" id="streakBadge" class="streak-pill" hidden title="Серия дней просмотра">
-            Стрик <span id="streakCount">0</span>
-          </button>
-          <button type="button" id="installBtn" class="install-pill" hidden>
-            На экран Домой
-          </button>
-        </div>
-      </div>
-    </header>
-
-    <main id="appMain" class="ios-main">
-      <!-- HOME TAB -->
-      <section id="tabHome" class="tab-view active">
-        <div id="iosInstallBanner" class="install-banner" hidden>
-          <div>
-            <strong>Установи Akari на iPhone за 5 сек</strong>
-            <p>Нажми «Поделиться» (квадрат со стрелкой) в Safari → «На экран Домой». Будет как обычное приложение без адресной строки.</p>
-          </div>
-          <button type="button" id="dismissInstallBanner" aria-label="Скрыть">✕</button>
-        </div>
-
-        <div id="continueBlock" class="section-block" hidden>
-          <div class="section-head">
-            <h2>Продолжить просмотр</h2>
-          </div>
-          <div id="continueRow" class="continue-row"></div>
-        </div>
-
-        <div class="section-block">
-          <div class="section-head">
-            <h2>Свежие серии (1080p)</h2>
-            <span class="muted-tag">AniLibria · Без рекламы</span>
-          </div>
-          <div id="latestGrid" class="anime-grid">
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-          </div>
-        </div>
-
-        <div class="section-block">
-          <div class="section-head">
-            <h2>Популярное сейчас</h2>
-            <span class="muted-tag">AniList</span>
-          </div>
-          <div id="trendingGrid" class="anime-grid">
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- SEARCH TAB -->
-      <section id="tabSearch" class="tab-view">
-        <form id="searchForm" class="search-bar">
-          <input
-            type="search"
-            id="searchInput"
-            placeholder="Поиск аниме (Фрирен, Гуль, Наруто...)"
-            autocomplete="off"
-          />
-          <button type="submit">Найти</button>
-        </form>
-        <div id="searchStatus" class="status-note">Введите название на русском или английском</div>
-        <div id="searchGrid" class="anime-grid"></div>
-      </section>
-
-      <!-- SCHEDULE TAB -->
-      <section id="tabSchedule" class="tab-view">
-        <div class="section-head">
-          <h2>Расписание онгоингов</h2>
-          <span class="muted-tag">Ближайшие 7 дней</span>
-        </div>
-        <div id="scheduleList" class="schedule-list">
-          <div class="status-note">Загружаем календарь выхода серий…</div>
-        </div>
-      </section>
-
-      <!-- LISTS & STREAK TAB -->
-      <section id="tabLists" class="tab-view">
-        <div class="streak-card">
-          <div class="streak-card-top">
-            <div>
-              <h2 id="profileStreakTitle">Серия дней: старт сегодня</h2>
-              <p id="profileStreakSub" class="muted-text">Посмотри 1 серию, чтобы запустить стрик</p>
-            </div>
-          </div>
-          <div id="weekStrip" class="week-strip"></div>
-        </div>
-
-        <div class="section-block">
-          <div class="section-head">
-            <h2>Избранное</h2>
-            <span id="favCount" class="muted-tag">0</span>
-          </div>
-          <div id="favoritesGrid" class="anime-grid"></div>
-          <p id="favEmpty" class="status-note">Нажмите ★ внутри любого аниме, чтобы добавить в избранное.</p>
-        </div>
-
-        <div class="ios-ipa-note">
-          <h3>Нужен нативный .ipa (AltStore / SideStore)?</h3>
-          <p>
-            Для продвинутых пользователей iOS на GitHub собирается установочный файл <code>Akari-iOS-Unsigned.ipa</code>.
-          </p>
-          <a href="https://github.com/gandonio1234/akari/releases/latest" target="_blank" rel="noreferrer" class="ipa-link">
-            Открыть GitHub Releases →
-          </a>
-        </div>
-      </section>
-    </main>
-
-    <!-- DETAIL + PLAYER SHEET -->
-    <div id="detailModal" class="detail-sheet" hidden>
-      <div class="detail-header">
-        <button type="button" id="closeDetailBtn" class="back-btn">← Назад</button>
-        <span id="detailHeaderTitle" class="detail-header-title"></span>
-        <button type="button" id="favToggleBtn" class="fav-btn" aria-label="В избранное">☆</button>
-      </div>
-
-      <div class="detail-body">
-        <div id="playerWrap" class="player-wrap" hidden>
-          <video id="iosVideo" playsinline controls preload="metadata"></video>
-          <button type="button" id="skipOpBtn" class="skip-op-btn" hidden>
-            Пропустить опенинг (AniSkip)
-          </button>
-        </div>
-
-        <div class="player-controls-row" id="playerMetaRow" hidden>
-          <div class="quality-group" id="qualityGroup"></div>
-          <label class="autoskip-toggle">
-            <input type="checkbox" id="autoSkipCheck" />
-            <span>Авто-AniSkip</span>
-          </label>
-        </div>
-
-        <div class="detail-hero">
-          <img id="detailPoster" class="detail-poster" alt="" />
-          <div class="detail-info">
-            <h1 id="detailTitle"></h1>
-            <p id="detailSub" class="detail-sub"></p>
-            <div id="detailMeta" class="detail-meta"></div>
-          </div>
-        </div>
-
-        <p id="detailDesc" class="detail-desc"></p>
-
-        <div class="episodes-block">
-          <div class="section-head">
-            <h3>Серии (1080p Full HD)</h3>
-            <span id="epSourceNote" class="muted-tag">Поиск озвучки…</span>
-          </div>
-          <div id="episodesGrid" class="episodes-grid"></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- iOS BOTTOM TAB BAR -->
-    <nav class="ios-tabbar" aria-label="Навигация">
-      <button type="button" class="tab-btn active" data-tab="Home">
-        <span class="tab-ico">⌂</span>
-        <span>Главная</span>
-      </button>
-      <button type="button" class="tab-btn" data-tab="Search">
-        <span class="tab-ico">⌕</span>
-        <span>Поиск</span>
-      </button>
-      <button type="button" class="tab-btn" data-tab="Schedule">
-        <span class="tab-ico">◷</span>
-        <span>Онгоинги</span>
-      </button>
-      <button type="button" class="tab-btn" data-tab="Lists">
-        <span class="tab-ico">★</span>
-        <span>Списки</span>
-      </button>
-    </nav>
-
-    <div id="toast" class="toast" hidden></div>
-
-    <script src="/app/app.js" defer></script>
+  <body class="bg-canvas text-ink antialiased selection:bg-gold/30 selection:text-ink">
+    <div id="root"></div>
   </body>
 </html>

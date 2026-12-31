@@ -299,7 +299,7 @@ export function AuthGateScreen({
         )}
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center">
-          <img src="/akari-icon.svg" alt="Akari" className="mb-3 h-14 w-14" />
+          <img src="./akari-icon.svg" alt="Akari" className="mb-3 h-14 w-14" />
           <h1 className="text-2xl font-bold tracking-tight text-ink">Akari</h1>
           <p className="mt-1 text-xs text-muted">
             Аниме, манга, кино и совместный просмотр с друзьями — без рекламы
@@ -676,9 +676,19 @@ export function AuthGateScreen({
           <p className="inline-flex items-center justify-center gap-1.5">
             <ShieldCheck size={13} className="text-accent" />
             <span>
-              Защита Firebase Auth + Firestore Rules · Синхронизация ПК и Android
+              Защита Firebase Auth + Firestore Rules · Синхронизация сайта, ПК и Android
             </span>
           </p>
+          {typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window) && (
+            <p>
+              <a
+                href="/download.html"
+                className="text-[11px] font-medium text-accent hover:underline"
+              >
+                Скачать лаунчер (Android, Windows, Linux, iOS)
+              </a>
+            </p>
+          )}
 
           {!cloudReady && (
             <div>

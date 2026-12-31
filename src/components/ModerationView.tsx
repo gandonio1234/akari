@@ -168,7 +168,16 @@ function platformIcon(platform: string) {
   if (platform === "android") return <Smartphone size={13} className="text-emerald-400" />;
   if (platform === "windows") return <Monitor size={13} className="text-sky-400" />;
   if (platform === "linux") return <Monitor size={13} className="text-accent" />;
+  if (platform === "web") return <Globe size={13} className="text-amber-300" />;
   return <Globe size={13} className="text-muted" />;
+}
+
+function platformLabel(platform: string): string {
+  if (platform === "android") return "Android";
+  if (platform === "windows") return "Windows";
+  if (platform === "linux") return "Linux";
+  if (platform === "web") return "Через браузер";
+  return platform || "Неизвестно";
 }
 
 function formatRelTime(ts: number): string {
@@ -233,7 +242,7 @@ export function ModerationView({
 
   // Search, filter & pagination states
   const [installQuery, setInstallQuery] = useState("");
-  const [installPlatform, setInstallPlatform] = useState<"all" | "android" | "windows" | "linux">("all");
+  const [installPlatform, setInstallPlatform] = useState<"all" | "android" | "windows" | "linux" | "web">("all");
   const [onlyOutdated, setOnlyOutdated] = useState(false);
   const [groupInstallsByUser, setGroupInstallsByUser] = useState(false);
   const [installsLimit, setInstallsLimit] = useState(PAGE_SIZE);
@@ -365,6 +374,7 @@ export function ModerationView({
     const androidCount = installs.filter((i) => i.platform === "android").length;
     const windowsCount = installs.filter((i) => i.platform === "windows").length;
     const linuxCount = installs.filter((i) => i.platform === "linux").length;
+    const webCount = installs.filter((i) => i.platform === "web").length;
     const staleCount = installs.filter((i) => i.lastSeenAt < now - 30 * 86_400_000).length;
     const openReports = reports.filter((r) => r.status === "open").length;
     const hiddenReviews = reviews.filter((r) => r.hidden).length;
@@ -396,6 +406,7 @@ export function ModerationView({
       androidCount,
       windowsCount,
       linuxCount,
+      webCount,
       desktopCount: windowsCount + linuxCount,
       staleCount,
       openReports,
@@ -875,6 +886,7 @@ export function ModerationView({
           android: stats.androidCount,
           windows: stats.windowsCount,
           linux: stats.linuxCount,
+          web: stats.webCount,
         },
         versions: Object.fromEntries(versionBreakdown),
         totalReviews: reviews.length,
@@ -928,7 +940,7 @@ export function ModerationView({
     const outdatedCount = installs.filter((i) => i.appVersion !== appVersion).length;
     const text = [
       `Сводка Akari v${appVersion}`,
-      `• Установок: ${installs.length} (Android: ${stats.androidCount}, Windows: ${stats.windowsCount}, Linux: ${stats.linuxCount})`,
+      `• Установок: ${installs.length} (Android: ${stats.androidCount}, Windows: ${stats.windowsCount}, Linux: ${stats.linuxCount}, Браузер: ${stats.webCount})`,
       `• Аккаунтов: ${users.length} | За 24ч онлайн: ${stats.activeToday} | За 7д: ${stats.activeWeek}`,
       `• Активных комнат: ${activeRooms.length} | Отзывов: ${reviews.length} | Открытых жалоб: ${stats.openReports}`,
       outdatedCount > 0
@@ -1037,7 +1049,7 @@ export function ModerationView({
             <p className="text-[11px] text-muted">Устройств</p>
             <p className="mt-1 text-2xl font-bold tabular-nums text-ink">{installs.length}</p>
             <p className="mt-0.5 text-[10px] text-accent">
-              Android: {stats.androidCount} · Win: {stats.windowsCount} · Linux: {stats.linuxCount}
+              Android: {stats.androidCount} · Win: {stats.windowsCount} · Linux: {stats.linuxCount} · Браузер: {stats.webCount}
             </p>
           </div>
           <div className="rounded-xl border border-line bg-surface p-3.5">
@@ -1238,6 +1250,7 @@ export function ModerationView({
                   { label: "Android", count: stats.androidCount, color: "bg-emerald-400" },
                   { label: "Windows x64", count: stats.windowsCount, color: "bg-sky-400" },
                   { label: "Linux x86_64", count: stats.linuxCount, color: "bg-accent" },
+                  { label: "Через браузер (Web)", count: stats.webCount, color: "bg-amber-300" },
                 ].map((row) => {
                   const pct =
                     installs.length > 0 ? Math.round((row.count / installs.length) * 100) : 0;
@@ -1471,7 +1484,7 @@ export function ModerationView({
                   className="w-full rounded-lg border border-line bg-surface py-2 pl-8 pr-3 text-xs text-ink focus:border-accent focus:outline-none"
                 />
               </div>
-              {(["all", "android", "windows", "linux"] as const).map((pl) => (
+              {(["all", "android", "windows", "linux", "web"] as const).map((pl) => (
                 <button
                   key={pl}
                   type="button"
@@ -1488,7 +1501,9 @@ export function ModerationView({
                       ? "Android"
                       : pl === "windows"
                         ? "Windows"
-                        : "Linux"}
+                        : pl === "linux"
+                          ? "Linux"
+                          : "Браузер"}
                 </button>
               ))}
               <button
@@ -1605,7 +1620,19 @@ export function ModerationView({
                               </span>
                             </div>
                             <p className="text-[11px] text-muted">
-                              {inst.platform.toUpperCase()} · ID {inst.deviceId.slice(0, 12)}
+                              <span className="inline-flex items-center gap-1">
+                                {platformIcon(inst.platform)}
+                                <span
+                                  className={
+                                    inst.platform === "web"
+                                      ? "rounded bg-amber-400/15 px-1.5 py-0.5 font-medium text-amber-200"
+                                      : ""
+                                  }
+                                >
+                                  {platformLabel(inst.platform)}
+                                </span>
+                              </span>
+                              <span>· ID {inst.deviceId.slice(0, 12)}</span>
                               <button
                                 type="button"
                                 onClick={() => void copyText(inst.deviceId, "Device ID")}
@@ -1762,8 +1789,20 @@ export function ModerationView({
                                 <ChevronDown size={13} className="text-muted" />
                               )}
                             </div>
-                            <p className="text-[11px] text-muted">
-                              @{u.username} · {u.platform} · v{u.appVersion} · {formatRelTime(u.lastSeenAt)}
+                            <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+                              <span>@{u.username}</span>
+                              <span>·</span>
+                              <span
+                                className={`inline-flex items-center gap-1 ${
+                                  u.platform === "web"
+                                    ? "rounded bg-amber-400/15 px-1.5 py-0.5 font-medium text-amber-200"
+                                    : ""
+                                }`}
+                              >
+                                {platformIcon(u.platform)}
+                                {platformLabel(u.platform)}
+                              </span>
+                              <span>· v{u.appVersion} · {formatRelTime(u.lastSeenAt)}</span>
                             </p>
                           </div>
                         </button>

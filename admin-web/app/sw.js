@@ -1,16 +1,20 @@
-const CACHE_NAME = "akari-ios-pwa-v6.0.0";
+const CACHE_NAME = "akari-web-shell-v6.1.0";
 const SHELL_ASSETS = [
   "/app/",
   "/app/index.html",
-  "/app/app.css",
-  "/app/app.js",
   "/app/manifest.webmanifest",
+  "/app/akari_core.wasm",
+  "/app/akari-icon.svg",
   "/avatars/icon-classic.png",
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then(() => self.skipWaiting())
+      .catch(() => self.skipWaiting())
   );
 });
 
@@ -29,19 +33,30 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
-  // Never intercept cross-origin video streams or APIs
+
+  // Never intercept cross-origin video streams, APIs, or Firebase Auth/Firestore.
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/app/") || url.pathname === "/avatars/icon-classic.png") {
+  if (url.pathname.startsWith("/api/") || url.pathname === "/version.json") return;
+
+  if (
+    url.pathname.startsWith("/app/") ||
+    url.pathname.startsWith("/avatars/") ||
+    url.pathname.startsWith("/icons/")
+  ) {
     event.respondWith(
       fetch(req)
         .then((resp) => {
-          if (resp.ok) {
+          if (resp.ok && resp.type === "basic") {
             const clone = resp.clone();
             caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
           }
           return resp;
         })
-        .catch(() => caches.match(req).then((hit) => hit || caches.match("/app/index.html")))
+        .catch(() =>
+          caches
+            .match(req)
+            .then((hit) => hit || (req.mode === "navigate" ? caches.match("/app/index.html") : undefined))
+        )
     );
   }
 });

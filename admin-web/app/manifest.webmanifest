@@ -1,21 +1,14 @@
 {
-  "name": "Akari — Аниме без рекламы",
+  "name": "Akari — Аниме, манга, кино и мультфильмы",
   "short_name": "Akari",
-  "description": "Бесплатный аниме-лаунчер для iPhone: 1080p Full HD без рекламы, AniSkip и расписание онгоингов.",
+  "description": "Бесплатный веб-лаунчер аниме, манги, фильмов, сериалов и мультфильмов без рекламы (Rust + WASM + React).",
   "start_url": "/app/",
   "scope": "/app/",
   "display": "standalone",
-  "orientation": "portrait-primary",
   "background_color": "#0a0c12",
   "theme_color": "#0a0c12",
-  "lang": "ru",
+  "orientation": "any",
   "icons": [
-    {
-      "src": "/avatars/icon-classic.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any maskable"
-    },
     {
       "src": "/avatars/icon-classic.png",
       "sizes": "512x512",

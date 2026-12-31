@@ -5,15 +5,15 @@
 </p>
 
 <p align="center">
-  <strong>Бесплатный лаунчер аниме, манги, фильмов и сериалов без рекламы.</strong><br/>
-  Android · iPhone / iPad (iOS) · Windows · Linux<br/>
-  Rust + Tauri 2 + React 18 + TypeScript + Tailwind CSS + Firebase Spark
+  <strong>Бесплатный лаунчер и веб-сайт аниме, манги, фильмов, сериалов и мультфильмов без рекламы.</strong><br/>
+  Веб (браузер) · Android · iPhone / iPad (iOS) · Windows · Linux<br/>
+  Rust + WebAssembly + Tauri 2 + React 18 + TypeScript + Tailwind CSS + Firebase Spark
 </p>
 
 <p align="center">
-  <a href="https://github.com/gandonio1234/akari/releases/tag/v6.0.0">Скачать v6.0.0</a> ·
-  <a href="https://akari-anime-cloud.web.app">Сайт</a> ·
-  <a href="https://akari-anime-cloud.web.app/app/">Открыть на iPhone (PWA)</a> ·
+  <a href="https://akari-anime-cloud.web.app/app/">Открыть в браузере (Web)</a> ·
+  <a href="https://akari-anime-cloud.web.app/download.html">Скачать (выбор ОС)</a> ·
+  <a href="https://github.com/gandonio1234/akari/releases/tag/v6.0.0">Релиз v6.0.0</a> ·
   <a href="#установка">Установка</a>
 </p>
 
@@ -21,6 +21,16 @@
   <img src="admin-web/screens/home.jpg" alt="Главный экран Akari" width="49%" />
   <img src="admin-web/screens/player1080.jpg" alt="Встроенный плеер 1080p и выбор озвучек" width="49%" />
 </p>
+
+---
+
+## Что нового в Akari Web (v6.1.0 Web / Rust + WASM)
+
+- **Полная веб-версия прямо в браузере:** [https://akari-anime-cloud.web.app/app/](https://akari-anime-cloud.web.app/app/) — аниме, манга, фильмы, сериалы, мультфильмы, списки, прогресс, отзывы и комнаты «Вместе» работают с любого ПК, телефона или планшета без установки.
+- **Скомпилированное ядро Rust → WebAssembly (`akari_core.wasm`, 51 КБ):** переписывание мульти-аудио `Collaps master.m3u8` (выбор RU/UA/Original озвучки и удаление битых `failover`-дорожек), конвертер `SRT → WebVTT`, классификация студий и проверка версий выполняются на Rust прямо в браузере.
+- **Опциональный автономный Rust-сервер (`akari-web`):** бинарник на Axum (`src-tauri/src/bin/akari_web.rs`, `Dockerfile.web`, `railway.toml`) переиспользует весь бэкенд `anime_launcher_lib` (все 6+ аниме-провайдеров, Eneyida, MangaLib, DoH и прокси). Можно подключить прямо в модалке «Скачать лаунчер» или через `?api=https://...`.
+- **Единая синхронизация и кроссплатформенные комнаты «Вместе»:** прогресс, списки, отзывы и комнаты общие для сайта, Windows, Linux и Android — зритель из браузера может смотреть вместе с другом из лаунчера.
+- **Метка «Через браузер» в модерации** (`platform: "web"`) и отдельная страница выбора ОС для скачивания: [https://akari-anime-cloud.web.app/download.html](https://akari-anime-cloud.web.app/download.html).
 
 ---
 
@@ -201,9 +211,20 @@ keyAlias=твой_alias
 keyPassword=твой_пароль
 ```
 
-Запуск тестов Rust-бэкенда:
+Запуск тестов Rust-бэкенда и сборка веб-сервера `akari-web`:
 ```bash
 cd src-tauri && cargo test
+cargo build --bin akari-web
+```
+
+Сборка Rust → WebAssembly ядра (`public/akari_core.wasm`):
+```bash
+rustc --target wasm32-unknown-unknown --crate-type cdylib -C opt-level=z -C lto=yes -C panic=abort -C strip=symbols src-wasm/akari_core.rs -o public/akari_core.wasm
+```
+
+Сборка статической веб-версии (для `/app/`):
+```bash
+npx vite build --base=/app/
 ```
 
 ---
@@ -218,12 +239,22 @@ akari/
 │   ├── components/             # Плеер, отзывы/таймкоды, PNG-итоги, комнаты, расписание, профиль
 │   ├── i18n/                   # Языки и темы оформления
 │   └── utils/                  # Стрик просмотра, Турбо-режим и автоподстройка под железо
+├── src-wasm/                   # Rust -> WebAssembly ядро (akari_core.wasm, 51 КБ)
 ├── src-tauri/                  # Rust + Tauri 2 backend
-│   └── src/                    # Провайдеры (6 шт.), AniSkip, SFW GIF, трей, DoH, ABR-прокси, апдейтер
-├── public/avatars/             # 38 локальных аватарок (работают офлайн)
+│   └── src/
+│       ├── bin/akari_web.rs    # Автономный HTTP/RPC Rust-сервер для self-host
+│       └── ...                 # Провайдеры (6 шт.), Collaps, Eneyida, AniSkip, DoH, прокси
+├── public/
+│   ├── akari_core.wasm         # Скомпилированное Rust WASM ядро
+│   ├── avatars/                # 38 локальных аватарок (работают офлайн)
+│   └── icons/                  # 12 встроенных иконок приложения
 ├── admin-web/                  # Официальный сайт и manifest обновлений (Firebase Hosting)
-│   ├── app/                    # iOS / Safari PWA-версия Akari (/app/)
+│   ├── app/                    # Полная веб-версия Akari (/app/) + PWA sw.js
+│   ├── download.html           # Страница выбора ОС для скачивания лаунчера
+│   ├── icons/                  # Иконки приложения для /app/
 │   └── screens/                # Скриншоты интерфейса для сайта и README
+├── Dockerfile.web              # Контейнер для деплоя akari-web (Railway / VPS / Fly.io)
+├── railway.toml                # Конфиг деплоя akari-web на Railway
 └── .github/workflows/          # Автоматическая сборка Akari-iOS-Unsigned.ipa на macOS
 ```
 
