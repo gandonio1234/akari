@@ -69,7 +69,7 @@ export function WebDownloadModal({ open, onClose, onNotify }: WebDownloadModalPr
 
   if (!open) return null;
 
-  const ver = manifest?.version || "6.0.0";
+  const ver = manifest?.version || "6.1.0";
   const githubRelease = manifest?.htmlUrl || "https://github.com/gandonio1234/akari/releases/latest";
 
   const cards = [
@@ -106,7 +106,7 @@ export function WebDownloadModal({ open, onClose, onNotify }: WebDownloadModalPr
     {
       id: "ios" as const,
       title: "iPhone / iPad (iOS)",
-      subtitle: "На экране Домой в Safari (PWA) или .ipa на GitHub",
+      subtitle: "На экран «Домой» в Safari (PWA) или .ipa на GitHub",
       icon: Smartphone,
       href: githubRelease,
       meta: "PWA / IPA",
@@ -158,15 +158,12 @@ export function WebDownloadModal({ open, onClose, onNotify }: WebDownloadModalPr
               const Icon = c.icon;
               const isMatch = c.id === visitorOs;
               return (
-                <a
+                <div
                   key={c.id}
-                  href={c.href}
-                  target="_blank"
-                  rel="noreferrer"
                   className={`flex flex-col justify-between gap-3 rounded-lg border p-4 transition-colors ${
                     isMatch
                       ? "border-accent bg-accent/10 hover:bg-accent/15"
-                      : "border-line bg-canvas hover:border-accent/60"
+                      : "border-line bg-elevated/40 hover:border-accent/60"
                   }`}
                 >
                   <div className="space-y-1.5">
@@ -184,17 +181,20 @@ export function WebDownloadModal({ open, onClose, onNotify }: WebDownloadModalPr
                     <p className="text-xs text-muted">{c.subtitle}</p>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-accent">
+                    <a
+                      href={c.href}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 font-semibold text-accent hover:underline"
+                    >
                       <Download size={13} />
-                      {c.actionLabel}
-                    </span>
+                      <span>{c.actionLabel}</span>
+                    </a>
                     <div className="flex items-center gap-2">
                       {c.sha && (
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
+                          onClick={() => {
                             void navigator.clipboard
                               ?.writeText(c.sha!)
                               .then(() => onNotify("SHA-256 скопирован!"))
@@ -210,36 +210,30 @@ export function WebDownloadModal({ open, onClose, onNotify }: WebDownloadModalPr
                       {c.meta && <span className="tabular-nums text-muted">{c.meta}</span>}
                     </div>
                   </div>
-                </a>
+                </div>
               );
             })}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-canvas px-4 py-3 text-xs">
-            <div className="flex flex-wrap items-center gap-3">
-              <a
-                href="/download.html"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 font-medium text-ink hover:text-accent"
-              >
-                <Globe size={13} />
-                Отдельная страница загрузок
-              </a>
-              <a
-                href="https://github.com/gandonio1234/akari"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 font-medium text-ink hover:text-accent"
-              >
-                <ExternalLink size={13} />
-                GitHub (исходный код)
-              </a>
-            </div>
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
-              <Cpu size={12} className={isWasmActive() ? "text-emerald-400" : "text-muted"} />
-              {isWasmActive() ? "Движок: Rust WASM активен" : "Движок: Web"}
-            </span>
+          <div className="flex flex-wrap items-center gap-4 border-t border-line pt-3.5 text-xs">
+            <a
+              href="/download.html"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 font-medium text-ink hover:text-accent"
+            >
+              <Globe size={13} />
+              Отдельная страница загрузок
+            </a>
+            <a
+              href="https://github.com/gandonio1234/akari"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 font-medium text-ink hover:text-accent"
+            >
+              <ExternalLink size={13} />
+              GitHub (исходный код)
+            </a>
           </div>
 
           <div className="border-t border-line pt-3">
@@ -252,22 +246,28 @@ export function WebDownloadModal({ open, onClose, onNotify }: WebDownloadModalPr
               <span>{showServer ? "Скрыть настройки для разработчиков" : "Для разработчиков: свой Rust-сервер akari-web"}</span>
             </button>
             {showServer && (
-              <div className="mt-2 flex flex-wrap gap-2">
-                <input
-                  type="url"
-                  value={apiInput}
-                  onChange={(e) => setApiInput(e.target.value)}
-                  placeholder="https://your-akari-web.example.com"
-                  className="min-w-[220px] flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveServer}
-                  className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
-                >
-                  <CheckCircle2 size={13} />
-                  Сохранить
-                </button>
+              <div className="mt-2.5 space-y-2.5">
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="url"
+                    value={apiInput}
+                    onChange={(e) => setApiInput(e.target.value)}
+                    placeholder="https://your-akari-web.example.com"
+                    className="min-w-[220px] flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveServer}
+                    className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+                  >
+                    <CheckCircle2 size={13} />
+                    Сохранить
+                  </button>
+                </div>
+                <p className="inline-flex items-center gap-1.5 text-[11px] text-muted">
+                  <Cpu size={12} className={isWasmActive() ? "text-accent" : "text-muted"} />
+                  {isWasmActive() ? "Движок обработки потоков: Rust WASM активен" : "Движок обработки потоков: резервный JS"}
+                </p>
               </div>
             )}
           </div>

@@ -10,6 +10,7 @@ import {
   initializeFirestore,
   memoryLocalCache,
   persistentLocalCache,
+  persistentMultipleTabManager,
   persistentSingleTabManager,
   type Firestore,
 } from "firebase/firestore";
@@ -104,12 +105,19 @@ export function getCloudHandle(): AkariCloudHandle | null {
             experimentalForceLongPolling: true,
             localCache: memoryLocalCache(),
           })
-        : initializeFirestore(app, {
-            experimentalAutoDetectLongPolling: true,
-            localCache: persistentLocalCache({
-              tabManager: persistentSingleTabManager({ forceOwnership: true }),
-            }),
-          });
+        : platform === "web"
+          ? initializeFirestore(app, {
+              experimentalAutoDetectLongPolling: true,
+              localCache: persistentLocalCache({
+                tabManager: persistentMultipleTabManager(),
+              }),
+            })
+          : initializeFirestore(app, {
+              experimentalAutoDetectLongPolling: true,
+              localCache: persistentLocalCache({
+                tabManager: persistentSingleTabManager({ forceOwnership: true }),
+              }),
+            });
   } catch (err) {
     console.warn("[firebase] initializeFirestore failed, falling back to getFirestore:", err);
     db = getFirestore(app);
@@ -141,17 +149,28 @@ export function detectPlatform(): "android" | "windows" | "linux" | "web" {
   return "web";
 }
 
+let memoryDeviceId: string | null = null;
+
 export function getOrCreateDeviceId(): string {
   const key = "akari_device_id";
-  let existing = localStorage.getItem(key);
-  if (existing && existing.length >= 12) return existing;
+  try {
+    const existing = localStorage.getItem(key);
+    if (existing && existing.length >= 12) return existing;
+  } catch {
+    if (memoryDeviceId) return memoryDeviceId;
+  }
   const bytes = new Uint8Array(12);
   if (typeof crypto !== "undefined" && crypto.getRandomValues) {
     crypto.getRandomValues(bytes);
   } else {
     for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
   }
-  existing = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  localStorage.setItem(key, existing);
-  return existing;
+  const generated = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  memoryDeviceId = generated;
+  try {
+    localStorage.setItem(key, generated);
+  } catch {
+    // ignore storage errors in private mode
+  }
+  return generated;
 }

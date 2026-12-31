@@ -45,12 +45,13 @@ import type {
   VoiceoverInfo,
   WatchProgress,
 } from "../types/anime";
-import { resolveActiveWebApiBase } from "../utils/runtime";
+import { markWebApiBaseFailed, resolveActiveWebApiBase } from "../utils/runtime";
 import {
   classifyTrackWasm,
   compareSemverWasm,
   ensureAkariWasm,
   rewriteCollapsM3u8Wasm,
+  srtToVttWasm,
 } from "../web/wasmCore";
 
 const ANILIST_URL = "https://graphql.anilist.co";
@@ -60,6 +61,9 @@ const CINEMETA_CATALOGS = "https://cinemeta-catalogs.strem.io/top";
 const CINEMETA_BASE = "https://v3-cinemeta.strem.io";
 const TVMAZE_BASE = "https://api.tvmaze.com";
 const ALLOHA_API = "https://api.apbugall.org";
+// Public client fallback for static Firebase Hosting Spark; when akari-web Rust RPC is active,
+// requests always go through tryRustRpc on the server side.
+// TODO: move token server-side if static mode is retired.
 const ALLOHA_TOKEN = "04941a9a3ca3ac16e2b4327347bbc1";
 const COLLAPS_API = "https://api.embess.ws";
 const OPENSUBTITLES_V3 = "https://opensubtitles-v3.strem.io/subtitles";
@@ -76,16 +80,196 @@ const LS_CACHE_PREFIX = "akari_web_cache_";
 
 const WEB_APP_VERSION = "6.1.0";
 
-// Ring buffer of active Collaps Blob playlist URLs so weak devices never leak memory
-const blobUrls: string[] = [];
-function createPlaylistBlobUrl(manifest: string): string {
+const FETCH_TIMEOUT_DEFAULT_MS = 12_000;
+const FETCH_TIMEOUT_RPC_MS = 6_000;
+const FETCH_TIMEOUT_HEAVY_MS = 20_000;
+const FETCH_TIMEOUT_SHIKI_MS = 8_000;
+const FETCH_TIMEOUT_SUB_MS = 7_000;
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_DEFAULT_MS
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  if (init.signal) {
+    if (init.signal.aborted) {
+      ctrl.abort();
+    } else {
+      init.signal.addEventListener("abort", () => ctrl.abort(), { once: true });
+    }
+  }
+  try {
+    return await fetch(input, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Episode-grouped Blob playlist cache so switching tracks/episodes never revokes an active stream
+const MAX_CACHED_EPISODE_GROUPS = 6;
+const playlistGroupOrder: string[] = [];
+const playlistGroups = new Map<string, Map<string, string>>();
+
+function getOrCreatePlaylistBlobUrl(groupKey: string, trackKey: string, manifest: string): string {
+  let group = playlistGroups.get(groupKey);
+  if (!group) {
+    group = new Map<string, string>();
+    playlistGroups.set(groupKey, group);
+  } else {
+    const existing = group.get(trackKey);
+    if (existing) {
+      // Refresh group recency
+      const idx = playlistGroupOrder.indexOf(groupKey);
+      if (idx !== -1) playlistGroupOrder.splice(idx, 1);
+      playlistGroupOrder.push(groupKey);
+      return existing;
+    }
+  }
   const url = URL.createObjectURL(new Blob([manifest], { type: "application/vnd.apple.mpegurl" }));
-  blobUrls.push(url);
-  while (blobUrls.length > 64) {
-    const old = blobUrls.shift();
-    if (old) URL.revokeObjectURL(old);
+  group.set(trackKey, url);
+  const idx = playlistGroupOrder.indexOf(groupKey);
+  if (idx !== -1) playlistGroupOrder.splice(idx, 1);
+  playlistGroupOrder.push(groupKey);
+
+  while (playlistGroupOrder.length > MAX_CACHED_EPISODE_GROUPS) {
+    const oldKey = playlistGroupOrder.shift();
+    if (!oldKey) break;
+    const oldGroup = playlistGroups.get(oldKey);
+    if (oldGroup) {
+      for (const oldUrl of oldGroup.values()) {
+        URL.revokeObjectURL(oldUrl);
+      }
+      playlistGroups.delete(oldKey);
+    }
   }
   return url;
+}
+
+// LRU Blob cache for converted WebVTT subtitle tracks (SRT -> WebVTT via Rust WASM)
+const MAX_CACHED_VTT_BLOBS = 64;
+const vttBlobCache = new Map<string, string>();
+
+function getOrCreateVttBlobUrl(sourceUrl: string, vttText: string): string {
+  const existing = vttBlobCache.get(sourceUrl);
+  if (existing) {
+    vttBlobCache.delete(sourceUrl);
+    vttBlobCache.set(sourceUrl, existing);
+    return existing;
+  }
+  const url = URL.createObjectURL(new Blob([vttText], { type: "text/vtt;charset=utf-8" }));
+  vttBlobCache.set(sourceUrl, url);
+  while (vttBlobCache.size > MAX_CACHED_VTT_BLOBS) {
+    const oldestKey = vttBlobCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldUrl = vttBlobCache.get(oldestKey);
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+    vttBlobCache.delete(oldestKey);
+  }
+  return url;
+}
+
+async function resolveSubtitleToVtt(sub: SubtitleTrack): Promise<SubtitleTrack> {
+  if (sub.proxyUrl) return sub;
+  const cached = vttBlobCache.get(sub.url);
+  if (cached) return { ...sub, proxyUrl: cached };
+  const lowUrl = sub.url.toLowerCase();
+  const isVtt = lowUrl.includes(".vtt");
+  if (isVtt) return sub;
+  try {
+    const resp = await fetchWithTimeout(sub.url, {}, FETCH_TIMEOUT_SUB_MS);
+    if (!resp.ok) return sub;
+    const ct = (resp.headers.get("content-type") || "").toLowerCase();
+    const rawText = await resp.text();
+    if (!rawText || rawText.length < 10) return sub;
+    if (rawText.trimStart().startsWith("WEBVTT") && ct.includes("vtt")) {
+      return sub;
+    }
+    const vtt = srtToVttWasm(rawText);
+    if (!vtt.startsWith("WEBVTT")) return sub;
+    return { ...sub, proxyUrl: getOrCreateVttBlobUrl(sub.url, vtt) };
+  } catch {
+    return sub;
+  }
+}
+
+function toEpochSec(ts: number | undefined | null): number {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return Math.floor(Date.now() / 1000);
+  return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+}
+
+function upgradeHttps(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const s = url.trim();
+  if (!s) return null;
+  if (s.startsWith("//")) return `https:${s}`;
+  if (s.startsWith("http://")) return `https://${s.slice("http://".length)}`;
+  return s;
+}
+
+function normalizeHttpUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const s = url.trim();
+  if (!s) return null;
+  if (s.startsWith("//")) return `https:${s}`;
+  if (s.startsWith("http://")) return `https://${s.slice("http://".length)}`;
+  if (s.startsWith("https://")) return s;
+  return null;
+}
+
+function formatRating(val: unknown): string | null {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n.toFixed(1) : null;
+}
+
+function splitCsv(val: unknown, limit: number): string[] {
+  if (typeof val !== "string") {
+    if (Array.isArray(val)) {
+      return val.map((x) => String(x).trim()).filter(Boolean).slice(0, limit);
+    }
+    return [];
+  }
+  return val.split(",").map((s) => s.trim()).filter(Boolean).slice(0, limit);
+}
+
+const TITLE_STOP_WORDS = new Set([
+  "the", "of", "to", "in", "on", "at", "by", "for", "and", "or", "an",
+  "no", "wa", "ga", "wo", "ni", "de", "na", "he", "ka", "mo", "ya",
+  "san", "kun", "chan", "sama", "tv", "season", "ova", "ona",
+  "на", "по", "за", "из", "от", "до", "не", "во", "со", "ко", "об",
+]);
+
+function tokenizeTitle(s: string): string[] {
+  const all = s
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  const meaningful = all.filter((w) => !TITLE_STOP_WORDS.has(w));
+  return meaningful.length > 0 ? meaningful : all;
+}
+
+function titleTokenScore(candidate: string, query: string): number {
+  const cClean = candidate.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, " ").trim();
+  const qClean = query.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, " ").trim();
+  if (!cClean || !qClean) return 0;
+  if (cClean === qClean) return 1.0;
+  const cToks = tokenizeTitle(cClean);
+  const qToks = tokenizeTitle(qClean);
+  if (cToks.length === 0 || qToks.length === 0) return 0;
+  const cSet = new Set(cToks);
+  const hits = qToks.filter((t) => cSet.has(t)).length;
+  const coverage = hits / qToks.length;
+  const precision = hits / Math.max(cToks.length, 1);
+  if (hits === qToks.length && cClean.includes(qClean)) {
+    return 0.85 + 0.14 * precision;
+  }
+  if (cClean.includes(qClean) && qClean.length >= 5) {
+    return 0.72 + 0.15 * precision;
+  }
+  return coverage * 0.65 + precision * 0.3;
 }
 
 // Memory caches for fast instant back/forward navigation in browser
@@ -101,14 +285,22 @@ export async function tryRustRpc<T>(cmd: string, args: Record<string, unknown>):
   const base = await resolveActiveWebApiBase();
   if (!base) return { ok: false };
   try {
-    const resp = await fetch(`${base}/api/rpc/${encodeURIComponent(cmd)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(args),
-    });
-    if (!resp.ok) return { ok: false };
+    const resp = await fetchWithTimeout(
+      `${base}/api/rpc/${encodeURIComponent(cmd)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+      },
+      FETCH_TIMEOUT_RPC_MS
+    );
+    if (!resp.ok) {
+      if (resp.status >= 500) markWebApiBaseFailed(base);
+      return { ok: false };
+    }
     return { ok: true, value: (await resp.json()) as T };
   } catch {
+    markWebApiBaseFailed(base);
     return { ok: false };
   }
 }
@@ -256,39 +448,58 @@ function mapAniListSummary(m: RawAniListMedia): AnimeSummary {
 }
 
 async function queryAniList<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
-  const resp = await fetch(ANILIST_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ query, variables }),
-  });
+  const resp = await fetchWithTimeout(
+    ANILIST_URL,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query, variables }),
+    },
+    FETCH_TIMEOUT_DEFAULT_MS
+  );
   if (!resp.ok) throw new Error(`AniList HTTP ${resp.status}`);
   const payload = (await resp.json()) as { data?: T; errors?: Array<{ message: string }> };
   if (!payload.data) throw new Error(payload.errors?.[0]?.message || "Empty AniList response");
   return payload.data;
 }
 
-async function enrichRussianTitles(items: AnimeSummary[]): Promise<AnimeSummary[]> {
-  const need = items
-    .map((x) => x.idMal)
-    .filter((id): id is number => typeof id === "number" && id > 0 && !ruTitleCache.has(id))
-    .slice(0, 40);
-  if (need.length > 0) {
-    try {
-      const resp = await fetch(`${SHIKIMORI_API}/animes?ids=${need.join(",")}&limit=${need.length}`, {
-        headers: { Accept: "application/json" },
-      });
-      if (resp.ok) {
+async function fetchShikimoriRuTitlesByMalIds(malIds: number[]): Promise<void> {
+  const need = Array.from(
+    new Set(malIds.filter((id) => typeof id === "number" && id > 0 && !ruTitleCache.has(id)))
+  );
+  if (need.length === 0) return;
+
+  const chunks: number[][] = [];
+  for (let i = 0; i < need.length && i < 120; i += 40) {
+    chunks.push(need.slice(i, i + 40));
+  }
+  await Promise.allSettled(
+    chunks.map(async (chunk) => {
+      try {
+        const resp = await fetchWithTimeout(
+          `${SHIKIMORI_API}/animes?ids=${chunk.join(",")}&limit=${chunk.length}`,
+          { headers: { Accept: "application/json" } },
+          FETCH_TIMEOUT_SHIKI_MS
+        );
+        if (!resp.ok) return;
         const list = (await resp.json()) as Array<{ id: number; russian?: string | null }>;
         for (const row of list) {
           if (row.id && row.russian && row.russian.trim()) {
             ruTitleCache.set(row.id, row.russian.trim());
           }
         }
+      } catch {
+        // Optional localization
       }
-    } catch {
-      // Optional localization
-    }
-  }
+    })
+  );
+}
+
+async function enrichRussianTitles(items: AnimeSummary[]): Promise<AnimeSummary[]> {
+  const malIds = items
+    .map((x) => x.idMal)
+    .filter((id): id is number => typeof id === "number" && id > 0);
+  await fetchShikimoriRuTitlesByMalIds(malIds);
   return items.map((it) => {
     if (it.idMal && !it.title.russian && ruTitleCache.has(it.idMal)) {
       return { ...it, title: { ...it.title, russian: ruTitleCache.get(it.idMal) ?? null } };
@@ -299,7 +510,11 @@ async function enrichRussianTitles(items: AnimeSummary[]): Promise<AnimeSummary[
 
 async function fetchShikimoriRussianDetail(malId: number): Promise<{ russian?: string; description?: string } | null> {
   try {
-    const resp = await fetch(`${SHIKIMORI_API}/animes/${malId}`, { headers: { Accept: "application/json" } });
+    const resp = await fetchWithTimeout(
+      `${SHIKIMORI_API}/animes/${malId}`,
+      { headers: { Accept: "application/json" } },
+      FETCH_TIMEOUT_SHIKI_MS
+    );
     if (!resp.ok) return null;
     const d = (await resp.json()) as { russian?: string | null; description?: string | null };
     if (d.russian) ruTitleCache.set(malId, d.russian.trim());
@@ -356,7 +571,17 @@ export async function webFetchHomeShowcase(
   const airingSoon = data.airing.media.map(mapAniListSummary);
   const hero = topRanked.slice(0, 6);
 
-  const all = [...trending, ...topRanked, ...airingSoon];
+  const championsRaw: Array<[string, RawAniListMedia[]]> = [
+    ["Action", data.action.media],
+    ["Fantasy", data.fantasy.media],
+    ["Drama", data.drama.media],
+    ["Sci-Fi", data.scifi.media],
+  ];
+  const championSummaries = championsRaw
+    .filter(([, m]) => m.length > 0)
+    .map(([genre, m]) => ({ genre, anime: mapAniListSummary(m[0]) }));
+
+  const all = [...trending, ...topRanked, ...airingSoon, ...championSummaries.map((c) => c.anime)];
   await enrichRussianTitles(all);
   const patch = (arr: AnimeSummary[]) =>
     arr.map((it) => ({
@@ -364,19 +589,16 @@ export async function webFetchHomeShowcase(
       title: { ...it.title, russian: it.idMal ? ruTitleCache.get(it.idMal) ?? it.title.russian : it.title.russian },
     }));
 
-  const championsRaw: Array<[string, RawAniListMedia[]]> = [
-    ["Action", data.action.media],
-    ["Fantasy", data.fantasy.media],
-    ["Drama", data.drama.media],
-    ["Sci-Fi", data.scifi.media],
-  ];
-  const genreChampions: GenreChampion[] = championsRaw
-    .filter(([, m]) => m.length > 0)
-    .map(([genre, m]) => {
-      const s = mapAniListSummary(m[0]);
-      if (s.idMal && ruTitleCache.has(s.idMal)) s.title.russian = ruTitleCache.get(s.idMal) ?? null;
-      return { genre, anime: s };
-    });
+  const genreChampions: GenreChampion[] = championSummaries.map(({ genre, anime }) => ({
+    genre,
+    anime: {
+      ...anime,
+      title: {
+        ...anime.title,
+        russian: anime.idMal ? ruTitleCache.get(anime.idMal) ?? anime.title.russian : anime.title.russian,
+      },
+    },
+  }));
 
   const out: HomeShowcase = {
     hero: patch(hero),
@@ -407,18 +629,34 @@ export async function webFetchCatalog(filter: CatalogFilter): Promise<CatalogRes
   };
   const sortEnum = sortMap[(filter.sort || "").toLowerCase()] || "POPULARITY_DESC";
 
-  // Resolve Cyrillic query via Shikimori first so AniList gets the accurate MAL/English title!
-  let resolvedSearch = filter.search?.trim() || "";
-  if (resolvedSearch && hasCyrillic(resolvedSearch)) {
+  // Resolve Cyrillic query via Shikimori MAL IDs so AniList ranks the whole matching franchise
+  // by popularity/score (e.g. "Клинок" -> Kimetsu no Yaiba #1 instead of Queen's Blade).
+  const rawSearch = filter.search?.trim() || "";
+  let resolvedSearch = rawSearch;
+  let resolvedMalIds: number[] = [];
+  if (rawSearch && hasCyrillic(rawSearch)) {
     try {
-      const sr = await fetch(`${SHIKIMORI_API}/animes?search=${encodeURIComponent(resolvedSearch)}&limit=12`);
+      const sr = await fetchWithTimeout(
+        `${SHIKIMORI_API}/animes?search=${encodeURIComponent(rawSearch)}&limit=50`,
+        { headers: { Accept: "application/json" } },
+        FETCH_TIMEOUT_SHIKI_MS
+      );
       if (sr.ok) {
         const list = (await sr.json()) as Array<{ id: number; name: string; russian?: string | null }>;
-        if (list[0]?.name) {
+        if (Array.isArray(list) && list.length > 0) {
+          const ids: number[] = [];
           for (const row of list) {
-            if (row.id && row.russian) ruTitleCache.set(row.id, row.russian);
+            if (row.id && row.id > 0) {
+              ids.push(row.id);
+              if (row.russian && row.russian.trim()) ruTitleCache.set(row.id, row.russian.trim());
+            }
           }
-          resolvedSearch = list[0].name;
+          resolvedMalIds = Array.from(new Set(ids)).slice(0, 50);
+          if (resolvedMalIds.length > 0) {
+            resolvedSearch = "";
+          } else if (list[0]?.name) {
+            resolvedSearch = list[0].name;
+          }
         }
       }
     } catch {
@@ -430,7 +668,11 @@ export async function webFetchCatalog(filter: CatalogFilter): Promise<CatalogRes
   const args: string[] = ["type: ANIME", `sort: [${sortEnum}]`];
   const vars: Record<string, unknown> = { page: filter.page || 1, perPage: filter.perPage || 24 };
   if (!filter.includeAdult) args.push("isAdult: false");
-  if (resolvedSearch) {
+  if (resolvedMalIds.length > 0) {
+    varDefs.push("$malIds: [Int]");
+    args.push("idMal_in: $malIds");
+    vars.malIds = resolvedMalIds;
+  } else if (resolvedSearch) {
     varDefs.push("$search: String");
     args.push("search: $search");
     vars.search = resolvedSearch;
@@ -532,6 +774,10 @@ export async function webFetchAnimeDetail(
   });
   if (rpc.ok) return rpc.value;
 
+  const ck = `anime_detail_${animeId}_${includeAdult}`;
+  const cached = cacheGet<AnimeDetail>(ck, 10 * 60_000);
+  if (cached) return cached;
+
   const gql = `query ($id: Int) {
     Media(id: $id, type: ANIME) {
       ${MEDIA_CARD_FIELDS}
@@ -556,8 +802,15 @@ export async function webFetchAnimeDetail(
       }
     }
   }`;
-  const { Media: m } = await queryAniList<{ Media: RawAniListMedia }>(gql, { id: animeId });
-  const shiki = m.idMal ? await fetchShikimoriRussianDetail(m.idMal) : null;
+  const { Media: m } = await queryAniList<{ Media: RawAniListMedia | null }>(gql, { id: animeId });
+  if (!m) throw new Error("Аниме не найдено.");
+  const relationMalIds = (m.relations?.edges ?? [])
+    .map((e) => e.node?.idMal)
+    .filter((id): id is number => typeof id === "number" && id > 0);
+  const [shiki] = await Promise.all([
+    m.idMal ? fetchShikimoriRussianDetail(m.idMal) : Promise.resolve(null),
+    fetchShikimoriRuTitlesByMalIds(relationMalIds),
+  ]);
   const score = typeof m.averageScore === "number" ? m.averageScore : null;
   const genres = m.genres ?? [];
 
@@ -602,7 +855,7 @@ export async function webFetchAnimeDetail(
       voiceActor: e.voiceActors?.[0]?.name?.full ?? null,
     }));
 
-  return {
+  const detail: AnimeDetail = {
     id: m.id,
     idMal: m.idMal ?? null,
     title: {
@@ -633,6 +886,8 @@ export async function webFetchAnimeDetail(
     mainCharacters,
     apiSource: "AniList + Shikimori (Web)",
   };
+  cacheSet(ck, detail);
+  return detail;
 }
 
 export async function webFetchSeasonCharacters(
@@ -657,18 +912,26 @@ export async function webFetchWeeklySchedule(
   });
   if (rpc.ok) return rpc.value;
 
+  const ck = `schedule_${includeAdult}`;
+  if (!forceRefresh) {
+    const cached = cacheGet<AiringScheduleEntry[]>(ck, 10 * 60_000);
+    if (cached) return cached;
+  }
+
   const nowSec = Math.floor(Date.now() / 1000);
   const weekSec = nowSec + 7 * 86_400;
-  const gql = `query ($start: Int, $end: Int) {
-    Page(page: 1, perPage: 50) {
+  const gql = `query ($page: Int, $start: Int, $end: Int) {
+    Page(page: $page, perPage: 50) {
+      pageInfo { hasNextPage }
       airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, sort: TIME) {
         id airingAt timeUntilAiring episode
         media { id idMal title { romaji english native } coverImage { large } averageScore format episodes genres isAdult }
       }
     }
   }`;
-  const data = await queryAniList<{
+  type SchedulePageResp = {
     Page: {
+      pageInfo?: { hasNextPage?: boolean };
       airingSchedules: Array<{
         id: number;
         airingAt: number;
@@ -677,29 +940,44 @@ export async function webFetchWeeklySchedule(
         media: RawAniListMedia;
       }>;
     };
-  }>(gql, { start: nowSec - 3600, end: weekSec });
+  };
+  const page1 = await queryAniList<SchedulePageResp>(gql, { page: 1, start: nowSec - 3600, end: weekSec });
+  const rawSchedules = [...page1.Page.airingSchedules];
+  if (page1.Page.pageInfo?.hasNextPage) {
+    try {
+      const page2 = await queryAniList<SchedulePageResp>(gql, { page: 2, start: nowSec - 3600, end: weekSec });
+      rawSchedules.push(...page2.Page.airingSchedules);
+    } catch {
+      // keep page 1
+    }
+  }
 
-  return data.Page.airingSchedules
-    .filter((s) => includeAdult || !s.media.isAdult)
-    .map((s) => ({
-      scheduleId: s.id,
-      airingAt: s.airingAt,
-      timeUntilAiring: s.timeUntilAiring,
-      episode: s.episode,
-      animeId: s.media.id,
-      idMal: s.media.idMal ?? null,
-      title: {
-        romaji: s.media.title?.romaji || "Anime",
-        english: s.media.title?.english ?? null,
-        native: s.media.title?.native ?? null,
-        russian: s.media.idMal ? ruTitleCache.get(s.media.idMal) ?? null : null,
-      },
-      coverImage: s.media.coverImage?.large ?? null,
-      averageScore: s.media.averageScore ?? null,
-      format: s.media.format ?? null,
-      episodes: s.media.episodes ?? null,
-      genres: s.media.genres ?? [],
-    }));
+  const filtered = rawSchedules.filter((s) => includeAdult || !s.media.isAdult);
+  await fetchShikimoriRuTitlesByMalIds(
+    filtered.map((s) => s.media.idMal).filter((id): id is number => typeof id === "number" && id > 0)
+  );
+
+  const out: AiringScheduleEntry[] = filtered.map((s) => ({
+    scheduleId: s.id,
+    airingAt: s.airingAt,
+    timeUntilAiring: s.timeUntilAiring,
+    episode: s.episode,
+    animeId: s.media.id,
+    idMal: s.media.idMal ?? null,
+    title: {
+      romaji: s.media.title?.romaji || "Anime",
+      english: s.media.title?.english ?? null,
+      native: s.media.title?.native ?? null,
+      russian: s.media.idMal ? ruTitleCache.get(s.media.idMal) ?? null : null,
+    },
+    coverImage: s.media.coverImage?.large ?? null,
+    averageScore: s.media.averageScore ?? null,
+    format: s.media.format ?? null,
+    episodes: s.media.episodes ?? null,
+    genres: s.media.genres ?? [],
+  }));
+  cacheSet(ck, out);
+  return out;
 }
 
 // ============================================================
@@ -728,43 +1006,73 @@ async function findAnilibriaRelease(lookup: AnimeLookup): Promise<AnilibriaRelea
   const key = `${lookup.anilistId}`;
   if (anilibriaReleaseCache.has(key)) return anilibriaReleaseCache.get(key) ?? null;
 
-  const queries = [lookup.titleRussian, lookup.titleEnglish, lookup.titleRomaji]
-    .filter((s): s is string => Boolean(s && s.trim().length >= 2));
+  const queries = Array.from(
+    new Set(
+      [lookup.titleRussian, lookup.titleEnglish, lookup.titleRomaji]
+        .map((s) => s?.trim() || "")
+        .filter((s) => s.length >= 2)
+    )
+  );
 
   let best: AnilibriaRelease | null = null;
+  let bestScore = 0;
+  let hadNetworkError = false;
+
   for (const q of queries) {
     try {
-      const resp = await fetch(`${ANILIBRIA_V1}/app/search/releases?query=${encodeURIComponent(q.trim())}`);
-      if (!resp.ok) continue;
+      const resp = await fetchWithTimeout(
+        `${ANILIBRIA_V1}/app/search/releases?query=${encodeURIComponent(q)}`,
+        {},
+        FETCH_TIMEOUT_DEFAULT_MS
+      );
+      if (!resp.ok) {
+        hadNetworkError = true;
+        continue;
+      }
       const list = (await resp.json()) as AnilibriaRelease[];
       if (!Array.isArray(list) || list.length === 0) continue;
-      const ql = q.trim().toLowerCase();
-      best =
-        list.find((r) => {
-          const m = (r.name?.main || "").toLowerCase();
-          const e = (r.name?.english || "").toLowerCase();
-          const yrOk = !lookup.seasonYear || !r.year || r.year === lookup.seasonYear;
-          return yrOk && (m === ql || e === ql || m.includes(ql) || e.includes(ql));
-        }) ?? list[0];
-      if (best) break;
+      for (const r of list) {
+        const scoreMain = titleTokenScore(r.name?.main || "", q);
+        const scoreEng = titleTokenScore(r.name?.english || "", q);
+        const rawScore = Math.max(scoreMain, scoreEng);
+        if (rawScore < 0.78) continue;
+        // Require a strong year match too so unrelated releases never hijack playback
+        if (lookup.seasonYear && r.year && Math.abs(r.year - lookup.seasonYear) > 1) continue;
+        const yearBonus = lookup.seasonYear && r.year && r.year === lookup.seasonYear ? 0.08 : 0;
+        const score = rawScore + yearBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          best = r;
+        }
+      }
+      if (best && bestScore >= 0.85) break;
     } catch {
-      // try next query
+      hadNetworkError = true;
     }
   }
 
   if (best) {
     try {
-      const detResp = await fetch(`${ANILIBRIA_V1}/anime/releases/${best.id}`);
+      const detResp = await fetchWithTimeout(
+        `${ANILIBRIA_V1}/anime/releases/${best.id}`,
+        {},
+        FETCH_TIMEOUT_DEFAULT_MS
+      );
       if (detResp.ok) {
         best = (await detResp.json()) as AnilibriaRelease;
       }
     } catch {
       // keep search result
     }
+    anilibriaReleaseCache.set(key, best);
+    return best;
   }
 
-  anilibriaReleaseCache.set(key, best);
-  return best;
+  // Never poison cache on transient network errors
+  if (!hadNetworkError) {
+    anilibriaReleaseCache.set(key, null);
+  }
+  return null;
 }
 
 export async function webFetchVoiceovers(
@@ -823,26 +1131,70 @@ export async function webFetchVoiceovers(
     }
   }
 
-  // Add Alloha Anime voiceovers (works directly via CORS in browser!)
+  // Add Alloha Anime voiceovers (works directly via CORS in browser; note: Alloha list=anime
+  // covers anime movies reliably, while some TV anime return status:"error" / "not movies").
   try {
-    const q = lookup.titleRussian || lookup.titleEnglish || lookup.titleRomaji;
-    const resp = await fetch(
-      `${ALLOHA_API}/?token=${ALLOHA_TOKEN}&list=anime&name=${encodeURIComponent(q)}&page=1`
+    const queries = Array.from(
+      new Set(
+        [lookup.titleRussian, lookup.titleEnglish, lookup.titleRomaji]
+          .map((s) => s?.trim() || "")
+          .filter((s) => s.length >= 2)
+      )
     );
-    if (resp.ok) {
-      const json = (await resp.json()) as {
-        data?: Array<{ name?: string; original_name?: string; year?: number; id_imdb?: string }>;
-      };
-      const match = (json.data ?? []).find((it) => {
-        if (!it.id_imdb) return false;
-        const yrOk = !lookup.seasonYear || !it.year || Math.abs(it.year - lookup.seasonYear) <= 1;
-        return yrOk;
-      });
-      if (match?.id_imdb) {
-        const det = await fetchAllohaDetail(match.id_imdb);
-        if (det) {
-          const trs = det.translation_iframe ?? {};
-          const maxEp = countAllohaEpisodes(det);
+    let matchedImdbId: string | null = null;
+    let bestScore = 0;
+
+    for (const q of queries) {
+      try {
+        const resp = await fetchWithTimeout(
+          `${ALLOHA_API}/?token=${ALLOHA_TOKEN}&list=anime&name=${encodeURIComponent(q)}&page=1`,
+          {},
+          FETCH_TIMEOUT_HEAVY_MS
+        );
+        if (!resp.ok) continue;
+        const json = (await resp.json()) as {
+          status?: string;
+          data?: Array<{
+            name?: string;
+            original_name?: string;
+            alternative_name?: string;
+            category?: string;
+            year?: number;
+            id_imdb?: string;
+          }>;
+        };
+        if (json.status === "error" || !Array.isArray(json.data)) continue;
+        const hasSeriesMatch = out.some((v) => v.episodeCount > 1);
+        for (const it of json.data) {
+          if (!it.id_imdb?.startsWith("tt")) continue;
+          const catLow = String(it.category || "").toLowerCase();
+          if (hasSeriesMatch && catLow.includes("фильм")) continue;
+          const yrDiff =
+            lookup.seasonYear && it.year ? Math.abs(it.year - lookup.seasonYear) : 0;
+          if (yrDiff > 1) continue;
+          const s = Math.max(
+            titleTokenScore(it.name || "", q),
+            titleTokenScore(it.original_name || "", q),
+            titleTokenScore(it.alternative_name || "", q)
+          );
+          if (s >= 0.78 && s > bestScore) {
+            bestScore = s;
+            matchedImdbId = it.id_imdb;
+          }
+        }
+        if (matchedImdbId) break;
+      } catch {
+        // try next query
+      }
+    }
+
+    if (matchedImdbId) {
+      const det = await fetchAllohaDetail(matchedImdbId);
+      if (det) {
+        const trs = det.translation_iframe ?? {};
+        const maxEp = countAllohaEpisodes(det);
+        const hasSeriesMatch = out.some((v) => v.episodeCount > 1);
+        if (!hasSeriesMatch || maxEp > 1) {
           const epsList: EpisodeSummary[] = Array.from({ length: Math.max(1, maxEp) }, (_, i) => ({
             number: i + 1,
             title: null,
@@ -853,11 +1205,11 @@ export async function webFetchVoiceovers(
             ending: null,
           }));
           for (const [trId, tr] of Object.entries(trs)) {
-            if (!tr.iframe) continue;
+            if (!normalizeHttpUrl(tr.iframe)) continue;
             const rawName = tr.name || `Озвучка #${trId}`;
             const cls = classifyTrackWasm(rawName);
             out.push({
-              id: `alloha_anime:${match.id_imdb}:${trId}`,
+              id: `alloha_anime:${matchedImdbId}:${trId}`,
               providerId: "alloha_anime",
               providerName: `Alloha ${cls.tag}`,
               name: `${rawName} ${cls.tag}`,
@@ -933,13 +1285,15 @@ export async function webLaunchEpisodePlayer(
   if (request.providerId === "alloha_anime") {
     const [, imdbId, trId] = request.voiceoverId.split(":");
     const det = await fetchAllohaDetail(imdbId);
-    const epIframe =
-      det?.seasons?.["1"]?.episodes?.[String(request.episode)]?.translation?.[trId]?.iframe ||
-      det?.translation_iframe?.[trId]?.iframe;
+    const primarySeason = getAllohaPrimarySeasonKey(det);
+    const epTr = det?.seasons?.[primarySeason]?.episodes?.[String(request.episode)]?.translation?.[trId];
+    const topTr = det?.translation_iframe?.[trId];
+    const epIframe = normalizeHttpUrl(epTr?.iframe || topTr?.iframe);
     if (!epIframe) throw new Error("Не удалось получить ссылку на серию Alloha.");
     const finalUrl = epIframe.includes("episode=")
       ? epIframe
-      : `${epIframe}${epIframe.includes("?") ? "&" : "?"}season=1&episode=${request.episode}`;
+      : `${epIframe}${epIframe.includes("?") ? "&" : "?"}season=${primarySeason}&episode=${request.episode}`;
+    const resolvedName = topTr?.name || epTr?.translation || `Озвучка #${trId}`;
     return {
       mode: "webView",
       launched: true,
@@ -954,7 +1308,7 @@ export async function webLaunchEpisodePlayer(
         episode: request.episode,
         title: `${request.anime.titleRussian || request.anime.titleRomaji} — Серия ${request.episode}`,
         providerId: "alloha_anime",
-        voiceoverName: request.voiceoverId,
+        voiceoverName: resolvedName,
         streamKind: "embedIframe",
         opening: null,
         ending: null,
@@ -980,7 +1334,11 @@ async function searchMangaFallback(
   // 1) Try Shikimori (CORS *, Russian titles)
   try {
     const q = query?.trim() ? `&search=${encodeURIComponent(query.trim())}` : "&order=popularity";
-    const sr = await fetch(`${SHIKIMORI_API}/mangas?limit=24&page=${Math.max(1, page)}${q}`);
+    const sr = await fetchWithTimeout(
+      `${SHIKIMORI_API}/mangas?limit=24&page=${Math.max(1, page)}${q}`,
+      { headers: { Accept: "application/json" } },
+      FETCH_TIMEOUT_SHIKI_MS
+    );
     if (sr.ok) {
       const items = (await sr.json()) as Array<{
         id: number;
@@ -996,9 +1354,7 @@ async function searchMangaFallback(
         return items.map((m) => {
           const rawImg = m.image?.original || m.image?.preview || "";
           const coverUrl = rawImg
-            ? rawImg.startsWith("http")
-              ? rawImg
-              : `https://shikimori.io${rawImg}`
+            ? upgradeHttps(rawImg.startsWith("http") ? rawImg : `https://shikimori.io${rawImg}`)
             : null;
           const year = m.aired_on ? Number(m.aired_on.slice(0, 4)) || null : null;
           return {
@@ -1031,14 +1387,18 @@ async function searchMangaFallback(
       }
     }
   }`;
-  const resp = await fetch(ANILIST_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      query: gql,
-      variables: query?.trim() ? { page: Math.max(1, page), search: query.trim() } : { page: Math.max(1, page) },
-    }),
-  });
+  const resp = await fetchWithTimeout(
+    ANILIST_URL,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: gql,
+        variables: query?.trim() ? { page: Math.max(1, page), search: query.trim() } : { page: Math.max(1, page) },
+      }),
+    },
+    FETCH_TIMEOUT_DEFAULT_MS
+  );
   if (!resp.ok) throw new Error(`Manga catalog HTTP ${resp.status}`);
   const j = (await resp.json()) as {
     data?: {
@@ -1060,7 +1420,7 @@ async function searchMangaFallback(
     title: m.title?.english || m.title?.romaji || m.title?.native || "Manga",
     altTitle: m.title?.romaji || null,
     description: stripHtml(m.description || ""),
-    coverUrl: m.coverImage?.extraLarge || m.coverImage?.large || null,
+    coverUrl: upgradeHttps(m.coverImage?.extraLarge || m.coverImage?.large || null),
     year: m.startDate?.year ?? null,
     status: m.status ?? null,
     tags: (m.genres ?? []).slice(0, 6),
@@ -1085,70 +1445,9 @@ export async function webSearchManga(
   });
   if (rpc.ok) return rpc.value;
 
-  const limit = 24;
-  const offset = Math.max(0, (page - 1) * limit);
-  const params = new URLSearchParams();
-  params.set("limit", String(limit));
-  params.set("offset", String(offset));
-  params.append("includes[]", "cover_art");
-  params.append("contentRating[]", "safe");
-  params.append("contentRating[]", "suggestive");
-  if (includeAdult) params.append("contentRating[]", "erotica");
-  if (query && query.trim()) {
-    params.set("title", query.trim());
-  } else {
-    params.set("order[followedCount]", "desc");
-  }
-
-  try {
-    const resp = await fetch(`${MANGADEX_API}/manga?${params.toString()}`);
-    if (!resp.ok) {
-      return await searchMangaFallback(query, lang, page);
-    }
-    const data = (await resp.json()) as {
-      data?: Array<{
-        id: string;
-        attributes?: {
-          title?: Record<string, string>;
-          altTitles?: Array<Record<string, string>>;
-          description?: Record<string, string>;
-          year?: number | null;
-          status?: string | null;
-          contentRating?: string;
-          availableTranslatedLanguages?: string[];
-          tags?: Array<{ attributes?: { name?: Record<string, string> } }>;
-        };
-        relationships?: Array<{ type: string; attributes?: { fileName?: string } }>;
-      }>;
-    };
-
-    const list = (data.data ?? []).map((m) => {
-      const a = m.attributes ?? {};
-      const title = a.title?.ru || a.title?.en || Object.values(a.title ?? {})[0] || "Manga";
-      const altObj = (a.altTitles ?? []).find((t) => t.ru || t.en);
-      const altTitle = altObj?.ru || altObj?.en || null;
-      const coverRel = (m.relationships ?? []).find((r) => r.type === "cover_art");
-      const fileName = coverRel?.attributes?.fileName;
-      const coverUrl = fileName
-        ? `https://uploads.mangadex.org/covers/${m.id}/${fileName}.512.jpg`
-        : null;
-      return {
-        id: m.id,
-        title,
-        altTitle,
-        description: stripHtml(a.description?.ru || a.description?.en || ""),
-        coverUrl,
-        year: a.year ?? null,
-        status: a.status ?? null,
-        tags: (a.tags ?? []).map((t) => t.attributes?.name?.en || "").filter(Boolean).slice(0, 6),
-        contentRating: a.contentRating || "safe",
-        availableLanguages: a.availableTranslatedLanguages ?? [],
-      };
-    });
-    return list.length > 0 ? list : await searchMangaFallback(query, lang, page);
-  } catch {
-    return await searchMangaFallback(query, lang, page);
-  }
+  // MangaDex blocks direct browser Origin requests with a bot-challenge HTTP 403.
+  // Use Shikimori RU + AniList GraphQL directly in static browser mode to avoid 403 console errors.
+  return await searchMangaFallback(query, lang, page);
 }
 
 export async function webFetchMangaDetail(
@@ -1167,7 +1466,11 @@ export async function webFetchMangaDetail(
 
   if (mangaId.startsWith("shiki-manga:")) {
     const id = mangaId.slice("shiki-manga:".length);
-    const resp = await fetch(`${SHIKIMORI_API}/mangas/${encodeURIComponent(id)}`);
+    const resp = await fetchWithTimeout(
+      `${SHIKIMORI_API}/mangas/${encodeURIComponent(id)}`,
+      { headers: { Accept: "application/json" } },
+      FETCH_TIMEOUT_SHIKI_MS
+    );
     if (!resp.ok) throw new Error(`Shikimori Manga HTTP ${resp.status}`);
     const m = (await resp.json()) as {
       id: number;
@@ -1181,16 +1484,14 @@ export async function webFetchMangaDetail(
     };
     const rawImg = m.image?.original || "";
     const coverUrl = rawImg
-      ? rawImg.startsWith("http")
-        ? rawImg
-        : `https://shikimori.io${rawImg}`
+      ? upgradeHttps(rawImg.startsWith("http") ? rawImg : `https://shikimori.io${rawImg}`)
       : null;
     return {
       summary: {
         id: mangaId,
         title: (lang === "ru" && m.russian) || m.name,
         altTitle: m.name !== m.russian ? m.name : null,
-        description: stripHtml(m.description || ""),
+        description: stripHtml((m.description || "").replace(/\[[^\]]+\]/g, "")),
         coverUrl,
         year: m.aired_on ? Number(m.aired_on.slice(0, 4)) || null : null,
         status: m.status ?? null,
@@ -1205,14 +1506,18 @@ export async function webFetchMangaDetail(
 
   if (mangaId.startsWith("al-manga:")) {
     const id = Number(mangaId.slice("al-manga:".length));
-    const resp = await fetch(ANILIST_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: `query($id: Int) { Media(id: $id, type: MANGA) { id title { romaji english native } description(asHtml: false) coverImage { extraLarge large } startDate { year } status genres } }`,
-        variables: { id },
-      }),
-    });
+    const resp = await fetchWithTimeout(
+      ANILIST_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: `query($id: Int) { Media(id: $id, type: MANGA) { id title { romaji english native } description(asHtml: false) coverImage { extraLarge large } startDate { year } status genres } }`,
+          variables: { id },
+        }),
+      },
+      FETCH_TIMEOUT_DEFAULT_MS
+    );
     if (!resp.ok) throw new Error(`AniList Manga HTTP ${resp.status}`);
     const j = (await resp.json()) as {
       data?: {
@@ -1234,7 +1539,7 @@ export async function webFetchMangaDetail(
         title: m.title?.english || m.title?.romaji || m.title?.native || "Manga",
         altTitle: m.title?.romaji || null,
         description: stripHtml(m.description || ""),
-        coverUrl: m.coverImage?.extraLarge || m.coverImage?.large || null,
+        coverUrl: upgradeHttps(m.coverImage?.extraLarge || m.coverImage?.large || null),
         year: m.startDate?.year ?? null,
         status: m.status ?? null,
         tags: (m.genres ?? []).slice(0, 8),
@@ -1246,13 +1551,25 @@ export async function webFetchMangaDetail(
     };
   }
 
+  // Raw MangaDex UUID only works when akari-web Rust server is connected
   const [mResp, cResp] = await Promise.all([
-    fetch(`${MANGADEX_API}/manga/${encodeURIComponent(mangaId)}?includes[]=cover_art&includes[]=author`),
-    fetch(
-      `${MANGADEX_API}/manga/${encodeURIComponent(mangaId)}/feed?limit=300&order[chapter]=asc&translatedLanguage[]=ru&translatedLanguage[]=uk&translatedLanguage[]=en&includes[]=scanlation_group`
+    fetchWithTimeout(
+      `${MANGADEX_API}/manga/${encodeURIComponent(mangaId)}?includes[]=cover_art&includes[]=author`,
+      {},
+      FETCH_TIMEOUT_DEFAULT_MS
+    ),
+    fetchWithTimeout(
+      `${MANGADEX_API}/manga/${encodeURIComponent(mangaId)}/feed?limit=300&order[chapter]=asc&translatedLanguage[]=ru&translatedLanguage[]=uk&translatedLanguage[]=en&includes[]=scanlation_group`,
+      {},
+      FETCH_TIMEOUT_DEFAULT_MS
     ),
   ]);
-  if (!mResp.ok) throw new Error(`MangaDex HTTP ${mResp.status}`);
+  if (!mResp.ok) {
+    if (mResp.status === 403) {
+      throw new Error("Чтение глав MangaDex в браузере ограничено защитой MangaDex — откройте мангу в лаунчере Akari.");
+    }
+    throw new Error(`MangaDex HTTP ${mResp.status}`);
+  }
   const mJson = (await mResp.json()) as {
     data: {
       id: string;
@@ -1331,7 +1648,11 @@ export async function webFetchMangaChapterPages(chapterId: string): Promise<stri
   const rpc = await tryRustRpc<string[]>("get_manga_chapter_pages", { chapterId });
   if (rpc.ok) return rpc.value;
 
-  const resp = await fetch(`${MANGADEX_API}/at-home/server/${encodeURIComponent(chapterId)}`);
+  const resp = await fetchWithTimeout(
+    `${MANGADEX_API}/at-home/server/${encodeURIComponent(chapterId)}`,
+    {},
+    FETCH_TIMEOUT_DEFAULT_MS
+  );
   if (!resp.ok) throw new Error(`MangaDex pages HTTP ${resp.status}`);
   const data = (await resp.json()) as {
     baseUrl: string;
@@ -1367,23 +1688,76 @@ interface AllohaDetailData {
   >;
 }
 
+function getAllohaPrimarySeasonKey(det: AllohaDetailData | null | undefined): string {
+  if (!det?.seasons) return "1";
+  if (det.seasons["1"]?.episodes) return "1";
+  const keys = Object.keys(det.seasons)
+    .map((k) => Number(k))
+    .filter((n) => Number.isFinite(n) && n > 0)
+    .sort((a, b) => a - b);
+  return keys.length > 0 ? String(keys[0]) : "1";
+}
+
 function countAllohaEpisodes(det: AllohaDetailData): number {
-  const s1 = det.seasons?.["1"]?.episodes;
-  return s1 ? Object.keys(s1).length : 1;
+  const sKey = getAllohaPrimarySeasonKey(det);
+  const sObj = det.seasons?.[sKey]?.episodes;
+  return sObj ? Object.keys(sObj).length : 1;
 }
 
 async function fetchAllohaDetail(imdbId: string): Promise<AllohaDetailData | null> {
   const cached = allohaDetailCache.get(imdbId);
   if (cached && Date.now() - cached.ts < 10 * 60_000) return cached.data;
   try {
-    const resp = await fetch(`${ALLOHA_API}/?token=${ALLOHA_TOKEN}&imdb=${encodeURIComponent(imdbId)}`);
+    const resp = await fetchWithTimeout(
+      `${ALLOHA_API}/?token=${ALLOHA_TOKEN}&imdb=${encodeURIComponent(imdbId)}`,
+      {},
+      FETCH_TIMEOUT_HEAVY_MS
+    );
     if (!resp.ok) return null;
-    const j = (await resp.json()) as { data?: AllohaDetailData | null };
+    const j = (await resp.json()) as { status?: string; data?: AllohaDetailData | null };
+    if (j.status === "error") return null;
     allohaDetailCache.set(imdbId, { ts: Date.now(), data: j.data ?? null });
     return j.data ?? null;
   } catch {
     return null;
   }
+}
+
+type RawAllohaListItem = {
+  id_imdb?: string;
+  name: string;
+  original_name?: string;
+  category?: string;
+  genre?: string | string[];
+  year?: number | string;
+  poster?: string;
+  rating_imdb?: number | string;
+  rating_kp?: number | string;
+  description?: string;
+  last_season?: number;
+};
+
+type RawCinemetaMeta = {
+  id: string;
+  name: string;
+  poster?: string;
+  background?: string;
+  imdbRating?: string;
+  releaseInfo?: string;
+  year?: string;
+  genres?: string[];
+  description?: string;
+};
+
+function isAnimatedAllohaItem(item: RawAllohaListItem): boolean {
+  const catLow = String(item.category || "").toLowerCase();
+  const gLow = splitCsv(item.genre, 12).join(" ").toLowerCase();
+  return (
+    catLow.includes("мульт") ||
+    gLow.includes("мульт") ||
+    gLow.includes("анимац") ||
+    gLow.includes("animation")
+  );
 }
 
 export async function webFetchCinemaCatalog(filter: CinemaCatalogFilter): Promise<CinemaCatalogResponse> {
@@ -1409,127 +1783,176 @@ export async function webFetchCinemaCatalog(filter: CinemaCatalogFilter): Promis
       prev.name = it.name;
     }
     if (!prev.poster && it.poster) prev.poster = it.poster;
+    if (!prev.background && it.background) prev.background = it.background;
     if (!prev.imdbRating && it.imdbRating) prev.imdbRating = it.imdbRating;
     if (!prev.kpRating && it.kpRating) prev.kpRating = it.kpRating;
+    if (!prev.releaseInfo && it.releaseInfo) prev.releaseInfo = it.releaseInfo;
+    if (!prev.originalName && it.originalName) prev.originalName = it.originalName;
+    if ((!prev.genres || prev.genres.length === 0) && it.genres?.length) prev.genres = it.genres;
     if (!prev.description && it.description) prev.description = it.description;
+  };
+
+  const pushAllohaList = (list: RawAllohaListItem[]) => {
+    for (const item of list) {
+      if (!item.id_imdb?.startsWith("tt")) continue;
+      if (isCartoons && !isAnimatedAllohaItem(item)) continue;
+      const catLow = String(item.category || "").toLowerCase();
+      const k = catLow.includes("сериал") || (Number(item.last_season) || 0) > 0 ? "series" : "movie";
+      if (filter.kind !== "all" && k !== filter.kind) continue;
+      const genres = splitCsv(item.genre, 4);
+      if (isCartoons && filter.genre) {
+        const gLow = genres.join(" ").toLowerCase();
+        const want = filter.genre.toLowerCase();
+        if (!gLow.includes(want)) {
+          // Don't drop Alloha Russian-genre items blindly on English genre filter unless we know it differs
+          const ruMap: Record<string, string> = {
+            adventure: "приключ",
+            comedy: "комед",
+            fantasy: "фэнтез",
+            family: "семейн",
+            "sci-fi": "фантаст",
+            action: "боевик",
+            drama: "драм",
+            mystery: "детект",
+          };
+          if (!ruMap[want] || !gLow.includes(ruMap[want])) continue;
+        }
+      }
+      mergeItem(
+        {
+          id: item.id_imdb,
+          kind: k,
+          name: item.name,
+          originalName: item.original_name ?? null,
+          poster: upgradeHttps(item.poster) || `https://images.metahub.space/poster/medium/${item.id_imdb}/img`,
+          background: null,
+          imdbRating: formatRating(item.rating_imdb),
+          kpRating: formatRating(item.rating_kp),
+          releaseInfo: item.year ? String(item.year) : null,
+          genres,
+          description: item.description ? stripHtml(item.description) : null,
+          source: "Alloha",
+        },
+        true
+      );
+    }
   };
 
   if (q) {
     const [alRes, cmM, cmS] = await Promise.allSettled([
-      fetch(`${ALLOHA_API}/?token=${ALLOHA_TOKEN}&list&name=${encodeURIComponent(q)}&page=${page}`).then((r) =>
-        r.ok ? r.json() : null
-      ),
+      fetchWithTimeout(
+        `${ALLOHA_API}/?token=${ALLOHA_TOKEN}&list&name=${encodeURIComponent(q)}&page=${page}`,
+        {},
+        FETCH_TIMEOUT_HEAVY_MS
+      ).then((r) => (r.ok ? r.json() : null)),
       filter.kind !== "series"
-        ? fetch(`${CINEMETA_BASE}/catalog/movie/top/search=${encodeURIComponent(q)}.json`).then((r) =>
-            r.ok ? r.json() : null
-          )
+        ? fetchWithTimeout(
+            `${CINEMETA_BASE}/catalog/movie/top/search=${encodeURIComponent(q)}.json`,
+            {},
+            FETCH_TIMEOUT_DEFAULT_MS
+          ).then((r) => (r.ok ? r.json() : null))
         : Promise.resolve(null),
       filter.kind !== "movie"
-        ? fetch(`${CINEMETA_BASE}/catalog/series/top/search=${encodeURIComponent(q)}.json`).then((r) =>
-            r.ok ? r.json() : null
-          )
+        ? fetchWithTimeout(
+            `${CINEMETA_BASE}/catalog/series/top/search=${encodeURIComponent(q)}.json`,
+            {},
+            FETCH_TIMEOUT_DEFAULT_MS
+          ).then((r) => (r.ok ? r.json() : null))
         : Promise.resolve(null),
     ]);
 
-    if (alRes.status === "fulfilled" && alRes.value?.data) {
-      sources.push("Alloha RU");
-      hasNextPage = Boolean(alRes.value.next_page);
-      for (const item of alRes.value.data as Array<{
-        id_imdb?: string;
-        name: string;
-        original_name?: string;
-        category?: string;
-        genre?: string;
-        year?: number;
-        poster?: string;
-        rating_imdb?: number;
-        rating_kp?: number;
-        description?: string;
-        last_season?: number;
-      }>) {
-        if (!item.id_imdb?.startsWith("tt")) continue;
-        const catLow = (item.category || "").toLowerCase();
-        const gLow = (item.genre || "").toLowerCase();
-        if (isCartoons && !catLow.includes("мульт") && !gLow.includes("мульт") && !gLow.includes("анимац") && !gLow.includes("animation")) {
-          continue;
-        }
-        const k = catLow.includes("сериал") || (item.last_season ?? 0) > 0 ? "series" : "movie";
-        if (filter.kind !== "all" && k !== filter.kind) continue;
-        mergeItem(
-          {
-            id: item.id_imdb,
-            kind: k,
-            name: item.name,
-            originalName: item.original_name ?? null,
-            poster: item.poster || `https://images.metahub.space/poster/medium/${item.id_imdb}/img`,
-            background: null,
-            imdbRating: item.rating_imdb ? item.rating_imdb.toFixed(1) : null,
-            kpRating: item.rating_kp ? item.rating_kp.toFixed(1) : null,
-            releaseInfo: item.year ? String(item.year) : null,
-            genres: (item.genre || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 4),
-            description: item.description ?? null,
-            source: "Alloha",
-          },
-          true
+    let hasAllohaExactMatch = false;
+    if (alRes.status === "fulfilled" && alRes.value?.status !== "error" && Array.isArray(alRes.value?.data)) {
+      const alData = alRes.value.data as RawAllohaListItem[];
+      pushAllohaList(alData);
+      if (byId.size > 0) {
+        sources.push("Alloha RU");
+        hasNextPage = Boolean(alRes.value.next_page);
+        hasAllohaExactMatch = Array.from(byId.values()).some(
+          (it) =>
+            titleTokenScore(it.name, q) >= 0.85 ||
+            titleTokenScore(it.originalName || "", q) >= 0.85
         );
       }
     }
 
-    const pushCm = (val: { metas?: Array<{ id: string; name: string; poster?: string; background?: string; imdbRating?: string; releaseInfo?: string; year?: string; genres?: string[]; description?: string }> } | null, kind: string) => {
-      if (!val?.metas?.length) return;
-      if (!sources.includes("Cinemeta")) sources.push("Cinemeta");
-      for (const m of val.metas) {
-        if (!m.id.startsWith("tt") || !m.poster) continue;
-        mergeItem({
-          id: m.id,
-          kind,
-          name: m.name,
-          poster: m.poster,
-          background: m.background ?? null,
-          imdbRating: m.imdbRating || null,
-          releaseInfo: m.releaseInfo || m.year || null,
-          genres: m.genres ?? [],
-          description: m.description ?? null,
-          source: "Cinemeta",
-        });
+    const cmCandidates: Array<{ m: RawCinemetaMeta; kind: "movie" | "series" }> = [];
+    const collectCm = (val: { metas?: RawCinemetaMeta[] } | null, kind: "movie" | "series") => {
+      for (const m of val?.metas ?? []) {
+        if (!m.id?.startsWith("tt")) continue;
+        cmCandidates.push({ m, kind });
       }
     };
-    if (cmM.status === "fulfilled") pushCm(cmM.value, "movie");
-    if (cmS.status === "fulfilled") pushCm(cmS.value, "series");
-  } else {
-    const cmGenre = isCartoons ? "Animation" : filter.genre || "";
-    const catId = filter.sort === "rating" ? "imdbRating" : "top";
-    const buildCmUrl = (mt: "movie" | "series") => {
-      if (filter.year) {
-        const extra = skip > 0 ? `genre=${filter.year}&skip=${skip}` : `genre=${filter.year}`;
-        return `${CINEMETA_CATALOGS}/catalog/${mt}/year/${extra}.json`;
-      }
-      const parts: string[] = [];
-      if (cmGenre) parts.push(`genre=${encodeURIComponent(cmGenre)}`);
-      if (skip > 0) parts.push(`skip=${skip}`);
-      return parts.length
-        ? `${CINEMETA_CATALOGS}/catalog/${mt}/${catId}/${parts.join("&")}.json`
-        : `${CINEMETA_CATALOGS}/catalog/${mt}/${catId}.json`;
-    };
-    const [mRes, sRes] = await Promise.allSettled([
-      filter.kind !== "series" ? fetch(buildCmUrl("movie")).then((r) => (r.ok ? r.json() : null)) : Promise.resolve(null),
-      filter.kind !== "movie" ? fetch(buildCmUrl("series")).then((r) => (r.ok ? r.json() : null)) : Promise.resolve(null),
-    ]);
-    const pushList = (val: { metas?: Array<{ id: string; name: string; poster?: string; background?: string; imdbRating?: string; releaseInfo?: string; year?: string; genres?: string[]; description?: string }> } | null, kind: string) => {
-      if (!val?.metas?.length) return;
-      if (!sources.includes("Cinemeta")) sources.push("Cinemeta");
-      if (val.metas.length >= 40) hasNextPage = true;
-      for (const m of val.metas) {
-        if (!m.id.startsWith("tt") || !m.poster) continue;
-        if (isCartoons && filter.genre && !(m.genres ?? []).some((g) => g.toLowerCase() === filter.genre!.toLowerCase())) {
-          continue;
+    if (cmM.status === "fulfilled") collectCm(cmM.value, "movie");
+    if (cmS.status === "fulfilled") collectCm(cmS.value, "series");
+
+    if (isCartoons) {
+      // Cinemeta search omits genres, so merge metadata only for IDs already verified animated,
+      // and only probe Cinemeta meta directly if Alloha returned zero animated matches.
+      for (const { m, kind } of cmCandidates) {
+        if (byId.has(m.id)) {
+          mergeItem({
+            id: m.id,
+            kind,
+            name: m.name,
+            poster: upgradeHttps(m.poster) || null,
+            background: upgradeHttps(m.background) || null,
+            imdbRating: m.imdbRating || null,
+            releaseInfo: m.releaseInfo || m.year || null,
+            genres: m.genres ?? [],
+            description: m.description ?? null,
+            source: "Cinemeta",
+          });
         }
+      }
+      if (byId.size === 0 && cmCandidates.length > 0) {
+        const probe = await Promise.allSettled(
+          cmCandidates
+            .filter(({ m }) => Boolean(m.releaseInfo || m.year))
+            .slice(0, 8)
+            .map(({ m, kind }) =>
+              fetchWithTimeout(
+                `${CINEMETA_BASE}/meta/${kind}/${encodeURIComponent(m.id)}.json`,
+                {},
+                FETCH_TIMEOUT_DEFAULT_MS
+              )
+                .then((r) => (r.ok ? r.json() : null))
+                .then((j) => ({ meta: j?.meta as RawCinemetaMeta | undefined, fallback: m, kind }))
+            )
+        );
+        for (const res of probe) {
+          if (res.status !== "fulfilled" || !res.value.meta) continue;
+          const meta = res.value.meta;
+          if (!(meta.genres ?? []).some((g) => g.toLowerCase() === "animation")) continue;
+          if (!sources.includes("Cinemeta")) sources.push("Cinemeta");
+          mergeItem({
+            id: meta.id,
+            kind: res.value.kind,
+            name: meta.name || res.value.fallback.name,
+            poster: upgradeHttps(meta.poster || res.value.fallback.poster) || null,
+            background: upgradeHttps(meta.background || res.value.fallback.background) || null,
+            imdbRating: meta.imdbRating || null,
+            releaseInfo: meta.releaseInfo || meta.year || null,
+            genres: meta.genres ?? [],
+            description: meta.description ?? null,
+            source: "Cinemeta",
+          });
+        }
+      }
+    } else {
+      // Avoid piling obscure Cinemeta search items (many lacking metahub posters -> 404)
+      // on top of an exact Cyrillic Alloha match.
+      const skipExtraCm = hasCyrillic(q) && (hasAllohaExactMatch || byId.size >= 3);
+      for (const { m, kind } of cmCandidates) {
+        const exists = byId.has(m.id);
+        if (!exists && (skipExtraCm || !m.poster || !(m.releaseInfo || m.year))) continue;
+        if (!sources.includes("Cinemeta")) sources.push("Cinemeta");
         mergeItem({
           id: m.id,
           kind,
           name: m.name,
-          poster: m.poster,
-          background: m.background ?? null,
+          poster: upgradeHttps(m.poster) || null,
+          background: upgradeHttps(m.background) || null,
           imdbRating: m.imdbRating || null,
           releaseInfo: m.releaseInfo || m.year || null,
           genres: m.genres ?? [],
@@ -1537,9 +1960,93 @@ export async function webFetchCinemaCatalog(filter: CinemaCatalogFilter): Promis
           source: "Cinemeta",
         });
       }
-    };
-    if (mRes.status === "fulfilled") pushList(mRes.value, "movie");
-    if (sRes.status === "fulfilled") pushList(sRes.value, "series");
+    }
+  } else {
+    const useAllohaBrowse = filter.sort === "views" || (filter.sort === "year" && !filter.year);
+    if (useAllohaBrowse) {
+      const order = filter.sort === "year" ? "year" : "views";
+      const genreParam = isCartoons ? `&genre=${encodeURIComponent("мультфильм")}` : "";
+      const listParam =
+        filter.kind === "movie" ? "list=movie" : filter.kind === "series" ? "list=serial" : "list";
+      try {
+        const resp = await fetchWithTimeout(
+          `${ALLOHA_API}/?token=${ALLOHA_TOKEN}&${listParam}${genreParam}&order=${order}&page=${page}`,
+          {},
+          FETCH_TIMEOUT_HEAVY_MS
+        );
+        if (resp.ok) {
+          const j = (await resp.json()) as {
+            status?: string;
+            next_page?: boolean;
+            data?: RawAllohaListItem[];
+          };
+          if (j.status !== "error" && Array.isArray(j.data)) {
+            pushAllohaList(j.data);
+            if (byId.size > 0) {
+              sources.push("Alloha RU");
+              hasNextPage = Boolean(j.next_page);
+            }
+          }
+        }
+      } catch {
+        // fall through to Cinemeta browse
+      }
+    }
+
+    if (byId.size === 0) {
+      const targetYear = filter.year || (filter.sort === "year" ? new Date().getFullYear() : undefined);
+      const cmGenre = isCartoons ? "Animation" : filter.genre || "";
+      const catId = filter.sort === "rating" ? "imdbRating" : "top";
+      const buildCmUrl = (mt: "movie" | "series") => {
+        if (targetYear) {
+          const extra = skip > 0 ? `genre=${targetYear}&skip=${skip}` : `genre=${targetYear}`;
+          return `${CINEMETA_CATALOGS}/catalog/${mt}/year/${extra}.json`;
+        }
+        const parts: string[] = [];
+        if (cmGenre) parts.push(`genre=${encodeURIComponent(cmGenre)}`);
+        if (skip > 0) parts.push(`skip=${skip}`);
+        return parts.length
+          ? `${CINEMETA_CATALOGS}/catalog/${mt}/${catId}/${parts.join("&")}.json`
+          : `${CINEMETA_CATALOGS}/catalog/${mt}/${catId}.json`;
+      };
+      const [mRes, sRes] = await Promise.allSettled([
+        filter.kind !== "series"
+          ? fetchWithTimeout(buildCmUrl("movie"), {}, FETCH_TIMEOUT_DEFAULT_MS).then((r) => (r.ok ? r.json() : null))
+          : Promise.resolve(null),
+        filter.kind !== "movie"
+          ? fetchWithTimeout(buildCmUrl("series"), {}, FETCH_TIMEOUT_DEFAULT_MS).then((r) => (r.ok ? r.json() : null))
+          : Promise.resolve(null),
+      ]);
+      const pushList = (val: { metas?: RawCinemetaMeta[] } | null, kind: string) => {
+        if (!val?.metas?.length) return;
+        if (!sources.includes("Cinemeta")) sources.push("Cinemeta");
+        if (val.metas.length >= 40) hasNextPage = true;
+        for (const m of val.metas) {
+          if (!m.id?.startsWith("tt") || !m.poster) continue;
+          const genres = m.genres ?? [];
+          if (isCartoons && !genres.some((g) => g.toLowerCase() === "animation")) {
+            continue;
+          }
+          if (isCartoons && filter.genre && !genres.some((g) => g.toLowerCase() === filter.genre!.toLowerCase())) {
+            continue;
+          }
+          mergeItem({
+            id: m.id,
+            kind,
+            name: m.name,
+            poster: upgradeHttps(m.poster) || null,
+            background: upgradeHttps(m.background) || null,
+            imdbRating: m.imdbRating || null,
+            releaseInfo: m.releaseInfo || m.year || null,
+            genres,
+            description: m.description ?? null,
+            source: "Cinemeta",
+          });
+        }
+      };
+      if (mRes.status === "fulfilled") pushList(mRes.value, "movie");
+      if (sRes.status === "fulfilled") pushList(sRes.value, "series");
+    }
   }
 
   return {
@@ -1594,7 +2101,13 @@ export async function webFetchCinemaDetail(
 
   const mt = kind === "movie" ? "movie" : "series";
   const [cmRes, al] = await Promise.all([
-    fetch(`${CINEMETA_BASE}/meta/${mt}/${encodeURIComponent(imdbId)}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    fetchWithTimeout(
+      `${CINEMETA_BASE}/meta/${mt}/${encodeURIComponent(imdbId)}.json`,
+      {},
+      FETCH_TIMEOUT_DEFAULT_MS
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
     fetchAllohaDetail(imdbId),
   ]);
 
@@ -1629,20 +2142,26 @@ export async function webFetchCinemaDetail(
       }
     | undefined;
 
+  if (!m && !al) {
+    throw new Error("Не удалось загрузить данные о тайтле. Попробуйте позже.");
+  }
+
   const episodes: CinemaEpisode[] = [];
+  const episodeKeys = new Set<string>();
   const seasonSet = new Set<number>();
   for (const v of m?.videos ?? []) {
     const s = v.season;
     const ep = v.episode ?? v.number;
     if (!s || !ep || s <= 0 || ep <= 0) continue;
     seasonSet.add(s);
+    episodeKeys.add(`${s}:${ep}`);
     episodes.push({
       id: v.id,
       season: s,
       episode: ep,
       title: v.name || v.title || `Серия ${ep}`,
       overview: v.overview || v.description || null,
-      thumbnail: v.thumbnail ?? null,
+      thumbnail: upgradeHttps(v.thumbnail) ?? null,
       released: v.released || v.firstAired || null,
     });
   }
@@ -1653,9 +2172,11 @@ export async function webFetchCinemaDetail(
       seasonSet.add(sNum);
       for (const epStr of Object.keys(sObj.episodes ?? {})) {
         const epNum = parseInt(epStr, 10);
-        if (epNum > 0 && !episodes.some((e) => e.season === sNum && e.episode === epNum)) {
+        const key = `${sNum}:${epNum}`;
+        if (epNum > 0 && !episodeKeys.has(key)) {
+          episodeKeys.add(key);
           episodes.push({
-            id: `${imdbId}:${sNum}:${epNum}`,
+            id: `${imdbId}:${key}`,
             season: sNum,
             episode: epNum,
             title: `Серия ${epNum}`,
@@ -1671,13 +2192,24 @@ export async function webFetchCinemaDetail(
 
   if (mt === "series" && episodes.length === 0) {
     try {
-      const show = await fetch(`${TVMAZE_BASE}/lookup/shows?imdb=${encodeURIComponent(imdbId)}`).then((r) =>
-        r.ok ? r.json() : null
-      );
+      const show = await fetchWithTimeout(
+        `${TVMAZE_BASE}/lookup/shows?imdb=${encodeURIComponent(imdbId)}`,
+        {},
+        FETCH_TIMEOUT_DEFAULT_MS
+      ).then((r) => (r.ok ? r.json() : null));
       if (show?.id) {
-        const tveps = (await fetch(`${TVMAZE_BASE}/shows/${show.id}/episodes`).then((r) =>
-          r.ok ? r.json() : []
-        )) as Array<{ season?: number; number?: number; name?: string; summary?: string; airdate?: string; image?: { medium?: string } }>;
+        const tveps = (await fetchWithTimeout(
+          `${TVMAZE_BASE}/shows/${show.id}/episodes`,
+          {},
+          FETCH_TIMEOUT_DEFAULT_MS
+        ).then((r) => (r.ok ? r.json() : []))) as Array<{
+          season?: number;
+          number?: number;
+          name?: string;
+          summary?: string;
+          airdate?: string;
+          image?: { medium?: string };
+        }>;
         for (const e of tveps) {
           if (!e.season || !e.number) continue;
           seasonSet.add(e.season);
@@ -1687,7 +2219,7 @@ export async function webFetchCinemaDetail(
             episode: e.number,
             title: e.name || `Серия ${e.number}`,
             overview: e.summary ? stripHtml(e.summary) : null,
-            thumbnail: e.image?.medium ?? null,
+            thumbnail: upgradeHttps(e.image?.medium) ?? null,
             released: e.airdate ?? null,
           });
         }
@@ -1706,23 +2238,23 @@ export async function webFetchCinemaDetail(
       id: imdbId,
       kind: mt,
       name: displayName,
-      poster: m?.poster || al?.poster || `https://images.metahub.space/poster/medium/${imdbId}/img`,
-      background: m?.background ?? null,
-      imdbRating: m?.imdbRating || (al?.rating_imdb ? al.rating_imdb.toFixed(1) : null),
-      kpRating: al?.rating_kp ? al.rating_kp.toFixed(1) : null,
+      poster: upgradeHttps(m?.poster || al?.poster) || `https://images.metahub.space/poster/medium/${imdbId}/img`,
+      background: upgradeHttps(m?.background) ?? null,
+      imdbRating: m?.imdbRating || formatRating(al?.rating_imdb),
+      kpRating: formatRating(al?.rating_kp),
       releaseInfo: m?.releaseInfo || m?.year || (al?.year ? String(al.year) : null),
-      genres: m?.genres ?? (al?.genre || "").split(",").map((s) => s.trim()).filter(Boolean),
-      description: al?.description || m?.description || null,
+      genres: m?.genres?.length ? m.genres : splitCsv(al?.genre, 8),
+      description: al?.description ? stripHtml(al.description) : m?.description ? stripHtml(m.description) : null,
       originalName: origName,
       lastSeason: al?.last_season ?? null,
       country: al?.country ?? null,
       source: m ? "Cinemeta" : "Alloha",
     },
     runtime: m?.runtime || al?.time || null,
-    cast: m?.cast?.length ? m.cast : (al?.actors || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 12),
-    director: m?.director?.length ? m.director : (al?.directors || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 8),
+    cast: m?.cast?.length ? m.cast : splitCsv(al?.actors, 12),
+    director: m?.director?.length ? m.director : splitCsv(al?.directors, 8),
     trailerYoutubeId: m?.trailers?.[0]?.source ?? null,
-    trailerIframeUrl: al?.iframe_trailer || null,
+    trailerIframeUrl: normalizeHttpUrl(al?.iframe_trailer) ?? null,
     country: al?.country ?? null,
     seasons: Array.from(seasonSet).sort((a, b) => a - b),
     episodes,
@@ -1776,7 +2308,7 @@ async function fetchCollapsBrowserStreams(
       ? `${COLLAPS_API}/embed/imdb/${encodeURIComponent(imdbId)}?season=${season}&episode=${episode}`
       : `${COLLAPS_API}/embed/imdb/${encodeURIComponent(imdbId)}`;
 
-  const resp = await fetch(embedUrl);
+  const resp = await fetchWithTimeout(embedUrl, {}, FETCH_TIMEOUT_HEAVY_MS);
   if (!resp.ok) return [];
   const html = await resp.text();
   const mp = html.indexOf("makePlayer(");
@@ -1790,24 +2322,32 @@ async function fetchCollapsBrowserStreams(
   if (mt === "series") {
     const sJson = extractBalancedJson(scope, "seasons:", "[", "]");
     if (!sJson) return [];
-    const seasons = JSON.parse(sJson) as Array<{
-      season: number;
+    let seasons: Array<{
+      season: number | string;
       episodes: Array<{
-        episode: string;
+        episode: string | number;
         hls?: string;
         audio?: { names?: string[] };
         cc?: Array<{ url?: string; name?: string }>;
       }>;
     }>;
-    const ep = seasons.find((s) => s.season === season)?.episodes.find((e) => e.episode === String(episode));
+    try {
+      seasons = JSON.parse(sJson);
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(seasons)) return [];
+    const ep = seasons
+      .find((s) => Number(s.season) === season)
+      ?.episodes?.find((e) => String(e.episode) === String(episode));
     if (!ep?.hls) return [];
-    hlsUrl = ep.hls;
-    voiceNames = ep.audio?.names ?? [];
-    ccTracks = ep.cc ?? [];
+    hlsUrl = normalizeHttpUrl(ep.hls.replace(/\\\//g, "/")) || "";
+    voiceNames = Array.isArray(ep.audio?.names) ? ep.audio!.names! : [];
+    ccTracks = Array.isArray(ep.cc) ? ep.cc : [];
   } else {
-    const m = scope.match(/hls:\s*"(https?:\/\/[^"]+\.m3u8[^"]*)"/);
+    const m = scope.match(/["']?hls["']?\s*:\s*["']((?:https?:)?\\?\/\\?\/[^"']+\.m3u8[^"']*)["']/i);
     if (!m) return [];
-    hlsUrl = m[1].replace(/\\\//g, "/");
+    hlsUrl = normalizeHttpUrl(m[1].replace(/\\\//g, "/")) || "";
     const aJson = extractBalancedJson(scope, "audio:", "{", "}");
     if (aJson) {
       try {
@@ -1825,22 +2365,33 @@ async function fetchCollapsBrowserStreams(
       }
     }
   }
+  if (!hlsUrl) return [];
 
-  const mResp = await fetch(hlsUrl);
+  const mResp = await fetchWithTimeout(hlsUrl, {}, 15_000);
   if (!mResp.ok) return [];
   const masterText = await mResp.text();
   if (!masterText.includes("#EXTM3U")) return [];
 
-  const maxH = Array.from(masterText.matchAll(/RESOLUTION=\d+x(\d+)/g)).reduce(
-    (mx, m) => Math.max(mx, parseInt(m[1], 10) || 0),
-    0
-  );
-  const quality = maxH >= 1900 ? "4K" : maxH >= 1000 ? "1080p" : maxH >= 700 ? "720p" : "HD";
+  let maxW = 0;
+  let maxH = 0;
+  for (const res of masterText.matchAll(/RESOLUTION=(\d+)x(\d+)/g)) {
+    maxW = Math.max(maxW, parseInt(res[1], 10) || 0);
+    maxH = Math.max(maxH, parseInt(res[2], 10) || 0);
+  }
+  const quality =
+    maxW >= 3600 || maxH >= 1900
+      ? "4K"
+      : maxW >= 1800 || maxH >= 1000
+        ? "1080p"
+        : maxW >= 1200 || maxH >= 700
+          ? "720p"
+          : "HD";
 
   const subtitles: SubtitleTrack[] = [];
   for (let idx = 0; idx < ccTracks.length; idx++) {
     const cc = ccTracks[idx];
-    if (!cc.url || !cc.url.startsWith("http")) continue;
+    const cleanUrl = normalizeHttpUrl(cc.url);
+    if (!cleanUrl) continue;
     const lbl = cc.name || `Субтитры #${idx + 1}`;
     if (lbl.toLowerCase() === "delete") continue;
     const low = lbl.toLowerCase();
@@ -1848,56 +2399,74 @@ async function fetchCollapsBrowserStreams(
       id: `collaps:cc:${idx}`,
       label: lbl,
       language: low.includes("укр") || low.includes("ukr") ? "uk" : low.includes("рус") ? "ru" : low.includes("eng") ? "en" : "und",
-      url: cc.url,
+      url: cleanUrl,
       proxyUrl: null,
       default: false,
     });
   }
 
-  const audio0Count = masterText
-    .split(/\r?\n/)
-    .filter((ln) => ln.startsWith("#EXT-X-MEDIA:") && ln.includes('GROUP-ID="audio0"')).length;
+  const lines = masterText.split(/\r?\n/).map((ln) => ln.trim());
+  let targetGroup = "audio0";
+  const hasAudio0 = lines.some(
+    (ln) => ln.startsWith("#EXT-X-MEDIA:") && ln.includes("TYPE=AUDIO") && ln.includes('GROUP-ID="audio0"')
+  );
+  if (!hasAudio0) {
+    const firstAudio = lines.find((ln) => ln.startsWith("#EXT-X-MEDIA:") && ln.includes("TYPE=AUDIO"));
+    const grpMatch = firstAudio?.match(/GROUP-ID="([^"]+)"/);
+    if (grpMatch) targetGroup = grpMatch[1];
+  }
+  const audioLines = lines.filter(
+    (ln) => ln.startsWith("#EXT-X-MEDIA:") && ln.includes("TYPE=AUDIO") && ln.includes(`GROUP-ID="${targetGroup}"`)
+  );
 
+  const groupKey = `${mt}:${imdbId}:${season}:${episode}`;
   const opts: CinemaStreamOption[] = [];
-  if (audio0Count === 0) {
+  if (audioLines.length === 0) {
     const rewritten = rewriteCollapsM3u8Wasm(masterText, hlsUrl, [], -1);
+    const proxyUrl = rewritten.includes("#EXTM3U")
+      ? getOrCreatePlaylistBlobUrl(groupKey, "default", rewritten)
+      : null;
     opts.push({
       id: `collaps:default:${season}:${episode}`,
       sourceName: `Collaps ${quality}`,
       label: `Основная озвучка [RU/UA · Прямой ${quality}]`,
       quality,
       url: hlsUrl,
-      proxyUrl: createPlaylistBlobUrl(rewritten),
+      proxyUrl,
       streamKind: "directVideo",
       mimeType: "application/x-mpegURL",
       language: "RU",
       kind: "dub",
       adFree: true,
       sandboxStrict: false,
-      subtitles,
+      subtitles: subtitles.map((s) => ({ ...s })),
     });
     return opts;
   }
 
-  for (let i = 0; i < audio0Count; i++) {
-    const rawName = (voiceNames[i] || `Озвучка #${i + 1}`).trim();
+  for (let i = 0; i < audioLines.length; i++) {
+    const m3u8Name = audioLines[i].match(/NAME="([^"]*)"/)?.[1]?.trim();
+    const rawName = (voiceNames[i] || m3u8Name || `Озвучка #${i + 1}`).trim();
     if (rawName.toLowerCase() === "delete") continue;
     const cls = classifyTrackWasm(rawName);
     const rewritten = rewriteCollapsM3u8Wasm(masterText, hlsUrl, voiceNames, i);
+    const proxyUrl = rewritten.includes("#EXTM3U")
+      ? getOrCreatePlaylistBlobUrl(groupKey, `track:${i}`, rewritten)
+      : null;
     opts.push({
       id: `collaps:${i}:${season}:${episode}`,
       sourceName: `Collaps ${cls.tag}`,
       label: `${rawName} ${cls.tag} · Прямой ${quality}`,
       quality,
       url: hlsUrl,
-      proxyUrl: createPlaylistBlobUrl(rewritten),
+      proxyUrl,
       streamKind: "directVideo",
       mimeType: "application/x-mpegURL",
       language: cls.language,
       kind: cls.kind,
       adFree: true,
       sandboxStrict: false,
-      subtitles,
+      subtitles: subtitles.map((s) => ({ ...s })),
     });
   }
 
@@ -1938,9 +2507,11 @@ export async function webFetchCinemaStreams(
   const [collapsRes, allohaDet, osRes] = await Promise.allSettled([
     fetchCollapsBrowserStreams(mt, imdbId, s, e),
     fetchAllohaDetail(imdbId),
-    fetch(`${OPENSUBTITLES_V3}/${mt}/${mt === "series" ? `${imdbId}:${s}:${e}` : imdbId}.json`).then((r) =>
-      r.ok ? r.json() : null
-    ),
+    fetchWithTimeout(
+      `${OPENSUBTITLES_V3}/${mt}/${mt === "series" ? `${imdbId}:${s}:${e}` : imdbId}.json`,
+      {},
+      FETCH_TIMEOUT_DEFAULT_MS
+    ).then((r) => (r.ok ? r.json() : null)),
   ]);
 
   const opts: CinemaStreamOption[] = [];
@@ -1950,7 +2521,7 @@ export async function webFetchCinemaStreams(
     opts.push(...collapsRes.value);
   }
 
-  const osSubs: SubtitleTrack[] = [];
+  const rawOsSubs: SubtitleTrack[] = [];
   if (osRes.status === "fulfilled" && Array.isArray(osRes.value?.subtitles)) {
     for (const [osLang, iso, title] of [
       ["rus", "ru", "Русские"],
@@ -1959,27 +2530,35 @@ export async function webFetchCinemaStreams(
     ] as const) {
       let count = 0;
       for (const sub of osRes.value.subtitles as Array<{ id?: string; url?: string; lang?: string }>) {
-        if (sub.lang?.toLowerCase() !== osLang || !sub.url?.startsWith("http")) continue;
+        const cleanUrl = normalizeHttpUrl(sub.url);
+        if (sub.lang?.toLowerCase() !== osLang || !cleanUrl) continue;
         count += 1;
-        osSubs.push({
+        rawOsSubs.push({
           id: `os:${iso}:${sub.id || count}`,
           label: count === 1 ? title : `${title} #${count}`,
           language: iso,
-          url: sub.url,
+          url: cleanUrl,
           proxyUrl: null,
-          default: osSubs.length === 0,
+          default: rawOsSubs.length === 0,
         });
         if (count >= 2) break;
       }
     }
   }
 
+  // Convert SRT subtitles from OpenSubtitles v3 into browser-native WebVTT Blob URLs using Rust WASM
+  const osSubs: SubtitleTrack[] =
+    rawOsSubs.length > 0
+      ? await Promise.all(rawOsSubs.map((sub) => resolveSubtitleToVtt(sub)))
+      : [];
+
   // Alloha embed backups (work directly over HTTPS on https://akari-anime-cloud.web.app!)
   if (allohaDet.status === "fulfilled" && allohaDet.value) {
     const det = allohaDet.value;
     const seen = new Set<string>();
-    const addTr = (trId: string, rawName: string, iframe: string, quality?: string, uhd?: boolean, adv?: boolean) => {
-      if (!iframe.startsWith("http")) return;
+    const addTr = (trId: string, rawName: string, rawIframe: string, quality?: string, uhd?: boolean, adv?: boolean) => {
+      const iframe = normalizeHttpUrl(rawIframe);
+      if (!iframe) return;
       const cls = classifyTrackWasm(rawName);
       opts.push({
         id: `alloha:${trId}`,
@@ -2009,9 +2588,11 @@ export async function webFetchCinemaStreams(
       }
       for (const [id, tr] of Object.entries(det.translation_iframe ?? {})) {
         if (seen.has(id) || !tr.iframe) continue;
-        const iframe = tr.iframe.includes("season=")
-          ? tr.iframe
-          : `${tr.iframe}${tr.iframe.includes("?") ? "&" : "?"}season=${s}&episode=${e}`;
+        const normalized = normalizeHttpUrl(tr.iframe);
+        if (!normalized) continue;
+        const iframe = normalized.includes("season=")
+          ? normalized
+          : `${normalized}${normalized.includes("?") ? "&" : "?"}season=${s}&episode=${e}`;
         addTr(id, tr.name || `Озвучка #${id}`, iframe, tr.quality, tr.uhd, tr.adv);
       }
     } else {
@@ -2039,7 +2620,7 @@ export async function webFetchCinemaStreams(
       kind: "dub",
       adFree: false,
       sandboxStrict: false,
-      subtitles: osSubs,
+      subtitles: osSubs.map((x) => ({ ...x })),
     });
   }
 
@@ -2059,10 +2640,10 @@ export async function webFetchCinemaStreams(
     kind: "orig",
     adFree: false,
     sandboxStrict: false,
-    subtitles: osSubs,
+    subtitles: osSubs.map((x) => ({ ...x })),
   });
 
-  // Merge OpenSubtitles onto direct HLS options
+  // Merge converted WebVTT OpenSubtitles onto direct HLS options
   if (osSubs.length > 0) {
     for (const opt of opts) {
       if (opt.streamKind === "directVideo") {
@@ -2081,48 +2662,73 @@ export async function webFetchCinemaStreams(
 // Frame Search (trace.moe), GIFs, Local Persistence, Updates
 // ============================================================
 
-export async function webSearchAnimeByFrame(
-  imageBytes: number[],
-  mimeType: string,
-  includeAdult: boolean,
-  altCropBytes?: number[] | null,
-  imageUrl?: string | null
-): Promise<FrameSearchMatch[]> {
-  const rpc = await tryRustRpc<FrameSearchMatch[]>("search_anime_by_frame", {
-    imageBytes,
-    mimeType,
-    includeAdult,
-    altCropBytes: altCropBytes ?? null,
-    imageUrl: imageUrl ?? null,
-  });
-  if (rpc.ok) return rpc.value;
+function isSafePublicImageUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    if (u.username || u.password) return false;
+    const h = u.hostname.toLowerCase();
+    if (
+      h === "localhost" ||
+      h === "127.0.0.1" ||
+      h === "0.0.0.0" ||
+      h === "::1" ||
+      h === "[::1]" ||
+      h.endsWith(".local") ||
+      /^10\./.test(h) ||
+      /^192\.168\./.test(h) ||
+      /^169\.254\./.test(h) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
+type TraceMoePayload = {
+  result?: Array<{
+    anilist?: { id: number; idMal?: number; title?: { romaji?: string; english?: string; native?: string }; isAdult?: boolean };
+    episode?: number | null;
+    from?: number;
+    to?: number;
+    similarity?: number;
+    image?: string;
+    video?: string;
+  }>;
+};
+
+async function runTraceMoePass(
+  bytes: number[] | null,
+  mimeType: string,
+  imageUrl: string | null | undefined,
+  includeAdult: boolean,
+  matchedPass: string
+): Promise<FrameSearchMatch[]> {
   const url = imageUrl
-    ? `${TRACE_MOE}?anilistInfo&url=${encodeURIComponent(imageUrl)}`
+    ? `${TRACE_MOE}?anilistInfo&url=${encodeURIComponent(imageUrl.trim())}`
     : `${TRACE_MOE}?anilistInfo`;
-  const resp = await fetch(
+  const resp = await fetchWithTimeout(
     url,
     imageUrl
       ? { method: "GET" }
       : {
           method: "POST",
           headers: { "Content-Type": mimeType || "image/jpeg" },
-          body: new Uint8Array(imageBytes),
-        }
+          body: new Uint8Array(bytes || []),
+        },
+    FETCH_TIMEOUT_HEAVY_MS
   );
-  if (!resp.ok) throw new Error(`trace.moe HTTP ${resp.status}`);
-  const data = (await resp.json()) as {
-    result?: Array<{
-      anilist?: { id: number; idMal?: number; title?: { romaji?: string; english?: string; native?: string }; isAdult?: boolean };
-      episode?: number | null;
-      from?: number;
-      to?: number;
-      similarity?: number;
-      image?: string;
-      video?: string;
-    }>;
-  };
-
+  if (resp.status === 429) {
+    throw new Error("Слишком много запросов к поиску по кадру. Подождите 10–15 секунд и попробуйте снова.");
+  }
+  if (resp.status === 400) {
+    throw new Error("Не удалось распознать изображение. Попробуйте другой кадр (PNG/JPG).");
+  }
+  if (!resp.ok) throw new Error(`Поиск по кадру временно недоступен (HTTP ${resp.status}).`);
+  const data = (await resp.json()) as TraceMoePayload;
   return (data.result ?? [])
     .filter((r) => r.anilist && (includeAdult || !r.anilist.isAdult))
     .slice(0, 8)
@@ -2141,20 +2747,74 @@ export async function webSearchAnimeByFrame(
       similarity: Math.round((r.similarity ?? 0) * 1000) / 10,
       imageUrl: r.image ?? null,
       videoUrl: r.video ?? null,
-      matchedPass: "trace.moe (Web)",
+      matchedPass,
     }));
+}
+
+export async function webSearchAnimeByFrame(
+  imageBytes: number[],
+  mimeType: string,
+  includeAdult: boolean,
+  altCropBytes?: number[] | null,
+  imageUrl?: string | null
+): Promise<FrameSearchMatch[]> {
+  const rpc = await tryRustRpc<FrameSearchMatch[]>("search_anime_by_frame", {
+    imageBytes,
+    mimeType,
+    includeAdult,
+    altCropBytes: altCropBytes ?? null,
+    imageUrl: imageUrl ?? null,
+  });
+  if (rpc.ok) return rpc.value;
+
+  if (imageUrl && !isSafePublicImageUrl(imageUrl)) {
+    throw new Error("Укажите корректную публичную ссылку на изображение (http/https).");
+  }
+
+  let matches: FrameSearchMatch[] = [];
+  if (!imageUrl && altCropBytes && altCropBytes.length > 0) {
+    const [p1, p2] = await Promise.allSettled([
+      runTraceMoePass(imageBytes, mimeType, null, includeAdult, "Авто (полный кадр)"),
+      runTraceMoePass(altCropBytes, "image/jpeg", null, includeAdult, "Авто (центр 16:9)"),
+    ]);
+    const combined: FrameSearchMatch[] = [];
+    if (p1.status === "fulfilled") combined.push(...p1.value);
+    if (p2.status === "fulfilled") combined.push(...p2.value);
+    if (combined.length === 0) {
+      if (p1.status === "rejected") throw p1.reason;
+      if (p2.status === "rejected") throw p2.reason;
+    }
+    const dedup = new Map<string, FrameSearchMatch>();
+    for (const m of combined) {
+      const k = `${m.anilistId}:${m.episode ?? 0}:${Math.round(m.fromSec / 5)}`;
+      const prev = dedup.get(k);
+      if (!prev || m.similarity > prev.similarity) {
+        dedup.set(k, m);
+      }
+    }
+    matches = Array.from(dedup.values())
+      .sort((a, b) => b.similarity - a.similarity)
+      .slice(0, 8);
+  } else {
+    matches = await runTraceMoePass(imageBytes, mimeType, imageUrl, includeAdult, "trace.moe (Web)");
+  }
+
+  // Enrich Russian titles via Shikimori
+  await fetchShikimoriRuTitlesByMalIds(
+    matches.map((m) => m.idMal).filter((id): id is number => typeof id === "number" && id > 0)
+  );
+  return matches.map((m) => ({
+    ...m,
+    titleRussian: m.idMal ? ruTitleCache.get(m.idMal) ?? m.titleRussian : m.titleRussian,
+  }));
 }
 
 export async function webSearchSafeGifs(query: string, category?: string): Promise<SafeGifItem[]> {
   const rpc = await tryRustRpc<SafeGifItem[]>("search_safe_gifs", { query, category: category ?? null });
   if (rpc.ok) return rpc.value;
-  // Safe static SFW fallback when nekos.best blocks direct browser Origin without proxy
-  return [
-    { url: "https://nekos.best/api/v2/hug/2c6d4558-59e3-446c-8114-d8d19e5b9a22.gif", title: "Обнимашки", category: "hug", width: 498, height: 280 },
-    { url: "https://nekos.best/api/v2/wave/f30c2cc3-b5a5-4d9d-9a4e-b46a203e8969.gif", title: "Привет", category: "wave", width: 498, height: 280 },
-    { url: "https://nekos.best/api/v2/smile/34354728-1f90-4a84-9b70-06ef74f9d956.gif", title: "Улыбка", category: "smile", width: 498, height: 280 },
-    { url: "https://nekos.best/api/v2/thumbsup/c2243d7b-e90f-41f8-b29b-2c2e13c403a3.gif", title: "Класс", category: "thumbsup", width: 498, height: 280 },
-  ].filter((g) => !query || g.title.toLowerCase().includes(query.toLowerCase()) || g.category.includes(query.toLowerCase()));
+  // nekos.best blocks direct browser Origin requests with HTTP 403.
+  // Without an active akari-web Rust server, return empty cleanly so no 403 console errors fire.
+  return [];
 }
 
 export async function webImportExternalList(
@@ -2168,7 +2828,11 @@ export async function webImportExternalList(
 
 export async function webCheckForUpdate(): Promise<UpdateInfo> {
   try {
-    const resp = await fetch("/version.json");
+    const resp = await fetchWithTimeout(
+      `/version.json?_=${Date.now()}`,
+      { cache: "no-store" },
+      FETCH_TIMEOUT_RPC_MS
+    );
     if (resp.ok) {
       const v = (await resp.json()) as {
         version: string;
@@ -2212,14 +2876,17 @@ export async function webCheckForUpdate(): Promise<UpdateInfo> {
   };
 }
 
-// LocalStorage persistence synced with Firestore by App.tsx
+// LocalStorage persistence synced with Firestore by App.tsx (timestamps normalized to epoch seconds)
 export function webLoadWatchProgress(): WatchProgress[] {
-  return readJson<WatchProgress[]>(LS_PROGRESS, []).sort((a, b) => b.updatedAt - a.updatedAt);
+  return readJson<WatchProgress[]>(LS_PROGRESS, [])
+    .map((x) => ({ ...x, updatedAt: toEpochSec(x.updatedAt) }))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function webSaveWatchProgress(progress: WatchProgress): void {
+  const ts = toEpochSec(progress.updatedAt);
   const list = readJson<WatchProgress[]>(LS_PROGRESS, []).filter((x) => x.anilistId !== progress.anilistId);
-  list.unshift({ ...progress, updatedAt: progress.updatedAt || Date.now() });
+  list.unshift({ ...progress, updatedAt: ts });
   writeJson(LS_PROGRESS, list.slice(0, 200));
 
   const eps = readJson<Record<string, EpisodeProgress[]>>(LS_EP_PROGRESS, {});
@@ -2234,14 +2901,16 @@ export function webSaveWatchProgress(progress: WatchProgress): void {
     providerId: progress.providerId,
     voiceoverId: progress.voiceoverId,
     voiceoverName: progress.voiceoverName,
-    updatedAt: progress.updatedAt || Date.now(),
+    updatedAt: ts,
   });
   eps[key] = arr;
   writeJson(LS_EP_PROGRESS, eps);
 }
 
 export function webLoadAnimeEpisodesProgress(anilistId: number): EpisodeProgress[] {
-  return readJson<Record<string, EpisodeProgress[]>>(LS_EP_PROGRESS, {})[String(anilistId)] ?? [];
+  return (readJson<Record<string, EpisodeProgress[]>>(LS_EP_PROGRESS, {})[String(anilistId)] ?? []).map(
+    (x) => ({ ...x, updatedAt: toEpochSec(x.updatedAt) })
+  );
 }
 
 export function webRemoveWatchProgress(anilistId: number): void {
@@ -2249,26 +2918,37 @@ export function webRemoveWatchProgress(anilistId: number): void {
     LS_PROGRESS,
     readJson<WatchProgress[]>(LS_PROGRESS, []).filter((x) => x.anilistId !== anilistId)
   );
+  const eps = readJson<Record<string, EpisodeProgress[]>>(LS_EP_PROGRESS, {});
+  const key = String(anilistId);
+  if (key in eps) {
+    delete eps[key];
+    writeJson(LS_EP_PROGRESS, eps);
+  }
 }
 
 export function webLoadMangaProgress(): MangaProgress[] {
-  return readJson<MangaProgress[]>(LS_MANGA_PROGRESS, []).sort((a, b) => b.updatedAt - a.updatedAt);
+  return readJson<MangaProgress[]>(LS_MANGA_PROGRESS, [])
+    .map((x) => ({ ...x, updatedAt: toEpochSec(x.updatedAt) }))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function webSaveMangaProgress(progress: MangaProgress): void {
   const list = readJson<MangaProgress[]>(LS_MANGA_PROGRESS, []).filter((x) => x.mangaId !== progress.mangaId);
-  list.unshift({ ...progress, updatedAt: progress.updatedAt || Date.now() });
+  list.unshift({ ...progress, updatedAt: toEpochSec(progress.updatedAt) });
   writeJson(LS_MANGA_PROGRESS, list.slice(0, 200));
 }
 
 export function webLoadUserLists(status?: string | null): UserListItem[] {
-  const all = readJson<UserListItem[]>(LS_LISTS, []);
+  const all = readJson<UserListItem[]>(LS_LISTS, []).map((x) => ({
+    ...x,
+    updatedAt: toEpochSec(x.updatedAt),
+  }));
   return status ? all.filter((x) => x.status === status) : all;
 }
 
 export function webUpsertUserListItem(item: UserListItem): void {
   const all = readJson<UserListItem[]>(LS_LISTS, []).filter((x) => x.anilistId !== item.anilistId);
-  all.unshift(item);
+  all.unshift({ ...item, updatedAt: toEpochSec(item.updatedAt) });
   writeJson(LS_LISTS, all);
 }
 
@@ -2321,36 +3001,82 @@ export function webClearCache(): number {
 }
 
 export function webExportBackup(extraJson?: string): string {
+  let extra: unknown = undefined;
+  if (extraJson) {
+    try {
+      extra = JSON.parse(extraJson);
+    } catch {
+      extra = undefined;
+    }
+  }
   const payload = {
     app: "akari-web",
     version: WEB_APP_VERSION,
-    exportedAt: Date.now(),
+    exportedAt: Math.floor(Date.now() / 1000),
     watchProgress: webLoadWatchProgress(),
     userLists: webLoadUserLists(),
     mangaProgress: webLoadMangaProgress(),
-    extra: extraJson ? JSON.parse(extraJson) : undefined,
+    extra,
   };
   return JSON.stringify(payload, null, 2);
 }
 
 export function webImportBackup(jsonContent: string): number {
-  const data = JSON.parse(jsonContent) as {
-    watchProgress?: WatchProgress[];
-    userLists?: UserListItem[];
-    mangaProgress?: MangaProgress[];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonContent);
+  } catch {
+    throw new Error("Файл резервной копии повреждён (некорректный JSON).");
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Некорректный формат резервной копии.");
+  }
+  const data = parsed as {
+    watchProgress?: unknown;
+    userLists?: unknown;
+    mangaProgress?: unknown;
   };
   let count = 0;
-  for (const wp of data.watchProgress ?? []) {
-    webSaveWatchProgress(wp);
-    count += 1;
+  if (Array.isArray(data.watchProgress)) {
+    for (const wp of data.watchProgress) {
+      if (
+        wp &&
+        typeof wp === "object" &&
+        typeof (wp as WatchProgress).anilistId === "number" &&
+        Number.isFinite((wp as WatchProgress).anilistId) &&
+        typeof (wp as WatchProgress).episode === "number"
+      ) {
+        webSaveWatchProgress({ ...(wp as WatchProgress), updatedAt: toEpochSec((wp as WatchProgress).updatedAt) });
+        count += 1;
+      }
+    }
   }
-  for (const ul of data.userLists ?? []) {
-    webUpsertUserListItem(ul);
-    count += 1;
+  if (Array.isArray(data.userLists)) {
+    for (const ul of data.userLists) {
+      if (
+        ul &&
+        typeof ul === "object" &&
+        typeof (ul as UserListItem).anilistId === "number" &&
+        Number.isFinite((ul as UserListItem).anilistId) &&
+        typeof (ul as UserListItem).status === "string"
+      ) {
+        webUpsertUserListItem({ ...(ul as UserListItem), updatedAt: toEpochSec((ul as UserListItem).updatedAt) });
+        count += 1;
+      }
+    }
   }
-  for (const mp of data.mangaProgress ?? []) {
-    webSaveMangaProgress(mp);
-    count += 1;
+  if (Array.isArray(data.mangaProgress)) {
+    for (const mp of data.mangaProgress) {
+      if (
+        mp &&
+        typeof mp === "object" &&
+        typeof (mp as MangaProgress).mangaId === "string" &&
+        (mp as MangaProgress).mangaId.length > 0
+      ) {
+        webSaveMangaProgress({ ...(mp as MangaProgress), updatedAt: toEpochSec((mp as MangaProgress).updatedAt) });
+        count += 1;
+      }
+    }
   }
   return count;
 }

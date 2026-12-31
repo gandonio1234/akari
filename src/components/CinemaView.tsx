@@ -90,6 +90,31 @@ const SORT_OPTIONS = [
   { value: "year", label: "Новинки по году" },
 ];
 
+const GENRE_LABEL_MAP: Record<string, string> = Object.fromEntries(
+  [...MOVIE_GENRES, ...SERIES_EXTRA_GENRES]
+    .filter((g) => g.value)
+    .map((g) => [g.value.toLowerCase(), g.label])
+);
+
+function localizeCinemaGenre(raw: string, lang: LangCode): string {
+  if (lang !== "ru") return raw;
+  const k = raw.trim().toLowerCase();
+  if (GENRE_LABEL_MAP[k]) return GENRE_LABEL_MAP[k];
+  if (k === "science fiction") return "Фантастика";
+  if (k === "musical" || k === "music") return "Музыкальный";
+  if (k === "film-noir" || k === "noir") return "Нуар";
+  if (k === "short") return "Короткометражка";
+  if (k === "news") return "Новости";
+  return raw;
+}
+
+function formatCinemaRuntime(raw: string, lang: LangCode): string {
+  if (lang !== "ru") return raw;
+  return raw
+    .replace(/\b(\d+)\s*h(?:r|ours?)?\b/gi, "$1 ч")
+    .replace(/\b(\d+)\s*min(?:utes?|s)?\b/gi, "$1 мин");
+}
+
 const YEAR_OPTIONS = (() => {
   const out = [{ value: "", label: "Любой год" }];
   const cur = new Date().getFullYear();
@@ -527,7 +552,7 @@ export function CinemaView({
                       )}
                       {detail.runtime && (
                         <span className="rounded border border-line bg-surface/90 px-2.5 py-1 text-muted">
-                          {detail.runtime}
+                          {formatCinemaRuntime(detail.runtime, lang)}
                         </span>
                       )}
                     </div>
@@ -538,7 +563,7 @@ export function CinemaView({
                           key={g}
                           className="rounded border border-line bg-surface/80 px-2 py-0.5 text-xs text-muted"
                         >
-                          {g}
+                          {localizeCinemaGenre(g, lang)}
                         </span>
                       ))}
                       {detail.country && (
@@ -606,7 +631,7 @@ export function CinemaView({
                         className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-xs font-medium text-ink hover:border-accent"
                       >
                         <Plug size={14} className="text-accent" />
-                        <span>{t.cinemaAddons}</span>
+                        <span>{lang === "ru" ? "Источники и озвучки" : t.cinemaAddons}</span>
                       </button>
                     </div>
                   </div>
@@ -997,10 +1022,10 @@ export function CinemaView({
               <div className="flex shrink-0 items-center justify-between border-b border-line px-5 py-3.5">
                 <div>
                   <h2 className="text-lg font-semibold text-ink">
-                    {t.cinemaAddons}
+                    {lang === "ru" ? "Источники и озвучки" : t.cinemaAddons}
                   </h2>
                   <p className="mt-0.5 text-xs text-muted">
-                    Поддерживается открытый протокол Stremio (`manifest.json`) —
+                    Поддерживается открытый протокол Stremio (manifest.json) —
                     можно подключить любые русские озвучки (LostFilm, HDRezka,
                     TorrServer, Jellyfin).
                   </p>
@@ -1198,7 +1223,7 @@ export function CinemaView({
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:border-accent"
             >
               <Plug size={14} className="text-accent" />
-              <span className="hidden sm:inline">{t.cinemaAddons}</span>
+              <span className="hidden sm:inline">{lang === "ru" ? "Источники и озвучки" : t.cinemaAddons}</span>
             </button>
           </div>
         </div>
@@ -1375,7 +1400,7 @@ export function CinemaView({
                             key={g}
                             className="rounded bg-elevated px-1.5 py-0.5 text-[11px] text-muted"
                           >
-                            {g}
+                            {localizeCinemaGenre(g, lang)}
                           </span>
                         ))}
                       </div>

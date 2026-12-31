@@ -27,8 +27,13 @@
 ## Что нового в Akari Web (v6.1.0 Web / Rust + WASM)
 
 - **Полная веб-версия прямо в браузере:** [https://akari-anime-cloud.web.app/app/](https://akari-anime-cloud.web.app/app/) — аниме, манга, фильмы, сериалы, мультфильмы, списки, прогресс, отзывы и комнаты «Вместе» работают с любого ПК, телефона или планшета без установки.
-- **Скомпилированное ядро Rust → WebAssembly (`akari_core.wasm`, 51 КБ):** переписывание мульти-аудио `Collaps master.m3u8` (выбор RU/UA/Original озвучки и удаление битых `failover`-дорожек), конвертер `SRT → WebVTT`, классификация студий и проверка версий выполняются на Rust прямо в браузере.
-- **Опциональный автономный Rust-сервер (`akari-web`):** бинарник на Axum (`src-tauri/src/bin/akari_web.rs`, `Dockerfile.web`, `railway.toml`) переиспользует весь бэкенд `anime_launcher_lib` (все 6+ аниме-провайдеров, Eneyida, MangaLib, DoH и прокси). Можно подключить прямо в модалке «Скачать лаунчер» или через `?api=https://...`.
+- **Скомпилированное ядро Rust → WebAssembly (`akari_core.wasm`, ~60 КБ, ABI `60100`):** переписывание мульти-аудио `Collaps master.m3u8` (выбор RU/UA/Original озвучки, удаление `failover`- и `delete`-дорожек, фолбэк для не-`audio0` групп, защита от небезопасных URI), конвертер `SRT → WebVTT`, классификация студий по границам слов и SemVer 2.0 (включая prerelease) выполняются на Rust прямо в браузере.
+- **Опциональный автономный Rust-сервер (`akari-web`, `v6.0.0` из `src-tauri/Cargo.toml`):** бинарник на Axum (`src-tauri/src/bin/akari_web.rs`, `Dockerfile.web`, `railway.toml`) переиспользует весь бэкенд `anime_launcher_lib` (все 6+ аниме-провайдеров, Eneyida, MangaLib, DoH и прокси) с защитой от SSRF (блокировка loopback/private/link-local/CGNAT IP и безопасные редиректы), лимитами тела/плейлистов, отдельным streaming-клиентом без 18-секундного таймаута и непривилегированным пользователем `USER akari` в Docker. Переменные окружения:
+  - `PORT` (по умолчанию `8080`), `AKARI_DATA_DIR` (`./akari-web-data`), `AKARI_WEB_DIST` (`./dist` или `./admin-web`);
+  - `AKARI_PUBLIC_ORIGIN` (фиксированный внешний origin для ссылок в `.m3u8`/RPC);
+  - `AKARI_TRUST_PROXY=1` (доверять `X-Forwarded-Proto` / `X-Forwarded-Host` за reverse proxy, включено в `Dockerfile.web`);
+  - `AKARI_CORS_ORIGINS` (необязательный список разрешённых origin через запятую; по умолчанию `*` без credentials).
+- **Примечание про бесплатный статический режим Firebase Hosting Spark:** для прямой работы фильмов/мультфильмов из браузера без VPS в клиентском fallback остаётся публичный `ALLOHA_TOKEN` (при подключённом `akari-web` запросы идут через Rust-сервер). Страница `admin-web/auth-desktop.html` намеренно оставлена публичной — она обслуживает вход через Google для Windows/Linux лаунчера.
 - **Единая синхронизация и кроссплатформенные комнаты «Вместе»:** прогресс, списки, отзывы и комнаты общие для сайта, Windows, Linux и Android — зритель из браузера может смотреть вместе с другом из лаунчера.
 - **Метка «Через браузер» в модерации** (`platform: "web"`) и отдельная страница выбора ОС для скачивания: [https://akari-anime-cloud.web.app/download.html](https://akari-anime-cloud.web.app/download.html).
 
@@ -239,7 +244,7 @@ akari/
 │   ├── components/             # Плеер, отзывы/таймкоды, PNG-итоги, комнаты, расписание, профиль
 │   ├── i18n/                   # Языки и темы оформления
 │   └── utils/                  # Стрик просмотра, Турбо-режим и автоподстройка под железо
-├── src-wasm/                   # Rust -> WebAssembly ядро (akari_core.wasm, 51 КБ)
+├── src-wasm/                   # Rust -> WebAssembly ядро (akari_core.wasm, ~60 КБ)
 ├── src-tauri/                  # Rust + Tauri 2 backend
 │   └── src/
 │       ├── bin/akari_web.rs    # Автономный HTTP/RPC Rust-сервер для self-host

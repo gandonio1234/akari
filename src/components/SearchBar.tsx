@@ -144,7 +144,7 @@ export function SearchBar({
   }
 
   return (
-    <div ref={containerRef} className="relative w-full max-w-lg">
+    <div ref={containerRef} className="relative min-w-0 flex-1 max-w-lg">
       <div className="relative flex items-center">
         <Search
           size={15}
@@ -167,8 +167,14 @@ export function SearchBar({
           onKeyDown={handleKeyDown}
           placeholder={t.searchPlaceholder}
           aria-label={t.searchPlaceholder}
-          className={`w-full rounded-lg border border-line bg-surface py-1.5 pl-9 text-sm text-ink placeholder:text-muted/75 transition-colors focus:border-accent focus:outline-none ${
-            onOpenFrameSearch ? "pr-24" : "pr-16"
+          className={`min-w-0 w-full rounded-lg border border-line bg-surface py-1.5 pl-9 text-sm text-ink placeholder:text-muted/75 transition-colors focus:border-accent focus:outline-none ${
+            onOpenFrameSearch
+              ? localValue.length > 0 || loading
+                ? "pr-14 sm:pr-24"
+                : "pr-9 sm:pr-24"
+              : localValue.length > 0 || loading
+                ? "pr-8 sm:pr-16"
+                : "pr-3 sm:pr-16"
           }`}
         />
         <div className="absolute right-2 flex items-center gap-1">
@@ -248,8 +254,8 @@ export function SearchBar({
                           {item.title.romaji}
                         </span>
                         {(item.isAdult || item.isEcchi) && (
-                          <span className="shrink-0 rounded bg-rosewarn px-1 py-0.5 text-[10px] font-semibold text-white">
-                            {item.isAdult ? "18+" : "Ecchi"}
+                          <span className="shrink-0 rounded bg-[#a92638] px-1 py-0.5 text-[10px] font-semibold text-white">
+                            {item.isAdult ? "18+" : lang === "ru" ? "Этти" : "Ecchi"}
                           </span>
                         )}
                       </div>

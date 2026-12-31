@@ -339,12 +339,6 @@
         }
       }
 
-      @media (max-width: 560px) {
-        .downloads-grid {
-          grid-template-columns: 1fr;
-        }
-      }
-
       .dl-sublink {
         margin-top: 6px;
         font-size: 12px;
@@ -389,9 +383,10 @@
         color: var(--muted);
       }
 
-      .dl-box a {
+      .dl-box .dl-btn {
         display: inline-flex;
         justify-content: center;
+        width: 100%;
         padding: 10px 14px;
         border-radius: 8px;
         text-decoration: none;
@@ -401,13 +396,13 @@
         background: var(--elevated);
       }
 
-      .dl-box.recommended a {
+      .dl-box.recommended .dl-btn {
         background: var(--accent);
         color: var(--accent-ink);
         border-color: var(--accent);
       }
 
-      .dl-box a:hover {
+      .dl-box .dl-btn:hover {
         border-color: var(--accent);
       }
 
@@ -495,14 +490,19 @@
           padding: 36px 0 44px;
         }
 
-        .features-grid,
-        .downloads-grid {
+        .features-grid {
           grid-template-columns: 1fr;
         }
 
         .nav-links {
           gap: 14px;
           font-size: 13px;
+        }
+      }
+
+      @media (max-width: 560px) {
+        .downloads-grid {
+          grid-template-columns: 1fr;
         }
       }
 
@@ -535,7 +535,7 @@
       <section class="hero">
         <div class="container hero-grid">
           <div>
-            <span class="version-note" id="releaseVersion">Актуальная сборка v6.0.0</span>
+            <span class="version-note" id="releaseVersion">Актуальная сборка v6.1.0</span>
             <h1>Аниме, манга и кино без рекламы</h1>
             <p class="lead">
               Выбирайте любую из 45+ RU и UA озвучек (включая AnimeON и AniLibria) в 1080p Full HD,
@@ -601,7 +601,7 @@
             <img
               id="stageImage"
               src="/screens/player1080.jpg"
-              alt="Выбор 1080p Full HD и 38 озвучек в Akari"
+              alt="Выбор 1080p Full HD и 45+ озвучек в Akari"
               width="1280"
               height="809"
             />
@@ -652,7 +652,7 @@
                 <h3>Android</h3>
                 <p class="dl-meta" id="metaAndroid">Akari-Android.apk (arm64, подпись v2)</p>
               </div>
-              <a id="dlAndroid" href="https://github.com/gandonio1234/akari/releases/latest">
+              <a class="dl-btn" id="dlAndroid" href="https://github.com/gandonio1234/akari/releases/latest">
                 Скачать APK
               </a>
             </div>
@@ -662,7 +662,7 @@
                 <h3>Windows 10 / 11</h3>
                 <p class="dl-meta" id="metaWindows">Akari-Windows-x64.exe (без установки)</p>
               </div>
-              <a id="dlWindows" href="https://github.com/gandonio1234/akari/releases/latest">
+              <a class="dl-btn" id="dlWindows" href="https://github.com/gandonio1234/akari/releases/latest">
                 Скачать EXE
               </a>
             </div>
@@ -672,7 +672,7 @@
                 <h3>Linux x86_64</h3>
                 <p class="dl-meta" id="metaLinux">akari-linux-x86_64 (один исполняемый файл)</p>
               </div>
-              <a id="dlLinux" href="https://github.com/gandonio1234/akari/releases/latest">
+              <a class="dl-btn" id="dlLinux" href="https://github.com/gandonio1234/akari/releases/latest">
                 Скачать для Linux
               </a>
             </div>
@@ -680,10 +680,10 @@
             <div class="dl-box" data-os="ios">
               <div>
                 <h3>iPhone / iPad (iOS)</h3>
-                <p class="dl-meta" id="metaIos">Safari PWA за 5 сек · или .ipa для AltStore / SideStore</p>
+                <p class="dl-meta" id="metaIos">Safari PWA за 5 сек, или .ipa для AltStore / SideStore</p>
               </div>
               <div>
-                <a id="dlIos" href="/app/">
+                <a class="dl-btn" id="dlIos" href="/app/">
                   Открыть для iPhone
                 </a>
                 <div class="dl-sublink">
@@ -738,7 +738,7 @@
 
     <footer>
       <div class="container footer-inner">
-        <span>Akari — Rust, Tauri 2 и React</span>
+        <span>Akari — открытый проект на Rust, Tauri 2, WebAssembly и React.</span>
         <div class="footer-links">
           <a href="https://github.com/gandonio1234/akari" target="_blank" rel="noreferrer">Исходный код на GitHub</a>
           <a href="https://github.com/gandonio1234/akari/releases" target="_blank" rel="noreferrer">История релизов</a>
@@ -757,13 +757,6 @@
 
         var box = document.querySelector('.dl-box[data-os="' + detected + '"]');
         if (box) box.classList.add("recommended");
-
-        var labels = {
-          android: "Скачать для Android (APK)",
-          ios: "Открыть Akari для iPhone (iOS)",
-          windows: "Скачать для Windows (EXE)",
-          linux: "Скачать для Linux",
-        };
 
         var primaryBtn = document.getElementById("primaryDownloadBtn");
         if (primaryBtn) {
@@ -809,7 +802,7 @@
 
             var chosen = a[detected];
             if (chosen && chosen.url && primaryBtn) {
-              primaryBtn.textContent = "Скачать лаунчер (v" + (data.version || "6.0.0") + ")";
+              primaryBtn.textContent = "Скачать лаунчер (v" + (data.version || "6.1.0") + ")";
               primaryBtn.href = "/download.html";
             }
           })
@@ -818,7 +811,7 @@
         var slides = {
           player: {
             src: "/screens/player1080.jpg",
-            alt: "Выбор 1080p Full HD и 38 озвучек в Akari",
+            alt: "Выбор 1080p Full HD и 45+ озвучек в Akari",
             caption:
               "AniLibria, Studio Band, AnimeVost и ещё десятки студий. Качество 1080p включается сразу, а если его нет у старого тайтла, плеер сам откатится на 720p.",
           },

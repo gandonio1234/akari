@@ -8,7 +8,7 @@ import {
   Star,
 } from "lucide-react";
 import { fetchWeeklySchedule } from "../api/tauri";
-import type { LangCode } from "../i18n/translations";
+import { DICTIONARIES, type LangCode } from "../i18n/translations";
 import { ContextualSearchInput } from "./ContextualSearchInput";
 import {
   formatCountdown,
@@ -49,6 +49,15 @@ function formatClock(epochSec: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+function pluralReleasesRu(count: number): string {
+  const abs = Math.abs(count) % 100;
+  const last = abs % 10;
+  if (abs >= 11 && abs <= 14) return `${count} релизов`;
+  if (last === 1) return `${count} релиз`;
+  if (last >= 2 && last <= 4) return `${count} релиза`;
+  return `${count} релизов`;
+}
+
 export function ScheduleView({
   lang,
   includeAdult,
@@ -56,6 +65,7 @@ export function ScheduleView({
   userLists,
   onSelectAnime,
 }: ScheduleViewProps) {
+  const t = DICTIONARIES[lang];
   const [entries, setEntries] = useState<AiringScheduleEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -67,7 +77,13 @@ export function ScheduleView({
   const todayKey = localDateKey(nowSec);
 
   const days = useMemo(() => {
-    const out: { key: string; shortLabel: string; fullLabel: string; dateNum: string }[] = [];
+    const out: {
+      key: string;
+      shortLabel: string;
+      mobileLabel: string;
+      fullLabel: string;
+      dateNum: string;
+    }[] = [];
     const base = new Date(nowSec * 1000);
     base.setHours(0, 0, 0, 0);
     for (let i = 0; i < 7; i++) {
@@ -75,6 +91,7 @@ export function ScheduleView({
       const key = localDateKey(Math.floor(d.getTime() / 1000));
       const wd = d.getDay();
       const shortLabel = i === 0 ? "Сегодня" : i === 1 ? "Завтра" : WEEKDAYS_RU[wd];
+      const mobileLabel = i === 0 ? "Сег." : i === 1 ? "Зав." : WEEKDAYS_RU[wd];
       const fullLabel =
         i === 0
           ? `Сегодня, ${WEEKDAYS_FULL_RU[wd]}`
@@ -82,7 +99,7 @@ export function ScheduleView({
           ? `Завтра, ${WEEKDAYS_FULL_RU[wd]}`
           : WEEKDAYS_FULL_RU[wd];
       const dateNum = `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}`;
-      out.push({ key, shortLabel, fullLabel, dateNum });
+      out.push({ key, shortLabel, mobileLabel, fullLabel, dateNum });
     }
     return out;
   }, [todayKey]);
@@ -184,13 +201,13 @@ export function ScheduleView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <ContextualSearchInput
               value={searchQuery}
               onChange={setSearchQuery}
-              placeholder="Поиск в расписании..."
+              placeholder="Поиск в расписании"
               shortcutTarget
-              className="w-full sm:w-56"
+              className="w-full sm:w-64"
               debounceMs={150}
             />
             <button
@@ -233,8 +250,9 @@ export function ScheduleView({
                     : "border-line bg-surface text-muted hover:border-accent/50 hover:text-ink"
                 }`}
               >
-                <span className={`text-xs font-semibold ${active ? "text-accent" : ""}`}>
-                  {day.shortLabel}
+                <span className={`text-[11px] font-semibold sm:text-xs ${active ? "text-accent" : ""}`}>
+                  <span className="sm:hidden">{day.mobileLabel}</span>
+                  <span className="hidden sm:inline">{day.shortLabel}</span>
                 </span>
                 <span className="mt-0.5 text-[10px] tabular-nums opacity-75">
                   {day.dateNum}
@@ -260,7 +278,7 @@ export function ScheduleView({
             {activeDayMeta?.fullLabel} · {activeDayMeta?.dateNum}
           </h2>
           <span className="text-xs text-muted tabular-nums">
-            {dayEntries.length} релизов
+            {pluralReleasesRu(dayEntries.length)}
           </span>
         </div>
 
@@ -308,7 +326,7 @@ export function ScheduleView({
                     </span>
                     <span
                       className={`mt-0.5 text-[10px] font-semibold ${
-                        released ? "text-emerald-400" : "text-accent"
+                        released ? "text-ink/75" : "text-accent"
                       }`}
                     >
                       {released ? "Вышла" : formatCountdown(item.airingAt, nowSec)}
@@ -353,7 +371,9 @@ export function ScheduleView({
                         </span>
                       )}
                       {item.format && (
-                        <span className="opacity-75">{item.format}</span>
+                        <span className="opacity-75">
+                          {t.formats[item.format] ?? item.format}
+                        </span>
                       )}
                     </div>
                   </div>

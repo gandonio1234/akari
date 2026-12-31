@@ -663,13 +663,14 @@ export function AnimePage({
     { id: detail.id, label: t.currentTitle, title: displayTitle },
     ...characterSources
       .filter((rel) => rel.id !== detail.id)
-      .map((rel) => ({
-        id: rel.id,
-        label: rel.seasonYear
-          ? `${rel.title.romaji} (${rel.seasonYear})`
-          : rel.title.romaji,
-        title: rel.title.romaji,
-      })),
+      .map((rel) => {
+        const cleanTitle = pickDisplayTitle(rel.title, lang).replace(/●{2,}/g, "…");
+        return {
+          id: rel.id,
+          label: rel.seasonYear ? `${cleanTitle} (${rel.seasonYear})` : cleanTitle,
+          title: cleanTitle,
+        };
+      }),
   ];
 
   const canResumeSelected =
@@ -722,8 +723,8 @@ export function AnimePage({
                 />
               )}
               {(detail.isAdult || detail.isEcchi) && (
-                <span className="absolute left-2 top-2 rounded bg-rosewarn px-1.5 py-0.5 text-[11px] font-semibold text-white">
-                  {detail.isAdult ? "18+" : "Ecchi 16+"}
+                <span className="absolute left-2 top-2 rounded bg-[#a92638] px-1.5 py-0.5 text-[11px] font-semibold text-white">
+                  {detail.isAdult ? "18+" : lang === "ru" ? "Этти 16+" : "Ecchi 16+"}
                 </span>
               )}
             </div>
@@ -732,11 +733,11 @@ export function AnimePage({
             <div className="min-w-0 flex-1 space-y-3">
               <div>
                 <h1 className="text-2xl font-bold leading-tight tracking-tight text-ink sm:text-4xl">
-                  {displayTitle}
+                  {displayTitle.replace(/●{2,}/g, "…")}
                 </h1>
                 {subTitle && (
                   <p className="mt-1 font-serifjp text-sm text-muted">
-                    {subTitle}
+                    {subTitle.replace(/●{2,}/g, "…")}
                   </p>
                 )}
               </div>
@@ -803,7 +804,7 @@ export function AnimePage({
                         : "border-line bg-surface/80 text-muted"
                     }`}
                   >
-                    {t.genres[g] ?? g}
+                    {g === "Ecchi" && lang === "ru" ? "Этти 16+" : t.genres[g] ?? g}
                   </span>
                 ))}
               </div>
@@ -1271,7 +1272,7 @@ export function AnimePage({
                           isCurrent ? "text-accent" : "text-ink"
                         }`}
                       >
-                        {item.title.romaji}
+                        {pickDisplayTitle(item.title, lang).replace(/●{2,}/g, "…")}
                       </p>
                     </div>
                   </button>
@@ -1651,7 +1652,7 @@ export function AnimePage({
                       {t.relations[rel.relationType] ?? rel.relationType}
                     </span>
                     <span className="mt-0.5 line-clamp-2 block text-xs font-semibold text-ink">
-                      {rel.title.romaji}
+                      {pickDisplayTitle(rel.title, lang).replace(/●{2,}/g, "…")}
                     </span>
                     <span className="mt-0.5 block text-[11px] text-muted">
                       {rel.format ? t.formats[rel.format] ?? rel.format : ""}{" "}
@@ -1684,7 +1685,7 @@ export function AnimePage({
                       type="button"
                       title={tab.title}
                       onClick={() => void handleSelectCharacterSeason(tab.id)}
-                      className={`max-w-[190px] truncate rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                      className={`max-w-[260px] rounded-md border px-2.5 py-1 text-left text-xs leading-snug transition-colors ${
                         active
                           ? "border-accent bg-accent/15 font-medium text-accent"
                           : "border-line bg-surface text-muted hover:text-ink"

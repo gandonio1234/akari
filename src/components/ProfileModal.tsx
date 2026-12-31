@@ -245,7 +245,7 @@ export function ProfileModal({
         profileEffect,
         bannerUrl,
       });
-      onNotify("Профиль, баннер и 3D-аксессуары синхронизированы с облаком!");
+      onNotify("Профиль, баннер и эффекты синхронизированы с облаком!");
       onClose();
     } catch (e) {
       onNotify(`Не удалось сохранить: ${String(e)}`, "error");
@@ -468,8 +468,8 @@ export function ProfileModal({
                       }`}
                     >
                       <span>{day.label}</span>
-                      <span className="mt-0.5 text-[10px]">
-                        {day.active ? "🔥" : "·"}
+                      <span className="mt-0.5 flex h-3.5 items-center justify-center text-[10px]">
+                        {day.active ? <Flame size={11} className="text-accent" /> : "·"}
                       </span>
                     </div>
                   ))}
@@ -495,7 +495,7 @@ export function ProfileModal({
                 <div className="grid grid-cols-3 gap-2 pt-0.5 text-center">
                   <div className="rounded-md bg-elevated/70 px-2 py-1.5">
                     <div className="text-sm font-bold tabular-nums text-ink">{totalEpisodes}</div>
-                    <div className="text-[10px] text-muted">Серий</div>
+                    <div className="text-[10px] text-muted">Серии</div>
                   </div>
                   <div className="rounded-md bg-elevated/70 px-2 py-1.5">
                     <div className="text-sm font-bold tabular-nums text-ink">{estHours} ч</div>
@@ -752,7 +752,7 @@ export function ProfileModal({
             <div className="space-y-3 border-t border-line pt-3">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
                 <Wand2 size={12} className="text-accent" />
-                <span>3D-аксессуары на аватарку (как в Discord)</span>
+                <span>Рамки и эффекты профиля</span>
               </div>
               <div className="grid grid-cols-5 gap-1.5">
                 {AVATAR_DECORATIONS.map((dec) => {

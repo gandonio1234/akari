@@ -1,4 +1,4 @@
-const CACHE_NAME = "akari-web-shell-v6.1.2";
+const CACHE_NAME = "akari-web-shell-v6.1.3";
 const SHELL_ASSETS = [
   "/app/",
   "/app/index.html",
@@ -12,7 +12,7 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then((cache) => Promise.allSettled(SHELL_ASSETS.map((url) => cache.add(url))))
       .then(() => self.skipWaiting())
       .catch(() => self.skipWaiting())
   );
@@ -32,6 +32,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
+  if (req.headers.has("range")) return;
   const url = new URL(req.url);
 
   // Never intercept cross-origin video streams, APIs, or Firebase Auth/Firestore.
@@ -46,7 +47,7 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(req)
         .then((resp) => {
-          if (resp.ok && resp.type === "basic") {
+          if (resp.status === 200 && resp.type === "basic") {
             const clone = resp.clone();
             caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
           }
@@ -55,7 +56,13 @@ self.addEventListener("fetch", (event) => {
         .catch(() =>
           caches
             .match(req)
-            .then((hit) => hit || (req.mode === "navigate" ? caches.match("/app/index.html") : undefined))
+            .then(
+              (hit) =>
+                hit ||
+                (req.mode === "navigate"
+                  ? caches.match("/app/index.html").then((idx) => idx || Response.error())
+                  : Response.error())
+            )
         )
     );
   }

@@ -6,10 +6,12 @@ use axum::{
     routing::get,
     Router,
 };
+use futures_util::StreamExt;
 use reqwest::Client;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
@@ -17,6 +19,210 @@ use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio::net::TcpListener;
 use tracing::warn;
+
+const MAX_PLAYLIST_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SUBTITLE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_REDIRECT_HOPS: usize = 5;
+
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    // 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10 (CGNAT), 127.0.0.0/8, 169.254.0.0/16,
+    // 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15,
+    // 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4 (multicast), 240.0.0.0/4 (reserved/broadcast)
+    !(o[0] == 0
+        || o[0] == 10
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        || o[0] == 127
+        || (o[0] == 169 && o[1] == 254)
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 0 && (o[2] == 0 || o[2] == 2))
+        || (o[0] == 192 && o[1] == 168)
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+        || o[0] >= 224)
+}
+
+fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(mapped);
+    }
+    let seg = ip.segments();
+    // :: / ::1, fc00::/7 (ULA), fe80::/10 (link-local), fec0::/10 (deprecated site-local),
+    // ff00::/8 (multicast), 2001:db8::/32 (documentation), 100::/64 (discard)
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_multicast()
+        || (seg[0] & 0xfe00) == 0xfc00
+        || (seg[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xffc0) == 0xfec0
+        || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+        || (seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0))
+}
+
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_ipv4(v4),
+        IpAddr::V6(v6) => is_public_ipv6(v6),
+    }
+}
+
+fn is_blocked_host_literal(host_raw: &str) -> bool {
+    let host = host_raw
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.ends_with(".home.arpa")
+        || host == "metadata.google.internal"
+    {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return !is_public_ip(ip);
+    }
+    false
+}
+
+/// Validates that `raw` is a safe public `http://` or `https://` URL with no userinfo or local host.
+pub fn validate_public_http_url(raw: &str) -> Result<reqwest::Url, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 {
+        return Err("Invalid URL length");
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("Control character in URL");
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "Malformed URL")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Unsupported URL scheme");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL userinfo is not allowed");
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("Missing URL host");
+    };
+    if is_blocked_host_literal(host) {
+        return Err("Private or local host blocked");
+    }
+    Ok(parsed)
+}
+
+/// Validates URL syntax, host rules, and resolved IPs (if OS DNS returns records) to block SSRF.
+pub async fn ensure_public_remote_url(raw: &str) -> Result<reqwest::Url, &'static str> {
+    let parsed = validate_public_http_url(raw)?;
+    let Some(host) = parsed.host_str() else {
+        return Err("Missing URL host");
+    };
+    let clean_host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = clean_host.parse::<IpAddr>() {
+        return if is_public_ip(ip) {
+            Ok(parsed)
+        } else {
+            Err("Private or local IP blocked")
+        };
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    if let Ok(Ok(addrs)) = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::lookup_host((clean_host, port)),
+    )
+    .await
+    {
+        for sa in addrs {
+            if !is_public_ip(sa.ip()) {
+                return Err("Resolved private or local IP blocked");
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+fn sanitize_referer_header(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let parsed = validate_public_http_url(trimmed).ok()?;
+    Some(parsed.to_string())
+}
+
+async fn read_body_limited(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, &'static str> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err("Upstream response too large");
+        }
+    }
+    let mut out = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|_| "Upstream read error")?;
+        if out.len().saturating_add(bytes.len()) > max_bytes {
+            return Err("Upstream response too large");
+        }
+        out.extend_from_slice(&bytes);
+    }
+    Ok(out)
+}
+
+async fn fetch_with_safe_redirects(
+    client: &Client,
+    initial_url: &str,
+    range: Option<&HeaderValue>,
+    referer: Option<&str>,
+    accept: Option<&str>,
+    user_agent: Option<&str>,
+) -> Result<(reqwest::Response, reqwest::Url), String> {
+    let mut current = ensure_public_remote_url(initial_url)
+        .await
+        .map_err(|e| e.to_string())?;
+    let safe_ref = referer.and_then(sanitize_referer_header);
+
+    for hop in 0..=MAX_REDIRECT_HOPS {
+        let mut req = client.get(current.clone());
+        if let Some(r) = range {
+            req = req.header(header::RANGE, r);
+        }
+        if let Some(a) = accept {
+            req = req.header(header::ACCEPT, a);
+        }
+        if let Some(ua) = user_agent {
+            req = req.header(header::USER_AGENT, ua);
+        }
+        if let Some(ref rv) = safe_ref {
+            req = req.header(header::REFERER, rv);
+            let origin = extract_origin(rv);
+            if !origin.is_empty() {
+                req = req.header(header::ORIGIN, origin);
+            }
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let code = resp.status().as_u16();
+        if matches!(code, 301 | 302 | 303 | 307 | 308) {
+            if hop >= MAX_REDIRECT_HOPS {
+                return Err("Too many redirects".to_string());
+            }
+            let Some(loc) = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) else {
+                return Ok((resp, current));
+            };
+            let next = current
+                .join(loc.trim())
+                .map_err(|_| "Invalid redirect URL".to_string())?;
+            current = ensure_public_remote_url(next.as_str())
+                .await
+                .map_err(|e| e.to_string())?;
+            continue;
+        }
+        return Ok((resp, current));
+    }
+    Err("Too many redirects".to_string())
+}
 
 struct MasterStore {
     map: HashMap<String, String>,
@@ -77,12 +283,13 @@ pub async fn start_local_proxy(
     let stream_http = Client::builder()
         .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .dns_resolver(dns_resolver)
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(4))
         .read_timeout(std::time::Duration::from_secs(35))
         .tcp_nodelay(true)
         .pool_idle_timeout(std::time::Duration::from_secs(60))
         .build()
-        .unwrap_or(_http);
+        .unwrap_or_else(|_| _http);
     let state = Arc::new(ProxyState {
         http: stream_http,
         port,
@@ -190,15 +397,18 @@ fn escape_html_attr(s: &str) -> String {
 }
 
 async fn handle_embed_frame(Query(q): Query<EmbedFrameQuery>) -> Response {
-    let src = q.src.trim();
-    if !src.starts_with("https://") && !src.starts_with("http://") {
-        return cors_error(StatusCode::BAD_REQUEST, "Invalid embed URL");
-    }
-    let lower = src.to_lowercase();
-    if lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("file://") {
-        return cors_error(StatusCode::FORBIDDEN, "Local embed blocked");
-    }
-    let escaped = escape_html_attr(src);
+    let parsed = match ensure_public_remote_url(&q.src).await {
+        Ok(u) => u,
+        Err(msg) => {
+            let status = if msg.contains("blocked") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return cors_error(status, msg);
+        }
+    };
+    let escaped = escape_html_attr(parsed.as_str());
     // Serves a tiny local HTTP wrapper so desktop Linux WebKitGTK (`tauri://localhost`)
     // sends `Referer: http://127.0.0.1:<port>/` instead of `tauri://localhost/` (which Alloha 404s!).
     let html = format!(
@@ -207,6 +417,7 @@ async fn handle_embed_frame(Query(q): Query<EmbedFrameQuery>) -> Response {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(html))
@@ -249,6 +460,7 @@ async fn handle_master_playlist(Query(q): Query<MasterQuery>) -> Response {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(manifest))
@@ -332,33 +544,39 @@ async fn handle_remote_subtitle(
     State(state): State<Arc<ProxyState>>,
     Query(q): Query<StreamQuery>,
 ) -> Response {
-    if !q.url.starts_with("https://") && !q.url.starts_with("http://") {
-        return cors_error(StatusCode::BAD_REQUEST, "Invalid subtitle URL");
+    if let Err(msg) = ensure_public_remote_url(&q.url).await {
+        let status = if msg.contains("blocked") {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return cors_error(status, msg);
     }
     let retry_delays_ms = [150_u64, 400];
     let mut resp_opt = None;
     for attempt in 0..=retry_delays_ms.len() {
-        let mut req = state
-            .http
-            .get(&q.url)
-            .header(header::ACCEPT, "text/vtt, text/plain, */*;q=0.8");
-        if let Some(ref r) = q.referer {
-            req = req.header(header::REFERER, r);
-            let origin = extract_origin(r);
-            if !origin.is_empty() {
-                req = req.header(header::ORIGIN, origin);
-            }
-        }
-        match req.send().await {
-            Ok(r) if r.status().is_success() => {
+        match fetch_with_safe_redirects(
+            &state.http,
+            &q.url,
+            None,
+            q.referer.as_deref(),
+            Some("text/vtt, text/plain, */*;q=0.8"),
+            None,
+        )
+        .await
+        {
+            Ok((r, _)) if r.status().is_success() => {
                 resp_opt = Some(r);
                 break;
             }
-            Ok(r)
+            Ok((r, _))
                 if matches!(r.status().as_u16(), 429 | 502 | 503 | 504)
                     && attempt < retry_delays_ms.len() =>
             {
                 tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;
+            }
+            Err(ref msg) if msg.contains("blocked") => {
+                return cors_error(StatusCode::FORBIDDEN, msg.clone());
             }
             Err(_) if attempt < retry_delays_ms.len() => {
                 tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;
@@ -369,7 +587,18 @@ async fn handle_remote_subtitle(
     let Some(resp) = resp_opt else {
         return cors_error(StatusCode::BAD_GATEWAY, "Failed to load subtitle track");
     };
-    let text = match resp.text().await {
+    let raw_bytes = match read_body_limited(resp, MAX_SUBTITLE_BYTES).await {
+        Ok(b) => b,
+        Err(msg) => {
+            let status = if msg.contains("large") {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            return cors_error(status, msg);
+        }
+    };
+    let text = match String::from_utf8(raw_bytes) {
         Ok(t) => t,
         Err(_) => return cors_error(StatusCode::BAD_GATEWAY, "Invalid subtitle encoding"),
     };
@@ -377,6 +606,7 @@ async fn handle_remote_subtitle(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CACHE_CONTROL, "public, max-age=3600")
         .body(Body::from(vtt))
@@ -402,31 +632,37 @@ async fn handle_remote_image(
     State(state): State<Arc<ProxyState>>,
     Query(q): Query<StreamQuery>,
 ) -> Response {
-    if !q.url.starts_with("https://") && !q.url.starts_with("http://") {
-        return (StatusCode::BAD_REQUEST, "Invalid image URL").into_response();
+    if let Err(msg) = ensure_public_remote_url(&q.url).await {
+        let status = if msg.contains("blocked") {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return cors_error(status, msg);
     }
     let candidates = mangalib_fallback_image_urls(&q.url);
     let retry_delays_ms = [150_u64, 400];
 
     for candidate in &candidates {
         let is_mangadex = candidate.contains("mangadex.org") || candidate.contains("mangadex.network");
+        let ua = if is_mangadex {
+            // MangaDex WAF blocks generic Chrome UAs with an HTML challenge; honest app UA passes cleanly.
+            Some("Akari/6.0.0 (+https://github.com/gandonio1234/akari)")
+        } else {
+            None
+        };
         for attempt in 0..=retry_delays_ms.len() {
-            let mut req = state
-                .http
-                .get(candidate)
-                .header(header::ACCEPT, "image/avif,image/webp,image/*,*/*;q=0.8");
-            if is_mangadex {
-                // MangaDex WAF blocks generic Chrome UAs with an HTML challenge; honest app UA passes cleanly.
-                req = req.header(
-                    header::USER_AGENT,
-                    "Akari/6.0.0 (+https://github.com/gandonio1234/akari)",
-                );
-            }
-            if let Some(ref r) = q.referer {
-                req = req.header(header::REFERER, r);
-            }
-            match req.send().await {
-                Ok(resp) => {
+            match fetch_with_safe_redirects(
+                &state.http,
+                candidate,
+                None,
+                q.referer.as_deref(),
+                Some("image/avif,image/webp,image/*,*/*;q=0.8"),
+                ua,
+            )
+            .await
+            {
+                Ok((resp, _)) => {
                     let code = resp.status().as_u16();
                     let ct = resp
                         .headers()
@@ -436,9 +672,14 @@ async fn handle_remote_image(
                         .to_lowercase();
 
                     if resp.status().is_success() {
-                        // Guard against HTML challenge / error pages served with HTTP 200.
-                        if ct.starts_with("text/html") || ct.starts_with("application/json") {
-                            if attempt < retry_delays_ms.len() {
+                        // Guard against HTML/SVG/XML/JSON pages served with HTTP 200.
+                        if ct.starts_with("text/html")
+                            || ct.starts_with("application/json")
+                            || ct.starts_with("image/svg")
+                            || ct.starts_with("application/xhtml")
+                            || ct.starts_with("text/xml")
+                        {
+                            if attempt < retry_delays_ms.len() && (ct.starts_with("text/html") || ct.starts_with("application/json")) {
                                 tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;
                                 continue;
                             }
@@ -452,6 +693,7 @@ async fn handle_remote_image(
                         return Response::builder()
                             .status(StatusCode::OK)
                             .header(header::CONTENT_TYPE, final_ct)
+                            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                             .header(header::CACHE_CONTROL, "public, max-age=86400")
                             .body(Body::from_stream(resp.bytes_stream()))
@@ -463,6 +705,9 @@ async fn handle_remote_image(
                         continue;
                     }
                     break;
+                }
+                Err(ref msg) if msg.contains("blocked") => {
+                    return cors_error(StatusCode::FORBIDDEN, msg.clone());
                 }
                 Err(_) => {
                     if attempt < retry_delays_ms.len() {
@@ -477,6 +722,7 @@ async fn handle_remote_image(
 
     Response::builder()
         .status(StatusCode::BAD_GATEWAY)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from("Image fetch failed"))
@@ -486,6 +732,7 @@ async fn handle_remote_image(
 fn cors_error(status: StatusCode, msg: impl Into<String>) -> Response {
     Response::builder()
         .status(status)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
         .body(Body::from(msg.into()))
@@ -497,8 +744,13 @@ async fn handle_remote_stream(
     req_headers: HeaderMap,
     Query(q): Query<StreamQuery>,
 ) -> Response {
-    if !q.url.starts_with("https://") && !q.url.starts_with("http://") {
-        return cors_error(StatusCode::BAD_REQUEST, "Invalid stream URL");
+    if let Err(msg) = ensure_public_remote_url(&q.url).await {
+        let status = if msg.contains("blocked") {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return cors_error(status, msg);
     }
 
     // Serve cached rewritten `.m3u8` playlists in <0.1ms so quality switches & skips never re-fetch manifests!
@@ -511,6 +763,7 @@ async fn handle_remote_stream(
                     return Response::builder()
                         .status(StatusCode::OK)
                         .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                         .header(header::CACHE_CONTROL, "no-store")
                         .body(Body::from(cached_body.clone()))
@@ -522,34 +775,34 @@ async fn handle_remote_stream(
 
     let retry_delays_ms = [150_u64, 400, 800, 1200];
     let mut last_err: Option<String> = None;
-    let mut resp_opt: Option<reqwest::Response> = None;
+    let mut resp_opt: Option<(reqwest::Response, reqwest::Url)> = None;
 
     for attempt in 0..=retry_delays_ms.len() {
-        let mut req = state.http.get(&q.url);
-        if let Some(range) = req_headers.get(header::RANGE) {
-            req = req.header(header::RANGE, range);
-        }
-        if let Some(ref ref_val) = q.referer {
-            req = req.header(header::REFERER, ref_val);
-            let origin = extract_origin(ref_val);
-            if !origin.is_empty() {
-                req = req.header(header::ORIGIN, origin);
-            }
-        }
-
-        match req.send().await {
-            Ok(r) => {
+        match fetch_with_safe_redirects(
+            &state.http,
+            &q.url,
+            req_headers.get(header::RANGE),
+            q.referer.as_deref(),
+            None,
+            None,
+        )
+        .await
+        {
+            Ok((r, final_url)) => {
                 let code = r.status().as_u16();
                 if matches!(code, 429 | 502 | 503 | 504) && attempt < retry_delays_ms.len() {
                     tokio::time::sleep(std::time::Duration::from_millis(retry_delays_ms[attempt]))
                         .await;
                     continue;
                 }
-                resp_opt = Some(r);
+                resp_opt = Some((r, final_url));
                 break;
             }
+            Err(err) if err.contains("blocked") => {
+                return cors_error(StatusCode::FORBIDDEN, err);
+            }
             Err(err) => {
-                last_err = Some(err.to_string());
+                last_err = Some(err);
                 if attempt < retry_delays_ms.len() {
                     tokio::time::sleep(std::time::Duration::from_millis(retry_delays_ms[attempt]))
                         .await;
@@ -559,7 +812,7 @@ async fn handle_remote_stream(
         }
     }
 
-    let resp = match resp_opt {
+    let (resp, final_url) = match resp_opt {
         Some(r) => r,
         None => {
             return cors_error(
@@ -584,21 +837,27 @@ async fn handle_remote_stream(
         .to_string();
 
     let is_m3u8 = q.url.contains(".m3u8")
+        || final_url.path().contains(".m3u8")
         || content_type.contains("mpegurl")
         || content_type.contains("mpegURL");
 
     if is_m3u8 {
-        let text = match resp.text().await {
-            Ok(t) => t,
-            Err(err) => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    format!("Failed to read playlist: {err}"),
-                )
-                    .into_response();
+        let raw_bytes = match read_body_limited(resp, MAX_PLAYLIST_BYTES).await {
+            Ok(b) => b,
+            Err(msg) => {
+                let st_code = if msg.contains("large") {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                return cors_error(st_code, msg);
             }
         };
-        let rewritten = rewrite_m3u8(&text, &q.url, state.port, q.referer.as_deref());
+        let text = match String::from_utf8(raw_bytes) {
+            Ok(t) => t,
+            Err(_) => return cors_error(StatusCode::BAD_GATEWAY, "Invalid playlist encoding"),
+        };
+        let rewritten = rewrite_m3u8(&text, final_url.as_str(), state.port, q.referer.as_deref());
         if let Ok(mut guard) = m3u8_cache().write() {
             if guard.len() > 128 {
                 guard.clear();
@@ -611,6 +870,7 @@ async fn handle_remote_stream(
         let builder = Response::builder()
             .status(status)
             .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .header(header::CACHE_CONTROL, "no-store");
         return builder
@@ -627,6 +887,7 @@ async fn handle_remote_stream(
     let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, final_content_type)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Length, Content-Range")
         .header(header::ACCEPT_RANGES, "bytes");
@@ -965,5 +1226,27 @@ mod tests {
         assert!(vtt.starts_with("WEBVTT\n\n"));
         assert!(vtt.contains("00:00:01.250 --> 00:00:04.500"));
         assert!(vtt.contains("Привет, мир!"));
+    }
+
+    #[test]
+    fn blocks_ssrf_urls_and_allows_public_cdns() {
+        assert!(validate_public_http_url("http://127.0.0.1:8080/local?path=/etc/passwd").is_err());
+        assert!(validate_public_http_url("http://127.1/").is_err());
+        assert!(validate_public_http_url("http://2130706433/").is_err());
+        assert!(validate_public_http_url("http://0x7f000001/").is_err());
+        assert!(validate_public_http_url("http://0.0.0.0/").is_err());
+        assert!(validate_public_http_url("http://[::1]/").is_err());
+        assert!(validate_public_http_url("http://[::ffff:127.0.0.1]/").is_err());
+        assert!(validate_public_http_url("http://169.254.169.254/latest/meta-data/").is_err());
+        assert!(validate_public_http_url("http://10.0.0.1/").is_err());
+        assert!(validate_public_http_url("http://192.168.1.1/").is_err());
+        assert!(validate_public_http_url("http://172.16.0.1/").is_err());
+        assert!(validate_public_http_url("http://100.64.0.1/").is_err());
+        assert!(validate_public_http_url("http://localhost:8080/").is_err());
+        assert!(validate_public_http_url("http://metadata.google.internal/").is_err());
+        assert!(validate_public_http_url("http://user:pass@cdn.example.com/a.m3u8").is_err());
+        assert!(validate_public_http_url("file:///etc/passwd").is_err());
+        assert!(validate_public_http_url("https://cache.libria.fun/videos/media/ts/1.m3u8").is_ok());
+        assert!(validate_public_http_url("https://api.embess.ws/embed/movie/1").is_ok());
     }
 }

@@ -35,7 +35,68 @@ interface MangaViewProps {
   offlineMode: boolean;
   profile?: AkariUserProfile | null;
   onRequestAuth?: () => void;
+  onOpenWebDownload?: () => void;
   onNotify: (msg: string, kind?: "info" | "error") => void;
+}
+
+const MANGA_STATUS_RU: Record<string, string> = {
+  ongoing: "Выходит",
+  releasing: "Выходит",
+  completed: "Завершена",
+  finished: "Завершена",
+  hiatus: "На паузе",
+  cancelled: "Отменена",
+  canceled: "Отменена",
+  upcoming: "Анонс",
+};
+
+const MANGA_TAG_RU: Record<string, string> = {
+  manga: "Манга",
+  manhwa: "Манхва",
+  manhua: "Маньхуа",
+  oneshot: "Ваншот",
+  "one-shot": "Ваншот",
+  novel: "Ранобэ",
+  action: "Экшен",
+  adventure: "Приключения",
+  comedy: "Комедия",
+  drama: "Драма",
+  fantasy: "Фэнтези",
+  horror: "Ужасы",
+  mystery: "Детектив",
+  psychological: "Психология",
+  romance: "Романтика",
+  "sci-fi": "Фантастика",
+  "slice of life": "Повседневность",
+  sports: "Спорт",
+  supernatural: "Сверхъестественное",
+  thriller: "Триллер",
+  tragedy: "Трагедия",
+  historical: "Историческое",
+  mecha: "Меха",
+  "school life": "Школа",
+  school: "Школа",
+  ecchi: "Этти",
+  seinen: "Сэйнэн",
+  shounen: "Сёнэн",
+  shoujo: "Сёдзё",
+  josei: "Дзёсэй",
+  isekai: "Исекай",
+  martial: "Боевые искусства",
+  "martial arts": "Боевые искусства",
+  gore: "Жестокость",
+  award: "Лауреат",
+  "award winning": "Лауреат",
+};
+
+function localizeMangaStatus(raw: string, lang: LangCode): string {
+  if (lang !== "ru") return raw;
+  return MANGA_STATUS_RU[raw.trim().toLowerCase()] ?? raw;
+}
+
+function localizeMangaTag(raw: string, lang: LangCode): string {
+  if (lang !== "ru") return raw;
+  return MANGA_TAG_RU[raw.trim().toLowerCase()] ?? raw;
 }
 
 type ReadMode = "vertical" | "single" | "rtl";
@@ -46,6 +107,7 @@ export function MangaView({
   offlineMode,
   profile,
   onRequestAuth,
+  onOpenWebDownload,
   onNotify,
 }: MangaViewProps) {
   const t = DICTIONARIES[lang];
@@ -518,8 +580,8 @@ export function MangaView({
                       </span>
                     )}
                     {detail.summary.status && (
-                      <span className="rounded bg-elevated px-2 py-0.5 uppercase text-accent">
-                        {detail.summary.status}
+                      <span className="rounded bg-elevated px-2 py-0.5 text-accent">
+                        {localizeMangaStatus(detail.summary.status, lang)}
                       </span>
                     )}
                     {detail.authors.length > 0 && (
@@ -533,7 +595,7 @@ export function MangaView({
                         key={tag}
                         className="rounded border border-line bg-canvas/60 px-2 py-0.5 text-[11px] text-muted"
                       >
-                        {tag}
+                        {localizeMangaTag(tag, lang)}
                       </span>
                     ))}
                   </div>
@@ -604,12 +666,24 @@ export function MangaView({
                           Каталог, описания и отзывы работают прямо на сайте, а полное чтение глав MangaDex и MangaLib без ограничений доступно в лаунчере Akari.
                         </p>
                       </div>
-                      <a
-                        href="/download.html"
-                        className="shrink-0 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink transition-colors hover:bg-accent-strong"
-                      >
-                        Скачать лаунчер
-                      </a>
+                      {onOpenWebDownload ? (
+                        <button
+                          type="button"
+                          onClick={onOpenWebDownload}
+                          className="shrink-0 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink transition-colors hover:bg-accent-strong"
+                        >
+                          Скачать лаунчер
+                        </button>
+                      ) : (
+                        <a
+                          href="/download.html"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="shrink-0 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink transition-colors hover:bg-accent-strong"
+                        >
+                          Скачать лаунчер
+                        </a>
+                      )}
                     </div>
                   ) : (
                     <p className="rounded-lg border border-dashed border-line p-6 text-center text-xs text-muted">
@@ -836,7 +910,7 @@ export function MangaView({
                           key={tag}
                           className="rounded bg-elevated px-1.5 py-0.5 text-[11px] text-muted"
                         >
-                          {tag}
+                          {localizeMangaTag(tag, lang)}
                         </span>
                       ))}
                     </div>

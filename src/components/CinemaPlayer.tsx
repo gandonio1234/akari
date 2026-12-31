@@ -1455,7 +1455,7 @@ export function CinemaPlayer({
                 setEpisodesOpen((v) => !v);
                 setSettingsOpen(false);
               }}
-              aria-label={t.episodes}
+              aria-label={lang === "ru" ? "Серии" : t.episodes}
               className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-xs transition-colors sm:px-2 ${
                 episodesOpen
                   ? "border-accent bg-accent/20 text-accent"
@@ -1463,7 +1463,7 @@ export function CinemaPlayer({
               }`}
             >
               <ListVideo size={13} />
-              <span className="hidden sm:inline">{t.episodes}</span>
+              <span className="hidden sm:inline">{lang === "ru" ? "Серии" : t.episodes}</span>
             </button>
           )}
 
@@ -1587,7 +1587,7 @@ export function CinemaPlayer({
             {episodesOpen && episodesList && onSelectEpisode && (
               <div className="absolute bottom-20 right-4 top-4 z-30 flex w-60 flex-col rounded-lg border border-white/15 bg-[#0b0d14]/95 p-3 text-white shadow-xl">
                 <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-2 text-xs font-semibold">
-                  <span>{t.episodes}</span>
+                  <span>{lang === "ru" ? "Серии" : t.episodes}</span>
                   <button
                     type="button"
                     onClick={() => setEpisodesOpen(false)}

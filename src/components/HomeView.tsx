@@ -127,17 +127,17 @@ export const HomeView = memo(function HomeView({
               <ContextualSearchInput
                 value={genreQuery}
                 onChange={setGenreQuery}
-                placeholder="Поиск жанра или аниме..."
+                placeholder="Поиск жанра или аниме"
                 shortcutTarget
                 debounceMs={150}
-                className="w-56 sm:w-64"
+                className="w-full sm:w-64"
               />
               <button
                 type="button"
                 onClick={() => onOpenCatalog("SCORE_DESC")}
-                className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent hover:underline"
               >
-                <span>{t.openAll}</span>
+                <span>{lang === "ru" ? "Весь каталог" : t.openAll}</span>
                 <ChevronRight size={14} />
               </button>
             </div>
@@ -243,18 +243,29 @@ export const HomeView = memo(function HomeView({
 
                 <div>
                   <h1 className="text-2xl font-bold leading-tight tracking-tight text-white sm:text-4xl">
-                    {pickDisplayTitle(activeHero.title, lang)}
+                    {pickDisplayTitle(activeHero.title, lang).replace(/●{2,}/g, "…")}
                   </h1>
                   {pickSubTitle(activeHero.title, lang) && (
                     <p className="mt-1 font-serifjp text-sm text-white/70">
-                      {pickSubTitle(activeHero.title, lang)}
+                      {pickSubTitle(activeHero.title, lang)?.replace(/●{2,}/g, "…")}
                     </p>
                   )}
                 </div>
 
                 {activeHero.descriptionShort && (
                   <p className="line-clamp-3 text-sm leading-relaxed text-white/80">
-                    {activeHero.descriptionShort}
+                    {(() => {
+                      const raw = activeHero.descriptionShort.trim();
+                      if (/(?:\.{3}|…)$/.test(raw)) {
+                        return raw.replace(/\s+\S*(?:\.{3}|…)$/, (m, offset) =>
+                          offset > 60 && m.length <= 24 ? "…" : m
+                        );
+                      }
+                      if (raw.length >= 180 && !/[.!?]$/.test(raw)) {
+                        return `${raw.replace(/\s+\S*$/, "")}…`;
+                      }
+                      return raw;
+                    })()}
                   </p>
                 )}
 

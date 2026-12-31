@@ -593,6 +593,9 @@ export interface DesktopGoogleAuthResult {
 export async function startGoogleBrowserSignIn(
   mode: "login" | "register"
 ): Promise<DesktopGoogleAuthResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("Вход через системный браузер доступен только в десктопном лаунчере Akari.");
+  }
   return invoke<DesktopGoogleAuthResult>("start_google_browser_sign_in", { mode });
 }
 
@@ -675,10 +678,13 @@ export async function fetchAniSkipIntervals(
       // fall through to direct CORS AniSkip call
     }
   }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 7_000);
   try {
     const epInt = Math.max(1, Math.round(episode));
     const resp = await fetch(
-      `https://api.aniskip.com/v2/skip-times/${Math.round(malId)}/${epInt}?types=op&types=ed&types=mixed-op&types=mixed-ed&episodeLength=0`
+      `https://api.aniskip.com/v2/skip-times/${Math.round(malId)}/${epInt}?types=op&types=ed&types=mixed-op&types=mixed-ed&episodeLength=0`,
+      { signal: ctrl.signal }
     );
     if (!resp.ok) return { opening: null, ending: null };
     const data = (await resp.json()) as {
@@ -699,5 +705,7 @@ export async function fetchAniSkipIntervals(
     return { opening, ending };
   } catch {
     return { opening: null, ending: null };
+  } finally {
+    clearTimeout(timer);
   }
 }

@@ -14,6 +14,7 @@ import {
   Clapperboard,
   Compass,
   Crown,
+  Flame,
   Gamepad2,
   Globe,
   HardDrive,
@@ -468,6 +469,14 @@ export function App() {
       const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0];
       const m = raw.match(/^anime\/(\d+)/);
       if (m) {
+        setWebDownloadOpen(false);
+        setAuthModalOpen(false);
+        setProfileOpen(false);
+        setFrameSearchOpen(false);
+        setBellOpen(false);
+        setMobileMenuOpen(false);
+        setThemeMenuOpen(false);
+        setLangMenuOpen(false);
         setSelectedAnime({ id: Number(m[1]) });
         return;
       }
@@ -484,6 +493,14 @@ export function App() {
         "moderation",
       ];
       if ((valid as string[]).includes(raw)) {
+        setWebDownloadOpen(false);
+        setAuthModalOpen(false);
+        setProfileOpen(false);
+        setFrameSearchOpen(false);
+        setBellOpen(false);
+        setMobileMenuOpen(false);
+        setThemeMenuOpen(false);
+        setLangMenuOpen(false);
         setSelectedAnime(null);
         setActiveTab(raw as NavTab);
       }
@@ -1148,7 +1165,7 @@ export function App() {
   const activeChips: { label: string; clear: () => void }[] = [];
   if (filter.genre) {
     activeChips.push({
-      label: `${t.genre}: ${t.genres[filter.genre] ?? filter.genre}`,
+      label: `${t.genre}: ${filter.genre === "Ecchi" && lang === "ru" ? "Этти 16+" : t.genres[filter.genre] ?? filter.genre}`,
       clear: () => patchFilter({ genre: undefined, page: 1 }),
     });
   }
@@ -1184,7 +1201,7 @@ export function App() {
   }
   if (filter.includeAdult) {
     activeChips.push({
-      label: "18+ / Ecchi",
+      label: lang === "ru" ? "18+ / Этти" : "18+ / Ecchi",
       clear: () =>
         patchFilter({
           includeAdult: false,
@@ -1409,7 +1426,7 @@ export function App() {
               className="mt-2 flex items-center justify-start gap-2 rounded-lg border border-line bg-canvas/60 px-2.5 py-2 text-xs font-medium text-muted transition-colors hover:border-accent/50 hover:text-ink"
             >
               <Globe size={15} className="shrink-0" />
-              <span className="truncate">GitHub · Rust Web</span>
+              <span className="truncate">GitHub</span>
             </a>
           )}
 
@@ -1454,7 +1471,7 @@ export function App() {
           <header
             data-tauri-drag-region
             onMouseDown={handleWindowDragMouseDown}
-            className="safe-top flex select-none items-center justify-between gap-2 border-b border-line bg-canvas/95 px-3 pb-2.5 sm:gap-3 sm:px-5"
+            className="safe-top flex select-none items-center justify-between gap-2 border-b border-line bg-canvas/95 px-2.5 pb-2.5 sm:gap-3 sm:px-5"
           >
             <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
               <button
@@ -1727,6 +1744,20 @@ export function App() {
                         <Crown size={14} className="text-accent" />
                         <span>{t.navTopGenres}</span>
                       </button>
+
+                      {!isTauriApp && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            setWebDownloadOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-accent hover:bg-elevated"
+                        >
+                          <ArrowDownToLine size={14} />
+                          <span>Скачать лаунчер</span>
+                        </button>
+                      )}
 
                       {isTauriApp && (
                       <button
@@ -2089,7 +2120,7 @@ export function App() {
                       title={`Серия дней: ${pluralDaysRu(currentStreak)} подряд · Открыть карточку итогов`}
                       className="hidden items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-bold tabular-nums text-accent transition-colors hover:bg-accent/20 sm:inline-flex"
                     >
-                      <span>🔥</span>
+                      <Flame size={12} />
                       <span>{currentStreak}</span>
                     </button>
                   )}
@@ -2125,10 +2156,10 @@ export function App() {
                   type="button"
                   onClick={() => setWebDownloadOpen(true)}
                   title="Скачать лаунчер (Android, Windows, Linux, iOS)"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent/50 bg-accent/10 px-2.5 py-1.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/20 lg:hidden"
+                  className="hidden items-center gap-1.5 rounded-lg border border-accent/50 bg-accent/10 px-2.5 py-1.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/20 sm:inline-flex lg:hidden"
                 >
                   <ArrowDownToLine size={13} />
-                  <span className="hidden sm:inline">Скачать</span>
+                  <span>Скачать</span>
                 </button>
               )}
 
@@ -2503,6 +2534,7 @@ export function App() {
                 offlineMode={offlineMode}
                 profile={userProfile}
                 onRequestAuth={() => setAuthModalOpen(true)}
+                onOpenWebDownload={!isTauriApp ? () => setWebDownloadOpen(true) : undefined}
                 onNotify={notify}
               />
             </Suspense>

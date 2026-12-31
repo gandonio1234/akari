@@ -34,6 +34,7 @@ import {
   saveFirebaseConfigOverride,
   type AkariFirebaseConfig,
 } from "../cloud/firebaseConfig";
+import { isTauriRuntime as detectTauriRuntime } from "../utils/runtime";
 import type { AkariUserProfile } from "../cloud/types";
 
 interface AuthGateScreenProps {
@@ -66,6 +67,7 @@ export function AuthGateScreen({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const isTauriApp = detectTauriRuntime();
   const [cloudReady, setCloudReady] = useState(() => isCloudConfigured());
   const [configOpen, setConfigOpen] = useState(() => !isCloudConfigured());
   const [cfgText, setCfgText] = useState("");
@@ -457,14 +459,18 @@ export function AuthGateScreen({
                 type="button"
                 disabled={busy || !cloudReady}
                 onClick={() => void handleGoogleLogin("login")}
-                className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated px-3 py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
               >
                 {busySource === "google" ? (
-                  <Loader2 size={15} className="animate-spin text-accent" />
+                  <Loader2 size={15} className="shrink-0 animate-spin text-accent" />
                 ) : (
-                  <Mail size={15} className="text-accent" />
+                  <Mail size={15} className="shrink-0 text-accent" />
                 )}
-                <span>Войти через Google (выбор почты в браузере)</span>
+                <span>
+                  {isTauriApp
+                    ? "Войти через Google (выбор почты в браузере)"
+                    : "Войти через Google"}
+                </span>
               </button>
             </form>
           )}
@@ -608,14 +614,18 @@ export function AuthGateScreen({
                 type="button"
                 disabled={busy || !cloudReady}
                 onClick={() => void handleGoogleLogin("register")}
-                className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated px-3 py-2.5 text-xs font-semibold text-ink transition-colors hover:border-accent disabled:opacity-50"
               >
                 {busySource === "google" ? (
-                  <Loader2 size={15} className="animate-spin text-accent" />
+                  <Loader2 size={15} className="shrink-0 animate-spin text-accent" />
                 ) : (
-                  <Mail size={15} className="text-accent" />
+                  <Mail size={15} className="shrink-0 text-accent" />
                 )}
-                <span>Регистрация через Google (выбор почты в браузере)</span>
+                <span>
+                  {isTauriApp
+                    ? "Регистрация через Google (выбор почты в браузере)"
+                    : "Регистрация через Google"}
+                </span>
               </button>
             </form>
           )}
@@ -673,10 +683,10 @@ export function AuthGateScreen({
 
         {/* Security Note + Optional Firebase Config Override */}
         <div className="space-y-2 text-center text-[11px] text-muted">
-          <p className="inline-flex items-center justify-center gap-1.5">
-            <ShieldCheck size={13} className="text-accent" />
+          <p className="flex items-start justify-center gap-1.5 leading-snug">
+            <ShieldCheck size={14} className="mt-0.5 shrink-0 text-accent" />
             <span>
-              Защита Firebase Auth + Firestore Rules · Синхронизация сайта, ПК и Android
+              Защита Firebase Auth + Firestore Rules. Синхронизация сайта, ПК и Android
             </span>
           </p>
           {typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window) && (
@@ -706,8 +716,8 @@ export function AuthGateScreen({
           {configOpen && (
             <div className="rounded-lg border border-line bg-surface p-3 text-left">
               <p className="mb-2 text-[11px] text-muted">
-                Вставьте JSON-конфиг веб-приложения Firebase (`apiKey`, `authDomain`,
-                `projectId`, `appId`).
+                Вставьте JSON-конфиг веб-приложения Firebase (apiKey, authDomain,
+                projectId, appId).
               </p>
               <textarea
                 rows={4}

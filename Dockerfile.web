@@ -22,14 +22,22 @@ RUN cargo build --manifest-path src-tauri/Cargo.toml --release --bin akari-web
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libgtk-3-0 libwebkit2gtk-4.1-0 libsoup-3.0-0 \
+    ca-certificates curl libgtk-3-0 libwebkit2gtk-4.1-0 libsoup-3.0-0 \
     libjavascriptcoregtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 akari \
+    && useradd --system --uid 10001 --gid akari --home /srv/akari --shell /usr/sbin/nologin akari \
+    && mkdir -p /srv/akari/data /srv/akari/dist \
+    && chown -R akari:akari /srv/akari
 WORKDIR /srv/akari
 COPY --from=backend /app/src-tauri/target/release/akari-web /usr/local/bin/akari-web
-COPY --from=backend /app/dist ./dist
+COPY --from=backend --chown=akari:akari /app/dist ./dist
+USER akari
 ENV PORT=8080
 ENV AKARI_WEB_DIST=/srv/akari/dist
 ENV AKARI_DATA_DIR=/srv/akari/data
+ENV AKARI_TRUST_PROXY=1
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${PORT}/api/health" >/dev/null || exit 1
 CMD ["/usr/local/bin/akari-web"]

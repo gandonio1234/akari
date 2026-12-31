@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Search, ShieldCheck, X } from "lucide-react";
 import { searchSafeGifs } from "../api/tauri";
+import { getSavedWebApiBase, isWebRuntime } from "../utils/runtime";
 import type { SafeGifItem } from "../types/anime";
 
 interface GifPickerPopoverProps {
@@ -49,7 +50,11 @@ export function GifPickerPopover({
       if (reqId !== reqIdRef.current) return;
       setItems(list);
       if (list.length === 0) {
-        setError("По этому запросу ничего не найдено — попробуйте название аниме на английском (Frieren, Naruto) или выберите эмоцию.");
+        if (isWebRuntime() && !getSavedWebApiBase()) {
+          setError("Поиск GIF в статической веб-версии отключён (нужен сервер akari-web). В профиле можно загрузить свою GIF с устройства.");
+        } else {
+          setError("По этому запросу ничего не найдено — попробуйте название аниме на английском (Frieren, Naruto) или выберите эмоцию.");
+        }
       }
     } catch (e) {
       if (reqId === reqIdRef.current) setError(String(e));
@@ -187,7 +192,7 @@ export function GifPickerPopover({
       )}
 
       <p className="mt-2 text-[10px] text-muted">
-        Только проверенный SFW-источник (без 18+) · безопасно для чата, отзывов и профиля
+        Проверенный SFW-источник без 18+, безопасно для чата, отзывов и профиля.
       </p>
     </div>
   );

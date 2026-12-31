@@ -28,22 +28,73 @@ export function detectVisitorOs(): VisitorOs {
 }
 
 const API_BASE_KEY = "akari_web_api_url";
+const API_FAIL_COOLDOWN_MS = 60_000;
+const failedApiBases = new Map<string, number>();
+let sessionApiBase: string | null = null;
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1";
+}
+
+export function isAllowedApiBase(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.username || parsed.password) return false;
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    if (typeof window !== "undefined" && window.location.protocol === "https:") {
+      if (parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedQueryApiBase(raw: string): boolean {
+  if (!isAllowedApiBase(raw) || typeof window === "undefined") return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.origin === window.location.origin || isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isInFailCooldown(base: string): boolean {
+  const failedAt = failedApiBases.get(base);
+  if (!failedAt) return false;
+  if (Date.now() - failedAt < API_FAIL_COOLDOWN_MS) return true;
+  failedApiBases.delete(base);
+  return false;
+}
+
+export function markWebApiBaseFailed(base: string): void {
+  const clean = base.replace(/\/+$/, "");
+  if (clean) failedApiBases.set(clean, Date.now());
+}
 
 export function getSavedWebApiBase(): string | null {
   try {
     const injected = (window as unknown as { __AKARI_API_BASE__?: string }).__AKARI_API_BASE__;
-    if (injected && /^https?:\/\//i.test(injected)) {
+    if (injected && isAllowedApiBase(injected)) {
       return injected.replace(/\/+$/, "");
     }
+    // Security: never persist arbitrary ?api= query parameters into localStorage.
+    // Only allow same-origin or loopback for the current session to prevent persistent RPC hijacking.
+    if (sessionApiBase && isTrustedQueryApiBase(sessionApiBase)) {
+      return sessionApiBase;
+    }
     const qs = new URLSearchParams(window.location.search).get("api");
-    if (qs && /^https?:\/\//i.test(qs)) {
-      const clean = qs.replace(/\/+$/, "");
-      localStorage.setItem(API_BASE_KEY, clean);
-      return clean;
+    if (qs && isTrustedQueryApiBase(qs)) {
+      sessionApiBase = new URL(qs.trim()).origin;
+      return sessionApiBase;
     }
     const saved = localStorage.getItem(API_BASE_KEY);
-    if (saved && /^https?:\/\//i.test(saved)) {
-      return saved.replace(/\/+$/, "");
+    if (saved && isAllowedApiBase(saved)) {
+      return new URL(saved.trim()).origin;
     }
   } catch {
     // ignore storage errors
@@ -53,10 +104,13 @@ export function getSavedWebApiBase(): string | null {
 
 export function saveWebApiBase(url: string | null): void {
   try {
+    sessionApiBase = null;
     if (!url || !url.trim()) {
       localStorage.removeItem(API_BASE_KEY);
-    } else if (/^https?:\/\//i.test(url.trim())) {
-      localStorage.setItem(API_BASE_KEY, url.trim().replace(/\/+$/, ""));
+    } else if (isAllowedApiBase(url.trim())) {
+      const clean = new URL(url.trim()).origin;
+      failedApiBases.delete(clean);
+      localStorage.setItem(API_BASE_KEY, clean);
     }
   } catch {
     // ignore
@@ -64,6 +118,13 @@ export function saveWebApiBase(url: string | null): void {
 }
 
 let probedSameOrigin: string | null | undefined = undefined;
+let probeInFlight: Promise<string | null> | null = null;
+
+export function resetWebApiProbeCache(): void {
+  probedSameOrigin = undefined;
+  probeInFlight = null;
+  failedApiBases.clear();
+}
 
 /**
  * Probes once whether the site is served directly by our Rust `akari-web` Axum server.
@@ -71,8 +132,13 @@ let probedSameOrigin: string | null | undefined = undefined;
  */
 export async function resolveActiveWebApiBase(): Promise<string | null> {
   const explicit = getSavedWebApiBase();
-  if (explicit) return explicit;
-  if (probedSameOrigin !== undefined) return probedSameOrigin;
+  if (explicit) {
+    return isInFailCooldown(explicit) ? null : explicit;
+  }
+  if (probedSameOrigin !== undefined) {
+    if (probedSameOrigin && isInFailCooldown(probedSameOrigin)) return null;
+    return probedSameOrigin;
+  }
   if (typeof window === "undefined") {
     probedSameOrigin = null;
     return null;
@@ -82,21 +148,29 @@ export async function resolveActiveWebApiBase(): Promise<string | null> {
     probedSameOrigin = null;
     return null;
   }
-  try {
+  if (probeInFlight) return probeInFlight;
+
+  probeInFlight = (async () => {
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => ctrl.abort(), 900);
-    const resp = await fetch("/api/health", { signal: ctrl.signal });
-    window.clearTimeout(timer);
-    if (resp.ok) {
-      const j = (await resp.json()) as { engine?: string };
-      if (j && j.engine === "akari-web-rust") {
-        probedSameOrigin = window.location.origin;
-        return probedSameOrigin;
+    try {
+      const resp = await fetch("/api/health", { signal: ctrl.signal });
+      if (resp.ok) {
+        const j = (await resp.json()) as { engine?: string };
+        if (j && j.engine === "akari-web-rust") {
+          probedSameOrigin = window.location.origin;
+          return probedSameOrigin;
+        }
       }
+    } catch {
+      // Static host or offline
+    } finally {
+      window.clearTimeout(timer);
+      probeInFlight = null;
     }
-  } catch {
-    // Static host or offline
-  }
-  probedSameOrigin = null;
-  return null;
+    probedSameOrigin = null;
+    return null;
+  })();
+
+  return probeInFlight;
 }

@@ -20,19 +20,19 @@ interface AnimeCardProps {
   onSelect: (animeId: number) => void;
 }
 
-function compactFormat(raw: string | null): string | null {
+function compactFormat(raw: string | null, lang: LangCode): string | null {
   if (!raw) return null;
   switch (raw) {
     case "TV":
       return "TV";
     case "MOVIE":
-      return "Film";
+      return lang === "ru" ? "Фильм" : "Film";
     case "OVA":
       return "OVA";
     case "ONA":
       return "ONA";
     case "SPECIAL":
-      return "SP";
+      return lang === "ru" ? "Спешл" : "SP";
     default:
       return raw;
   }
@@ -52,7 +52,7 @@ export const AnimeCard = memo(function AnimeCard({
   const statusLabel = anime.status
     ? t.statuses[anime.status] ?? anime.status
     : null;
-  const formatShort = compactFormat(anime.format);
+  const formatShort = compactFormat(anime.format, lang);
   const nowSec = nowEpochSec ?? Math.floor(Date.now() / 1000);
   const airing = anime.nextAiringEpisode;
 
@@ -106,13 +106,18 @@ export const AnimeCard = memo(function AnimeCard({
             </span>
           )}
           {(anime.isAdult || anime.isEcchi) && (
-            <span className="rounded bg-rosewarn px-1.5 py-0.5 text-[11px] font-semibold text-white">
-              {anime.isAdult ? "18+" : "Ecchi 16+"}
+            <span className="rounded bg-[#a92638] px-1.5 py-0.5 text-[11px] font-semibold text-white">
+              {anime.isAdult ? "18+" : lang === "ru" ? "Этти 16+" : "Ecchi 16+"}
             </span>
           )}
         </div>
 
-        <div className="absolute right-2 top-2">
+        <div className="absolute right-2 top-2 flex flex-col items-end gap-1.5">
+          {formatShort && (
+            <span className="whitespace-nowrap rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold text-white/95">
+              {formatShort}
+            </span>
+          )}
           <ChibiHeroes characters={anime.mainCharacters} />
         </div>
 
@@ -127,17 +132,10 @@ export const AnimeCard = memo(function AnimeCard({
         )}
 
         <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 border-t border-white/10 bg-black/85 px-2.5 py-1.5">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <StarRating stars={anime.starRating} size="sm" />
-            {anime.averageScore != null && (
-              <span className="text-[11px] font-semibold tabular-nums text-white/90">
-                {anime.averageScore}
-              </span>
-            )}
-          </div>
-          {formatShort && (
-            <span className="shrink-0 whitespace-nowrap rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-white/85">
-              {formatShort}
+          <StarRating stars={anime.starRating} size="sm" />
+          {anime.averageScore != null && (
+            <span className="shrink-0 text-[11px] font-semibold tabular-nums text-white/90">
+              {anime.averageScore}
             </span>
           )}
         </div>
@@ -146,11 +144,11 @@ export const AnimeCard = memo(function AnimeCard({
       <div className="flex flex-1 flex-col justify-between gap-2 p-3">
         <div>
           <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-ink transition-colors group-hover:text-accent">
-            {displayTitle}
+            {displayTitle.replace(/●{2,}/g, "…")}
           </h3>
           {subTitle && (
             <p className="mt-0.5 line-clamp-1 font-serifjp text-xs text-muted">
-              {subTitle}
+              {subTitle.replace(/●{2,}/g, "…")}
             </p>
           )}
         </div>

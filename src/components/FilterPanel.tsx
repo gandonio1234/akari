@@ -245,7 +245,7 @@ export function FilterPanel({
                         : "border-line bg-elevated/70 text-muted hover:text-ink"
                   }`}
                 >
-                  {t.genres[genre] ?? genre}
+                  {isEcchi && lang === "ru" ? "Этти 16+" : t.genres[genre] ?? genre}
                 </button>
               );
             })}
@@ -264,7 +264,9 @@ export function FilterPanel({
                 <span>{t.adultTitle}</span>
               </div>
               <p className="text-[11px] leading-relaxed text-muted">
-                {t.adultDesc}
+                {lang === "ru"
+                  ? "Открывает этти (16+) и 18+ с явной маркировкой. Детские тайтлы исключены всегда."
+                  : t.adultDesc}
               </p>
             </div>
             <button

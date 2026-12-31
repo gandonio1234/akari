@@ -146,7 +146,7 @@ export function ContextualSearchInput({
   }
 
   return (
-    <div ref={rootRef} className={`relative ${className}`}>
+    <div ref={rootRef} className={`relative min-w-0 ${className}`}>
       <div className="relative flex items-center">
         <Search size={14} className="pointer-events-none absolute left-3 text-muted" />
         <input
@@ -168,8 +168,14 @@ export function ContextualSearchInput({
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           aria-label={placeholder}
-          className={`w-full rounded-lg border border-line bg-surface py-1.5 pl-9 text-xs text-ink placeholder:text-muted/70 transition-colors focus:border-accent focus:outline-none sm:text-sm ${
-            trailing ? "pr-20" : "pr-14"
+          className={`min-w-0 w-full rounded-lg border border-line bg-surface py-1.5 pl-9 text-xs text-ink placeholder:text-muted/70 transition-colors focus:border-accent focus:outline-none sm:text-sm ${
+            trailing
+              ? shortcutTarget && local.length === 0 && !loading
+                ? "pr-14 sm:pr-28"
+                : "pr-14 sm:pr-20"
+              : shortcutTarget && local.length === 0 && !loading
+                ? "pr-3 sm:pr-[4.5rem]"
+                : "pr-9"
           }`}
         />
         <div className="absolute right-2 flex items-center gap-1">
