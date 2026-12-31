@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { isWebRuntime } from "../utils/runtime";
 import {
   Award,
   CheckCircle2,
@@ -128,7 +129,9 @@ export function ProfileModal({
     [watchHistory, userLists]
   );
   const [minimizeToTray, setMinimizeToTrayState] = useState<boolean>(true);
+  const isWeb = isWebRuntime();
   const isDesktop =
+    !isWeb &&
     typeof navigator !== "undefined" &&
     !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
   const bannerFileRef = useRef<HTMLInputElement>(null);
@@ -872,7 +875,8 @@ export function ProfileModal({
               </div>
             </div>
 
-            {/* Custom App Icon Switcher (12 Built-in + Persistent User Uploads) */}
+            {/* Custom App Icon Switcher (Desktop & Android only — hidden in web browser) */}
+            {!isWeb && (
             <div className="space-y-2.5 border-t border-line pt-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted">
@@ -998,6 +1002,7 @@ export function ProfileModal({
                 </div>
               </div>
             </div>
+            )}
 
             {/* Desktop System Tray / Background Mode Toggle */}
             {isDesktop && (
@@ -1037,7 +1042,8 @@ export function ProfileModal({
               </div>
             )}
 
-            {/* Shortcut to Discord Rich Presence Studio */}
+            {/* Shortcut to Discord Rich Presence Studio (Native app only) */}
+            {!isWeb && (
             <button
               type="button"
               onClick={() => {
@@ -1052,6 +1058,7 @@ export function ProfileModal({
               </span>
               <span className="text-[11px] text-accent">Настроить</span>
             </button>
+            )}
           </div>
         </div>
 

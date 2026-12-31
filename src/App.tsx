@@ -253,9 +253,27 @@ export function App() {
     () => (localStorage.getItem("akari_lang") as LangCode) || "ru"
   );
   const [offlineMode, setOfflineMode] = useState<boolean>(
-    () => localStorage.getItem("akari_offline") === "1"
+    () => isTauriRuntime() && localStorage.getItem("akari_offline") === "1"
   );
-  const [activeTab, setActiveTab] = useState<NavTab>("home");
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    if (!isTauriRuntime() && typeof window !== "undefined") {
+      const h = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+      const valid: NavTab[] = [
+        "home",
+        "catalog",
+        "schedule",
+        "lists",
+        "rooms",
+        "manga",
+        "cinema",
+        "cartoons",
+        "genres",
+        "moderation",
+      ];
+      if ((valid as string[]).includes(h)) return h as NavTab;
+    }
+    return "home";
+  });
   const [filtersOpen, setFiltersOpen] = useState<boolean>(
     () => typeof window === "undefined" || window.innerWidth >= 900
   );
@@ -297,10 +315,20 @@ export function App() {
   const [selectedAnime, setSelectedAnime] = useState<{
     id: number;
     autoWatch?: boolean;
-  } | null>(null);
+  } | null>(() => {
+    if (!isTauriRuntime() && typeof window !== "undefined") {
+      const m = window.location.hash.match(/^#\/?anime\/(\d+)/);
+      if (m) return { id: Number(m[1]) };
+    }
+    return null;
+  });
   const [sourcesOpen, setSourcesOpen] = useState<boolean>(false);
   const [updateOpen, setUpdateOpen] = useState<boolean>(false);
   const [webDownloadOpen, setWebDownloadOpen] = useState<boolean>(false);
+  const [pwaInstallPrompt, setPwaInstallPrompt] = useState<{
+    prompt: () => Promise<void>;
+    userChoice: Promise<{ outcome: string }>;
+  } | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(false);
   const isTauriApp = isTauriRuntime();
   const [profileOpen, setProfileOpen] = useState<boolean>(false);
@@ -404,8 +432,81 @@ export function App() {
   }, [lang]);
 
   useEffect(() => {
-    localStorage.setItem("akari_offline", offlineMode ? "1" : "0");
-  }, [offlineMode]);
+    if (isTauriApp) {
+      localStorage.setItem("akari_offline", offlineMode ? "1" : "0");
+    }
+  }, [isTauriApp, offlineMode]);
+
+  // Web-only: real URL hash routing, back/forward navigation, dynamic document.title & PWA install prompt
+  useEffect(() => {
+    if (isTauriApp || typeof window === "undefined") return;
+    const targetHash = selectedAnime ? `#anime/${selectedAnime.id}` : `#${activeTab}`;
+    if (window.location.hash !== targetHash) {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${targetHash}`);
+    }
+    if (!selectedAnime) {
+      const titles: Record<NavTab, string> = {
+        home: "Akari — Аниме, манга, кино и мультфильмы",
+        catalog: "Аниме — Akari",
+        schedule: "Расписание онгоингов — Akari",
+        lists: "Мои списки — Akari",
+        rooms: "Смотреть вместе — Akari",
+        manga: "Манга — Akari",
+        cinema: "Фильмы и сериалы — Akari",
+        cartoons: "Мультфильмы — Akari",
+        genres: "Топ-1 жанров — Akari",
+        offline: "Akari",
+        moderation: "Модерация — Akari",
+      };
+      document.title = titles[activeTab] || "Akari";
+    }
+  }, [isTauriApp, activeTab, selectedAnime]);
+
+  useEffect(() => {
+    if (isTauriApp || typeof window === "undefined") return;
+    const onHash = () => {
+      const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+      const m = raw.match(/^anime\/(\d+)/);
+      if (m) {
+        setSelectedAnime({ id: Number(m[1]) });
+        return;
+      }
+      const valid: NavTab[] = [
+        "home",
+        "catalog",
+        "schedule",
+        "lists",
+        "rooms",
+        "manga",
+        "cinema",
+        "cartoons",
+        "genres",
+        "moderation",
+      ];
+      if ((valid as string[]).includes(raw)) {
+        setSelectedAnime(null);
+        setActiveTab(raw as NavTab);
+      }
+    };
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setPwaInstallPrompt(
+        e as unknown as {
+          prompt: () => Promise<void>;
+          userChoice: Promise<{ outcome: string }>;
+        }
+      );
+    };
+    const onInstalled = () => setPwaInstallPrompt(null);
+    window.addEventListener("hashchange", onHash);
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, [isTauriApp]);
 
   useEffect(() => {
     localStorage.setItem("akari_watch_queue", JSON.stringify(watchQueue));
@@ -472,26 +573,28 @@ export function App() {
         setAppVersion(v);
       })
       .catch(() => {});
-    void getAppIcon()
-      .then((ic) => {
-        setAppIcon(ic);
-        localStorage.setItem("akari_app_icon", ic);
-      })
-      .catch(() => {});
-    void getDiscordRpcConfig()
-      .then((cfg) => {
-        setDiscordConfig(cfg);
-        if (cfg.enabled) {
-          void setDiscordPresence({
-            details: cfg.mode === "custom" ? cfg.details : "Akari · Главная",
-            state: cfg.mode === "custom" ? cfg.state : "Выбирает аниме",
-            activityType: cfg.activityType,
-          }).catch(() => {});
-        }
-      })
-      .catch(() => {});
+    if (isTauriApp) {
+      void getAppIcon()
+        .then((ic) => {
+          setAppIcon(ic);
+          localStorage.setItem("akari_app_icon", ic);
+        })
+        .catch(() => {});
+      void getDiscordRpcConfig()
+        .then((cfg) => {
+          setDiscordConfig(cfg);
+          if (cfg.enabled) {
+            void setDiscordPresence({
+              details: cfg.mode === "custom" ? cfg.details : "Akari · Главная",
+              state: cfg.mode === "custom" ? cfg.state : "Выбирает аниме",
+              activityType: cfg.activityType,
+            }).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
     refreshLists();
-  }, [refreshLists]);
+  }, [isTauriApp, refreshLists]);
 
   const handlePresenceHint = useCallback(
     (hint: {
@@ -854,9 +957,9 @@ export function App() {
     return () => window.clearInterval(id);
   }, [loadShowcase, offlineMode]);
 
-  // Silent background update check once after launch (never blocks UI or errors out)
+  // Silent background update check once after launch (native apps only)
   useEffect(() => {
-    if (offlineMode) return;
+    if (!isTauriApp || offlineMode) return;
     const timer = window.setTimeout(() => {
       void checkForUpdate()
         .then((info) => {
@@ -867,7 +970,7 @@ export function App() {
         .catch(() => {});
     }, 4000);
     return () => window.clearTimeout(timer);
-  }, [offlineMode]);
+  }, [isTauriApp, offlineMode]);
 
   const loadCatalog = useCallback(async () => {
     const reqId = ++catalogReqIdRef.current;
@@ -1114,18 +1217,24 @@ export function App() {
     { id: "cinema", label: t.navCinema, icon: Clapperboard },
     { id: "cartoons", label: t.navCartoons, icon: Sparkles },
     { id: "genres", label: t.navTopGenres, icon: Crown },
-    {
-      id: "offline",
-      label: t.navOffline,
-      icon: HardDrive,
-      badge: watchQueue.length > 0 ? watchQueue.length : undefined,
-    },
+    ...(isTauriApp
+      ? [
+          {
+            id: "offline" as NavTab,
+            label: t.navOffline,
+            icon: HardDrive,
+            badge: watchQueue.length > 0 ? watchQueue.length : undefined,
+          },
+        ]
+      : []),
     ...(isStaff ? [{ id: "moderation" as NavTab, label: "Модерация", icon: Shield }] : []),
   ];
 
-  const brandIconSrc = appIcon.startsWith("custom:")
-    ? (customIcons.find((x) => x.id === appIcon)?.dataUrl ?? "/icons/icon-classic.svg")
-    : (APP_ICONS.find((x) => x.id === appIcon)?.src ?? "/icons/icon-classic.svg");
+  const brandIconSrc = !isTauriApp
+    ? "./akari-icon.svg"
+    : appIcon.startsWith("custom:")
+      ? (customIcons.find((x) => x.id === appIcon)?.dataUrl ?? "/icons/icon-classic.svg")
+      : (APP_ICONS.find((x) => x.id === appIcon)?.src ?? "/icons/icon-classic.svg");
 
   if (!authReady) {
     return (
@@ -1304,24 +1413,39 @@ export function App() {
             </a>
           )}
 
-          <button
-            type="button"
-            onClick={() => setOfflineMode((v) => !v)}
-            className={`mt-2 flex items-center justify-start gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
-              offlineMode
-                ? "border-accent/60 bg-accent/15 text-accent"
-                : "border-line bg-canvas/60 text-muted hover:text-ink"
-            }`}
-          >
-            {offlineMode ? (
-              <WifiOff size={15} className="shrink-0" />
-            ) : (
-              <Wifi size={15} className="shrink-0 text-accent" />
-            )}
-            <span className="truncate">
-              {offlineMode ? t.offlineMode : t.onlineMode}
-            </span>
-          </button>
+          {isTauriApp ? (
+            <button
+              type="button"
+              onClick={() => setOfflineMode((v) => !v)}
+              className={`mt-2 flex items-center justify-start gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+                offlineMode
+                  ? "border-accent/60 bg-accent/15 text-accent"
+                  : "border-line bg-canvas/60 text-muted hover:text-ink"
+              }`}
+            >
+              {offlineMode ? (
+                <WifiOff size={15} className="shrink-0" />
+              ) : (
+                <Wifi size={15} className="shrink-0 text-accent" />
+              )}
+              <span className="truncate">
+                {offlineMode ? t.offlineMode : t.onlineMode}
+              </span>
+            </button>
+          ) : (
+            pwaInstallPrompt && (
+              <button
+                type="button"
+                onClick={() => {
+                  void pwaInstallPrompt.prompt().finally(() => setPwaInstallPrompt(null));
+                }}
+                className="mt-2 flex items-center justify-start gap-2 rounded-lg border border-line bg-canvas/60 px-2.5 py-2 text-xs font-medium text-ink transition-colors hover:border-accent/60"
+              >
+                <ArrowDownToLine size={15} className="shrink-0 text-accent" />
+                <span className="truncate">Установить сайт</span>
+              </button>
+            )
+          )}
         </nav>
 
         {/* Main Workspace */}
@@ -1604,6 +1728,7 @@ export function App() {
                         <span>{t.navTopGenres}</span>
                       </button>
 
+                      {isTauriApp && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1621,6 +1746,7 @@ export function App() {
                           </span>
                         </span>
                       </button>
+                      )}
 
                       {isStaff && (
                         <button
@@ -1662,6 +1788,7 @@ export function App() {
                       </div>
                     </div>
 
+                    {isTauriApp && (
                     <div className="border-t border-line pt-2">
                       <p className="mb-1.5 px-1 text-[10px] font-medium text-muted">Иконка Akari</p>
                       <div className="grid grid-cols-6 gap-1">
@@ -1703,6 +1830,7 @@ export function App() {
                         ))}
                       </div>
                     </div>
+                    )}
 
                     <div className="border-t border-line pt-2">
                       <p className="mb-1.5 px-1 text-[10px] font-medium text-muted">Язык</p>
@@ -1804,6 +1932,7 @@ export function App() {
                         <span>{th.name}</span>
                       </button>
                     ))}
+                    {isTauriApp && (
                     <div className="mt-2 border-t border-line pt-2">
                       <p className="mb-1.5 px-2 text-[10px] font-medium text-muted">
                         Иконка Akari ({APP_ICONS.length + customIcons.length})
@@ -1847,6 +1976,7 @@ export function App() {
                         ))}
                       </div>
                     </div>
+                    )}
                     <div className="mt-2 border-t border-line pt-2">
                       <p className="mb-1.5 px-2 text-[10px] font-medium text-muted">
                         Скорость (слабый ПК / телефон)
@@ -2037,8 +2167,8 @@ export function App() {
             </div>
           </header>
 
-          {/* Auto-Updater Available Banner (non-blocking, 1-click jump to install) */}
-          {availableUpdate?.hasUpdate && !updateBannerDismissed && (
+          {/* Auto-Updater Available Banner (native apps only) */}
+          {isTauriApp && availableUpdate?.hasUpdate && !updateBannerDismissed && (
             <div className="flex items-center justify-between gap-2 border-b border-accent/40 bg-accent/15 px-3.5 py-2 text-xs text-ink sm:px-5">
               <div className="flex min-w-0 items-center gap-2">
                 <ArrowDownToLine size={14} className="shrink-0 text-accent" />
@@ -2394,7 +2524,7 @@ export function App() {
                 onNotify={notify}
               />
             </Suspense>
-          ) : activeTab === "offline" ? (
+          ) : activeTab === "offline" && isTauriApp ? (
             <Suspense
               fallback={
                 <div className="flex flex-1 items-center justify-center p-16 text-muted">
@@ -2563,7 +2693,9 @@ export function App() {
               { id: "catalog", label: t.navCatalog, icon: Compass },
               { id: "rooms", label: "Вместе", icon: Users },
               { id: "manga", label: t.navManga, icon: BookOpen },
-              { id: "offline", label: "Офлайн", icon: HardDrive },
+              isTauriApp
+                ? { id: "offline", label: "Офлайн", icon: HardDrive }
+                : { id: "cinema", label: "Кино", icon: Clapperboard },
             ] as { id: NavTab; label: string; icon: typeof Home }[]
           ).map((item) => {
             const Icon = item.icon;
@@ -2656,7 +2788,7 @@ export function App() {
           </Suspense>
         )}
 
-        {discordOpen && (
+        {isTauriApp && discordOpen && (
           <Suspense fallback={null}>
             <DiscordRpcModal
               isCreator={userProfile?.role === "creator"}
@@ -2691,7 +2823,7 @@ export function App() {
           onNotify={notify}
         />
 
-        {updateOpen && (
+        {isTauriApp && updateOpen && (
           <Suspense fallback={null}>
             <UpdateModal
               initialInfo={availableUpdate}
@@ -2741,7 +2873,7 @@ export function App() {
           </Suspense>
         )}
 
-        {sourcesOpen && (
+        {isTauriApp && sourcesOpen && (
           <Suspense fallback={null}>
             <SourcesModal
               onClose={() => setSourcesOpen(false)}

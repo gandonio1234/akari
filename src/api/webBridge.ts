@@ -1190,9 +1190,7 @@ export async function webFetchMangaDetail(
         id: mangaId,
         title: (lang === "ru" && m.russian) || m.name,
         altTitle: m.name !== m.russian ? m.name : null,
-        description:
-          stripHtml(m.description || "") +
-          "\n\nПримечание: для чтения сканов глав без ограничений браузера используйте лаунчер Akari или подключите Rust-сервер akari-web.",
+        description: stripHtml(m.description || ""),
         coverUrl,
         year: m.aired_on ? Number(m.aired_on.slice(0, 4)) || null : null,
         status: m.status ?? null,
@@ -1235,9 +1233,7 @@ export async function webFetchMangaDetail(
         id: mangaId,
         title: m.title?.english || m.title?.romaji || m.title?.native || "Manga",
         altTitle: m.title?.romaji || null,
-        description:
-          stripHtml(m.description || "") +
-          "\n\nПримечание: для чтения сканов глав без ограничений браузера используйте лаунчер Akari или подключите Rust-сервер akari-web.",
+        description: stripHtml(m.description || ""),
         coverUrl: m.coverImage?.extraLarge || m.coverImage?.large || null,
         year: m.startDate?.year ?? null,
         status: m.status ?? null,

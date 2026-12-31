@@ -1,6 +1,7 @@
 import { Plug, RotateCcw, ShieldAlert, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
 import type { CatalogFilter } from "../types/anime";
+import { isWebRuntime } from "../utils/runtime";
 import { SelectMenu } from "./SelectMenu";
 
 interface FilterPanelProps {
@@ -286,14 +287,16 @@ export function FilterPanel({
       </div>
 
       <div className="space-y-1.5 border-t border-line p-3">
-        <button
-          type="button"
-          onClick={onOpenSources}
-          className="flex w-full items-center gap-2 rounded-md border border-line bg-elevated/60 px-3 py-2 text-xs font-medium text-ink transition-colors hover:border-accent/60"
-        >
-          <Plug size={14} className="text-accent" />
-          <span>{t.customSources}</span>
-        </button>
+        {!isWebRuntime() && (
+          <button
+            type="button"
+            onClick={onOpenSources}
+            className="flex w-full items-center gap-2 rounded-md border border-line bg-elevated/60 px-3 py-2 text-xs font-medium text-ink transition-colors hover:border-accent/60"
+          >
+            <Plug size={14} className="text-accent" />
+            <span>{t.customSources}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onClearCache}

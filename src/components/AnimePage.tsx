@@ -20,11 +20,13 @@ import {
   RotateCcw,
   RotateCw,
   Search,
+  Share2,
   Square,
   Star,
   Tv,
   Users,
 } from "lucide-react";
+import { isWebRuntime } from "../utils/runtime";
 import {
   enqueueDownload,
   fetchAnimeDetail,
@@ -218,18 +220,20 @@ export function AnimePage({
     };
   }
 
+  const isWeb = isWebRuntime();
   const isMobile =
     typeof navigator !== "undefined" &&
     /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 
-  const playerOptions: { value: PlayerKind; label: string }[] = isMobile
-    ? [{ value: "webView", label: t.playerBuiltIn }]
-    : [
-        { value: "webView", label: t.playerBuiltIn },
-        { value: "mpvEmbeddedIpc", label: t.playerMpvIpc },
-        { value: "mpvExternal", label: t.playerMpv },
-        { value: "vlcExternal", label: t.playerVlc },
-      ];
+  const playerOptions: { value: PlayerKind; label: string }[] =
+    isMobile || isWeb
+      ? [{ value: "webView", label: t.playerBuiltIn }]
+      : [
+          { value: "webView", label: t.playerBuiltIn },
+          { value: "mpvEmbeddedIpc", label: t.playerMpvIpc },
+          { value: "mpvExternal", label: t.playerMpv },
+          { value: "vlcExternal", label: t.playerVlc },
+        ];
 
   // Live countdown ticker for ongoing anime
   useEffect(() => {
@@ -436,6 +440,11 @@ export function AnimePage({
   );
 
   // Update Discord Rich Presence hint when viewing or watching an anime
+  useEffect(() => {
+    if (!isWeb || !detail) return;
+    document.title = `${pickDisplayTitle(detail.title, lang)} — Akari`;
+  }, [isWeb, detail, lang]);
+
   useEffect(() => {
     if (!detail || !onPresenceHint) return;
     const title = pickDisplayTitle(detail.title, lang);
@@ -979,15 +988,17 @@ export function AnimePage({
                         <span>Смотреть с другом</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={handleAddToWatchQueue}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-xs font-medium text-ink transition-colors hover:border-accent"
-                    >
-                      <ListPlus size={14} className="text-accent" />
-                      <span>{t.addToQueue}</span>
-                    </button>
-                    {activeVoiceover.downloadable && (
+                    {!isWeb && (
+                      <button
+                        type="button"
+                        onClick={handleAddToWatchQueue}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-xs font-medium text-ink transition-colors hover:border-accent"
+                      >
+                        <ListPlus size={14} className="text-accent" />
+                        <span>{t.addToQueue}</span>
+                      </button>
+                    )}
+                    {!isWeb && activeVoiceover.downloadable && (
                       <button
                         type="button"
                         onClick={() => void handleEnqueueDownload()}
@@ -995,6 +1006,28 @@ export function AnimePage({
                       >
                         <Download size={14} className="text-accent" />
                         <span>{t.downloadOffline}</span>
+                      </button>
+                    )}
+                    {isWeb && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const shareUrl = `${window.location.origin}${window.location.pathname}#anime/${detail.id}`;
+                          if (navigator.share) {
+                            void navigator.share({ title: displayTitle, url: shareUrl }).catch(() => {});
+                          } else if (navigator.clipboard) {
+                            void navigator.clipboard
+                              .writeText(shareUrl)
+                              .then(() => onNotify("Ссылка на тайтл скопирована!"))
+                              .catch(() => onNotify(shareUrl));
+                          } else {
+                            onNotify(shareUrl);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-xs font-medium text-ink transition-colors hover:border-accent"
+                      >
+                        <Share2 size={14} className="text-accent" />
+                        <span>Поделиться</span>
                       </button>
                     )}
                   </>
@@ -1151,17 +1184,21 @@ export function AnimePage({
                   );
                 }
               }}
-              onFallbackToMpv={() => {
-                if (activeVoiceover) {
-                  void startPlayback(
-                    detail,
-                    activeVoiceover,
-                    selectedEpisode,
-                    selectedQuality,
-                    "mpvEmbeddedIpc"
-                  );
-                }
-              }}
+              onFallbackToMpv={
+                isWeb
+                  ? undefined
+                  : () => {
+                      if (activeVoiceover) {
+                        void startPlayback(
+                          detail,
+                          activeVoiceover,
+                          selectedEpisode,
+                          selectedQuality,
+                          "mpvEmbeddedIpc"
+                        );
+                      }
+                    }
+              }
               onClose={() => setActiveStream(null)}
             />
             </Suspense>

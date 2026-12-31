@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -187,7 +188,27 @@ export function WebDownloadModal({ open, onClose, onNotify }: WebDownloadModalPr
                       <Download size={13} />
                       {c.actionLabel}
                     </span>
-                    {c.meta && <span className="tabular-nums text-muted">{c.meta}</span>}
+                    <div className="flex items-center gap-2">
+                      {c.sha && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            void navigator.clipboard
+                              ?.writeText(c.sha!)
+                              .then(() => onNotify("SHA-256 скопирован!"))
+                              .catch(() => onNotify(c.sha!));
+                          }}
+                          title="Скопировать SHA-256"
+                          className="inline-flex items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-muted hover:border-accent/60 hover:text-ink"
+                        >
+                          <Copy size={10} />
+                          <span>SHA-256</span>
+                        </button>
+                      )}
+                      {c.meta && <span className="tabular-nums text-muted">{c.meta}</span>}
+                    </div>
                   </div>
                 </a>
               );
@@ -228,7 +249,7 @@ export function WebDownloadModal({ open, onClose, onNotify }: WebDownloadModalPr
               className="inline-flex items-center gap-1.5 text-xs text-muted hover:text-ink"
             >
               <Server size={13} />
-              <span>{showServer ? "Скрыть настройки Rust-сервера" : "Подключить свой Rust-сервер akari-web"}</span>
+              <span>{showServer ? "Скрыть настройки для разработчиков" : "Для разработчиков: свой Rust-сервер akari-web"}</span>
             </button>
             {showServer && (
               <div className="mt-2 flex flex-wrap gap-2">

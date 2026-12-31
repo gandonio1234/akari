@@ -695,7 +695,9 @@ export function CinemaPlayer({
       clearWaitingRecovery();
       setBuffering(false);
       setErrorMsg(
-        "Поток временно не ответил во встроенном плеере. Нажмите «Повторить», выберите другую студию озвучки или откройте в mpv."
+        typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+          ? "Поток временно не ответил во встроенном плеере. Нажмите «Повторить», выберите другую студию озвучки или откройте в mpv."
+          : "Поток временно не ответил. Нажмите «Повторить» или выберите другую студию озвучки."
       );
     };
 
@@ -720,7 +722,9 @@ export function CinemaPlayer({
       ) {
         setBuffering(false);
         setErrorMsg(
-          "Медиа-сервер долго отвечает. Нажмите «Повторить», выберите другую озвучку (например AnimeVost или Alloha) или откройте в mpv."
+          typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+            ? "Медиа-сервер долго отвечает. Нажмите «Повторить», выберите другую озвучку (например AnimeVost или Alloha) или откройте в mpv."
+            : "Медиа-сервер долго отвечает. Нажмите «Повторить» или выберите другую студию озвучки."
         );
       }
     }, 22000);
@@ -1475,7 +1479,11 @@ export function CinemaPlayer({
             </button>
           )}
 
-          {!isEmbed && !isMobile && onFallbackToMpv && (
+          {!isEmbed &&
+            !isMobile &&
+            typeof window !== "undefined" &&
+            "__TAURI_INTERNALS__" in window &&
+            onFallbackToMpv && (
             <button
               type="button"
               onClick={onFallbackToMpv}
@@ -2252,7 +2260,9 @@ export function CinemaPlayer({
                         : "Другая озвучка"}
                     </button>
                   )}
-                  {onFallbackToMpv && (
+                  {typeof window !== "undefined" &&
+                    "__TAURI_INTERNALS__" in window &&
+                    onFallbackToMpv && (
                     <button
                       type="button"
                       onClick={onFallbackToMpv}

@@ -594,9 +594,28 @@ export function MangaView({
                 </div>
 
                 {detail.chapters.length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-line p-6 text-center text-xs text-muted">
-                    {t.mangaNoChapters}
-                  </p>
+                  typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window) ? (
+                    <div className="flex flex-col items-center justify-between gap-3 rounded-lg border border-line bg-surface p-5 text-center sm:flex-row sm:text-left">
+                      <div className="space-y-1">
+                        <p className="text-sm font-semibold text-ink">
+                          Чтение сканов глав в браузере ограничено источниками
+                        </p>
+                        <p className="text-xs text-muted">
+                          Каталог, описания и отзывы работают прямо на сайте, а полное чтение глав MangaDex и MangaLib без ограничений доступно в лаунчере Akari.
+                        </p>
+                      </div>
+                      <a
+                        href="/download.html"
+                        className="shrink-0 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-ink transition-colors hover:bg-accent-strong"
+                      >
+                        Скачать лаунчер
+                      </a>
+                    </div>
+                  ) : (
+                    <p className="rounded-lg border border-dashed border-line p-6 text-center text-xs text-muted">
+                      {t.mangaNoChapters}
+                    </p>
+                  )
                 ) : (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                     {detail.chapters.map((ch) => (
