@@ -1,4 +1,4 @@
-const CACHE_NAME = "akari-web-shell-v6.1.6";
+const CACHE_NAME = "akari-web-shell-v6.1.7";
 const SHELL_ASSETS = [
   "/app/",
   "/app/index.html",

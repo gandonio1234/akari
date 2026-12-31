@@ -5,6 +5,7 @@ import {
   CHIBI_CHARACTERS,
   MAX_DAILY_PROMPTS,
   askChibiCompanion,
+  createChibiSession,
   getChibiById,
   getRemainingPrompts,
   loadChibiId,
@@ -13,6 +14,7 @@ import {
   type ChibiMessage,
   type ChibiMood,
   type ChibiRecCard,
+  type ChibiSessionState,
 } from "../utils/chibiBrain";
 
 interface ChibiCompanionProps {
@@ -47,6 +49,7 @@ export function ChibiCompanion({
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const moodTimerRef = useRef<number | null>(null);
+  const sessionRef = useRef<ChibiSessionState>(createChibiSession());
   const char = getChibiById(charId);
 
   useEffect(() => {
@@ -85,6 +88,7 @@ export function ChibiCompanion({
     if (nextId === charId) return;
     setCharId(nextId);
     saveChibiId(nextId);
+    sessionRef.current = createChibiSession();
     const nextChar = getChibiById(nextId);
     setMessages([
       {
@@ -124,7 +128,7 @@ export function ChibiCompanion({
     setBusy(true);
     setMood("thinking");
     try {
-      const reply = await askChibiCompanion(text, char, lang, includeAdult);
+      const reply = await askChibiCompanion(text, char, lang, includeAdult, sessionRef.current);
       setMessages((prev) => [
         ...prev,
         {
@@ -133,6 +137,7 @@ export function ChibiCompanion({
           text: reply.text,
           recs: reply.recs.length > 0 ? reply.recs : undefined,
           mood: reply.mood,
+          canShowMore: reply.canShowMore,
         },
       ]);
       setRemaining(getRemainingPrompts());
@@ -276,7 +281,7 @@ export function ChibiCompanion({
                 }`}
               >
                 <div
-                  className={`max-w-[88%] rounded-xl px-3 py-2 leading-relaxed ${
+                  className={`max-w-[90%] whitespace-pre-line rounded-xl px-3 py-2 leading-relaxed ${
                     m.from === "user"
                       ? "bg-accent font-medium text-accent-ink"
                       : "bg-elevated text-ink"
@@ -312,13 +317,28 @@ export function ChibiCompanion({
                             <span className="truncate">{rec.subtitle}</span>
                             {rec.score && (
                               <span className="shrink-0 font-semibold text-accent">
-                                {rec.score}
+                                ★ {rec.score}
                               </span>
                             )}
                           </div>
+                          {rec.reason && (
+                            <div className="mt-0.5 truncate text-[10px] text-muted/80">
+                              {rec.reason}
+                            </div>
+                          )}
                         </div>
                       </button>
                     ))}
+                    {m.canShowMore && remaining > 0 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleSend("ещё")}
+                        className="mt-0.5 self-start rounded-full border border-line bg-canvas/70 px-2.5 py-1 text-[10px] font-medium text-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
+                      >
+                        Показать ещё 4 варианта
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -368,7 +388,7 @@ export function ChibiCompanion({
                 placeholder={
                   remaining <= 0
                     ? "Лимит на сегодня вышел, заходи завтра"
-                    : "Жанр или «как Наруто»"
+                    : "«как Наруто», «расскажи про…» или жанр"
                 }
                 className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink placeholder:text-muted/70 focus:border-accent focus:outline-none disabled:opacity-60"
               />
