@@ -202,7 +202,7 @@ function csvEscape(v: unknown): string {
 
 export function ModerationView({
   profile,
-  appVersion = "5.9.0",
+  appVersion = "6.0.0",
   onNotify,
 }: ModerationViewProps) {
   const isCreator = profile.role === "creator";
@@ -342,7 +342,15 @@ export function ModerationView({
     };
   }, [drawerRoomId]);
 
-  const now = Date.now();
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!document.hidden) setNowTick(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const now = nowTick;
   const min15Ago = now - 15 * 60 * 1000;
   const hourAgo = now - 60 * 60 * 1000;
   const dayAgo = now - 24 * 60 * 60 * 1000;

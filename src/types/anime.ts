@@ -222,6 +222,15 @@ export interface VoiceoverInfo {
   downloadable: boolean;
 }
 
+export interface SubtitleTrack {
+  id: string;
+  label: string;
+  language: string;
+  url: string;
+  proxyUrl?: string | null;
+  default?: boolean;
+}
+
 export interface StreamResult {
   url: string;
   proxyUrl: string | null;
@@ -236,6 +245,8 @@ export interface StreamResult {
   opening: SkipInterval | null;
   ending: SkipInterval | null;
   isLocal: boolean;
+  subtitles?: SubtitleTrack[];
+  sandboxStrict?: boolean;
 }
 
 export type PlayerKind =
@@ -413,6 +424,7 @@ export interface CinemaSummary {
 
 export interface CinemaCatalogFilter {
   kind: "all" | "series" | "movie";
+  category?: "cinema" | "cartoons";
   search?: string;
   genre?: string;
   year?: number;
@@ -471,6 +483,12 @@ export interface CinemaStreamOption {
   proxyUrl: string | null;
   streamKind: StreamKind;
   mimeType: string;
+  language?: string;
+  kind?: "dub" | "sub" | "orig" | string;
+  uhd?: boolean;
+  adFree?: boolean;
+  sandboxStrict?: boolean;
+  subtitles?: SubtitleTrack[];
 }
 
 export interface CinemaAddonConfig {

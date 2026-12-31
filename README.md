@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/gandonio1234/akari/releases/tag/v5.9.0">Скачать v5.9.0</a> ·
+  <a href="https://github.com/gandonio1234/akari/releases/tag/v6.0.0">Скачать v6.0.0</a> ·
   <a href="https://akari-anime-cloud.web.app">Сайт</a> ·
   <a href="https://akari-anime-cloud.web.app/app/">Открыть на iPhone (PWA)</a> ·
   <a href="#установка">Установка</a>
@@ -21,6 +21,16 @@
   <img src="admin-web/screens/home.jpg" alt="Главный экран Akari" width="49%" />
   <img src="admin-web/screens/player1080.jpg" alt="Встроенный плеер 1080p и выбор озвучек" width="49%" />
 </p>
+
+---
+
+## Что нового в v6.0.0
+
+- **Прямой мульти-аудио HLS для фильмов, сериалов и мультфильмов (Collaps).** 2–17 студийных озвучек RU/UA/Original (`LostFilm`, `Кубик в кубе`, `Сыендук`, `HDRezka Studio`, `TVShows`, `LeDoyen (укр)`, `Postmodern (укр)`, `Eng.Original` и др.) и встроенные WebVTT-субтитры теперь играют **напрямую без рекламы и без iframe** во встроенном плеере `hls.js` с быстрой перемоткой, усилением звука 200%, фильтрами, PiP и скриншотами.
+- **Починен парсер Eneyida / HDVBUA и точность поиска.** Поддерживаются обе схемы вложенности (`Сезон → Озвучка → Серия` и `Озвучка → Сезон → Серия`) и фильтрация по оригиналу/году (спин-оффы и сиквелы вроде *El Camino* или *Шрек 4* больше не перекрывают оригинал).
+- **Исправлены embed-плееры на Linux, Windows и Android.** Снят ломающий `sandbox` на проверенных балансерах, добавлен локальный HTTP-обёртчик `/embed-frame` (устраняет HTTP 404 Alloha на Linux `tauri://localhost`), объединены недостающие студии `translation_iframe` для сериалов и добавлена кнопка «Другая озвучка» в шапке плеера.
+- **Новая отдельная вкладка «Мультфильмы» с собственным поиском.** Каталог из `Cinemeta Animation` + `TVMaze` + поиска `Alloha`, фильтры по жанрам/годам/типу и быстрые подборки («Рик и Морти», «Аркейн», «Гравити Фолз», «Шрек», «Головоломка 2», «Кунг-фу Панда»).
+- **Максимум озвучек и субтитров + перетаскивание окна.** Добавлены **OpenSubtitles v3** (RU/UK/EN), переключение субтитров по кнопке `CC` / клавише `C`, фильтры дорожек (`Все / RU / UA / Субтитры / Оригинал`), провайдер `alloha_anime`, исправлено перетаскивание окна на Linux Hyprland/Wayland и Windows (двойной клик разворачивает, добавлены кнопки свернуть/развернуть/закрыть), починены обложки MangaDex/MangaLib (кастомный UA и `SafeImage`) и обновлён кэш iOS PWA (`/app/`).
 
 ---
 
@@ -88,7 +98,7 @@
 
 ## Установка
 
-Готовые файлы лежат в **[Releases v5.9.0](https://github.com/gandonio1234/akari/releases/tag/v5.9.0)**.
+Готовые файлы лежат в **[Releases v6.0.0](https://github.com/gandonio1234/akari/releases/tag/v6.0.0)**.
 
 ### Android (`Akari-Android.apk`)
 1. Скачай `Akari-Android.apk` со страницы последнего релиза.
@@ -132,13 +142,13 @@ GitHub Actions собирает файл `Akari-iOS-Unsigned.ipa` на `macos-15
    ```
 4. Для полного экрана нажми `F11`.
 
-### Контрольные суммы v5.9.0 (SHA-256)
+### Контрольные суммы v6.0.0 (SHA-256)
 
 | Файл | SHA-256 |
 | --- | --- |
-| `Akari-Android.apk` | `674673dbff903c5c6f31e509d8a575644b733d903d9e8c8b5af01999667681db` |
-| `Akari-Windows-x64.exe` | `f8e1c6b20c95bb93c8b6d5815bf0f2bdd98497396171798ca53b15608a91c39f` |
-| `akari-linux-x86_64` | `219b399556eb0ad125822fbe806c6ce204cdd3d40207c6691b61c74fbd7a9bbb` |
+| `Akari-Android.apk` | `f4f723a8b9dad9fb61ad546a4d3c57e6023413b34ec9cb084d47b10227a09076` |
+| `Akari-Windows-x64.exe` | `2d0d022ace1527676e9c8669e8805960e9830056f48867b22523031ddd70a47b` |
+| `akari-linux-x86_64` | `0f6cd80456ba3c7c0cbc928599a4bfb4bf1612da0083599e704f88311f8f1216` |
 
 ---
 

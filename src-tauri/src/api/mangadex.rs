@@ -9,6 +9,7 @@ use std::time::Duration;
 
 const MANGADEX_API: &str = "https://api.mangadex.org";
 const MANGADEX_REFERER: &str = "https://mangadex.org/";
+const MANGADEX_UA: &str = "Akari/6.0.0 (+https://github.com/gandonio1234/akari)";
 
 const MANGALIB_API: &str = "https://api.cdnlibs.org/api";
 const MANGALIB_ORIGIN: &str = "https://mangalib.me";
@@ -45,6 +46,28 @@ impl MangaDexService {
             .timeout(Duration::from_secs(9))
     }
 
+    /// MangaDex blocks browser User-Agent strings with a JS/HTML challenge, whereas a clean
+    /// application User-Agent returns full 200 OK JSON + cover images reliably.
+    fn md_get(&self, url: &str) -> reqwest::RequestBuilder {
+        self.http
+            .get(url)
+            .header("User-Agent", MANGADEX_UA)
+            .header("Accept", "application/json")
+            .timeout(Duration::from_secs(10))
+    }
+
+    fn proxy_summary_cover(&self, mut item: MangaSummary) -> MangaSummary {
+        item.cover_url = item
+            .cover_url
+            .map(|u| proxy_manga_cover_url(self.proxy_port, &u));
+        item
+    }
+
+    fn proxy_detail_cover(&self, mut detail: MangaDetail) -> MangaDetail {
+        detail.summary = self.proxy_summary_cover(detail.summary);
+        detail
+    }
+
     pub async fn search_manga(
         &self,
         query: Option<&str>,
@@ -55,32 +78,50 @@ impl MangaDexService {
     ) -> Result<Vec<MangaSummary>, String> {
         let q_norm = query.unwrap_or("").trim().to_string();
         let cache_key = SqliteCache::make_key(
-            "manga_dual_v2",
+            "manga_dual_v3",
             &(&q_norm, lang, include_adult, page),
         )
         .ok();
 
         if let Some(ref k) = cache_key {
             if offline_mode {
-                return Ok(self
+                let items = self
                     .cache
                     .get_stale::<Vec<MangaSummary>>(k)
                     .ok()
                     .flatten()
-                    .unwrap_or_default());
+                    .unwrap_or_default();
+                return Ok(items
+                    .into_iter()
+                    .map(|m| self.proxy_summary_cover(m))
+                    .collect());
             }
             if let Ok(Some(hit)) = self.cache.get::<Vec<MangaSummary>>(k) {
                 if !hit.is_empty() {
-                    return Ok(hit);
+                    return Ok(hit
+                        .into_iter()
+                        .map(|m| self.proxy_summary_cover(m))
+                        .collect());
                 }
             }
         }
 
-        // Fetch MangaLib (complete RU catalog) + MangaDex (RU/UA/EN/JA) concurrently!
-        let (ml_res, md_res) = tokio::join!(
-            self.search_mangalib(&q_norm, include_adult, page),
-            self.search_mangadex(&q_norm, lang, include_adult, page),
-        );
+        // Only query MangaLib when Russian/Ukrainian is selected (or as fallback if MangaDex is empty)
+        let prefer_ml = lang == "ru" || lang == "uk";
+        let (ml_res, md_res) = if prefer_ml {
+            tokio::join!(
+                self.search_mangalib(&q_norm, include_adult, page),
+                self.search_mangadex(&q_norm, lang, include_adult, page),
+            )
+        } else {
+            let md = self.search_mangadex(&q_norm, lang, include_adult, page).await;
+            let ml = if md.as_ref().map(|v| v.len()).unwrap_or(0) < 4 {
+                self.search_mangalib(&q_norm, include_adult, page).await
+            } else {
+                Ok(Vec::new())
+            };
+            (ml, md)
+        };
 
         let ml_items = ml_res.unwrap_or_default();
         let md_items = md_res.unwrap_or_default();
@@ -93,7 +134,6 @@ impl MangaDexService {
         // titles like One Piece, JJK, JoJo SBR, Tokyo Ghoul always have full RU chapters!)
         let mut seen = HashSet::new();
         let mut merged = Vec::new();
-        let prefer_ml = lang == "ru" || lang == "uk";
 
         let (first, second) = if prefer_ml {
             (ml_items, md_items)
@@ -120,10 +160,14 @@ impl MangaDexService {
 
         merged.truncate(36);
 
+        // Store RAW HTTPS cover URLs in SQLite cache (never ephemeral localhost proxy ports!)
         if let Some(ref k) = cache_key {
             let _ = self.cache.set(k, &merged, DEFAULT_TTL_SECS);
         }
-        Ok(merged)
+        Ok(merged
+            .into_iter()
+            .map(|m| self.proxy_summary_cover(m))
+            .collect())
     }
 
     async fn search_mangalib(
@@ -154,7 +198,7 @@ impl MangaDexService {
         let items: Vec<MangaSummary> = parsed
             .data
             .into_iter()
-            .filter_map(|m| map_mangalib_summary(m, self.proxy_port, include_adult))
+            .filter_map(|m| map_mangalib_summary(m, include_adult))
             .take(24)
             .collect();
         Ok(items)
@@ -188,9 +232,7 @@ impl MangaDexService {
         }
 
         let resp = self
-            .http
-            .get(&url)
-            .timeout(Duration::from_secs(9))
+            .md_get(&url)
             .send()
             .await
             .map_err(|e| format!("MangaDex недоступен: {e}"))?;
@@ -207,7 +249,7 @@ impl MangaDexService {
         let items: Vec<MangaSummary> = parsed
             .data
             .into_iter()
-            .filter_map(|m| map_manga_summary(m, lang, self.proxy_port, include_adult))
+            .filter_map(|m| map_manga_summary(m, lang, include_adult))
             .collect();
         Ok(items)
     }
@@ -234,7 +276,8 @@ impl MangaDexService {
         include_adult: bool,
         offline_mode: bool,
     ) -> Result<MangaDetail, String> {
-        let cache_key = SqliteCache::make_key("mangalib_detail_v1", &slug).ok();
+        let cache_key =
+            SqliteCache::make_key("mangalib_detail_v2", &(slug, include_adult)).ok();
         if let Some(ref k) = cache_key {
             if offline_mode {
                 return self
@@ -242,10 +285,11 @@ impl MangaDexService {
                     .get_stale::<MangaDetail>(k)
                     .ok()
                     .flatten()
+                    .map(|d| self.proxy_detail_cover(d))
                     .ok_or_else(|| "Манга отсутствует в офлайн-кэше".into());
             }
             if let Ok(Some(hit)) = self.cache.get::<MangaDetail>(k) {
-                return Ok(hit);
+                return Ok(self.proxy_detail_cover(hit));
             }
         }
 
@@ -274,16 +318,20 @@ impl MangaDexService {
             }
         }
 
-        let summary = map_mangalib_summary(m, self.proxy_port, include_adult)
+        let summary = map_mangalib_summary(m, include_adult)
             .ok_or_else(|| "Манга скрыта возрастным фильтром".to_string())?;
 
         let mut chapters: Vec<MangaChapter> = Vec::new();
         if let Ok(resp) = ch_res {
             if resp.status().is_success() {
                 if let Ok(parsed) = resp.json::<MlChaptersResp>().await {
+                    let mut seen_ch = HashSet::new();
                     for ch in parsed.data {
                         let vol = ch.volume.unwrap_or_else(|| "1".into());
                         let num = ch.number.unwrap_or_else(|| "0".into());
+                        if !seen_ch.insert((vol.clone(), num.clone())) {
+                            continue;
+                        }
                         let group_name = ch
                             .branches
                             .as_ref()
@@ -302,6 +350,7 @@ impl MangaDexService {
                             published_at: None,
                         });
                     }
+                    sort_manga_chapters(&mut chapters);
                 }
             }
         }
@@ -314,7 +363,7 @@ impl MangaDexService {
         if let Some(ref k) = cache_key {
             let _ = self.cache.set(k, &detail, DEFAULT_TTL_SECS);
         }
-        Ok(detail)
+        Ok(self.proxy_detail_cover(detail))
     }
 
     async fn get_mangadex_detail(
@@ -324,7 +373,8 @@ impl MangaDexService {
         include_adult: bool,
         offline_mode: bool,
     ) -> Result<MangaDetail, String> {
-        let cache_key = SqliteCache::make_key("mangadex_detail_v2", &(manga_id, lang)).ok();
+        let cache_key =
+            SqliteCache::make_key("mangadex_detail_v3", &(manga_id, lang, include_adult)).ok();
         if let Some(ref k) = cache_key {
             if offline_mode {
                 return self
@@ -332,10 +382,11 @@ impl MangaDexService {
                     .get_stale::<MangaDetail>(k)
                     .ok()
                     .flatten()
+                    .map(|d| self.proxy_detail_cover(d))
                     .ok_or_else(|| "Манга отсутствует в офлайн-кэше".into());
             }
             if let Ok(Some(hit)) = self.cache.get::<MangaDetail>(k) {
-                return Ok(hit);
+                return Ok(self.proxy_detail_cover(hit));
             }
         }
 
@@ -343,14 +394,24 @@ impl MangaDexService {
             "{MANGADEX_API}/manga/{manga_id}?includes[]=cover_art&includes[]=author&includes[]=artist"
         );
         let md_lang = map_md_lang(lang);
+        let mut langs = vec![md_lang];
+        for extra in ["ru", "uk", "en"] {
+            if !langs.contains(&extra) {
+                langs.push(extra);
+            }
+        }
+        let lang_qs: String = langs
+            .iter()
+            .map(|l| format!("&translatedLanguage[]={l}"))
+            .collect();
         let feed_url = format!(
-            "{MANGADEX_API}/manga/{manga_id}/feed?limit=200&translatedLanguage[]={md_lang}&translatedLanguage[]=ru&translatedLanguage[]=uk&translatedLanguage[]=en&order[chapter]=asc&includes[]=scanlation_group&contentRating[]=safe&contentRating[]=suggestive{}",
+            "{MANGADEX_API}/manga/{manga_id}/feed?limit=500{lang_qs}&order[volume]=asc&order[chapter]=asc&includes[]=scanlation_group&contentRating[]=safe&contentRating[]=suggestive{}",
             if include_adult { "&contentRating[]=erotica" } else { "" }
         );
 
         let (info_res, feed_res) = tokio::join!(
-            self.http.get(&info_url).timeout(Duration::from_secs(10)).send(),
-            self.http.get(&feed_url).timeout(Duration::from_secs(10)).send()
+            self.md_get(&info_url).send(),
+            self.md_get(&feed_url).send()
         );
 
         let info_resp = info_res.map_err(|e| e.to_string())?;
@@ -370,7 +431,7 @@ impl MangaDexService {
             }
         }
 
-        let summary = map_manga_summary(raw_manga.data, lang, self.proxy_port, include_adult)
+        let summary = map_manga_summary(raw_manga.data, lang, include_adult)
             .ok_or_else(|| "Манга скрыта возрастным фильтром".to_string())?;
 
         let mut chapters: Vec<MangaChapter> = Vec::new();
@@ -405,13 +466,23 @@ impl MangaDexService {
                         all.retain(|c| c.language == md_lang);
                     } else if all.iter().any(|c| c.language == "ru") {
                         all.retain(|c| c.language == "ru");
+                    } else if all.iter().any(|c| c.language == "en") {
+                        all.retain(|c| c.language == "en");
                     }
-                    all.sort_by(|a, b| {
-                        let fa = a.chapter.parse::<f32>().unwrap_or(99999.0);
-                        let fb = b.chapter.parse::<f32>().unwrap_or(99999.0);
-                        fa.total_cmp(&fb)
-                    });
-                    chapters = all;
+                    // Deduplicate multi-group duplicates of the same (volume, chapter), keeping max pages
+                    let mut best_by_ch: HashMap<(String, String), MangaChapter> = HashMap::new();
+                    for ch in all {
+                        let k = (ch.volume.clone().unwrap_or_default(), ch.chapter.clone());
+                        let replace = best_by_ch
+                            .get(&k)
+                            .is_none_or(|prev| ch.pages > prev.pages);
+                        if replace {
+                            best_by_ch.insert(k, ch);
+                        }
+                    }
+                    let mut deduped: Vec<MangaChapter> = best_by_ch.into_values().collect();
+                    sort_manga_chapters(&mut deduped);
+                    chapters = deduped;
                 }
             }
         }
@@ -425,7 +496,7 @@ impl MangaDexService {
         if let Some(ref k) = cache_key {
             let _ = self.cache.set(k, &detail, DEFAULT_TTL_SECS);
         }
-        Ok(detail)
+        Ok(self.proxy_detail_cover(detail))
     }
 
     pub async fn get_chapter_pages(&self, chapter_id: &str) -> Result<Vec<String>, String> {
@@ -489,9 +560,7 @@ impl MangaDexService {
     async fn get_mangadex_chapter_pages(&self, chapter_id: &str) -> Result<Vec<String>, String> {
         let url = format!("{MANGADEX_API}/at-home/server/{chapter_id}");
         let resp = self
-            .http
-            .get(&url)
-            .timeout(Duration::from_secs(10))
+            .md_get(&url)
             .send()
             .await
             .map_err(|e| format!("Не удалось загрузить страницы главы: {e}"))?;
@@ -504,10 +573,11 @@ impl MangaDexService {
         let base = parsed.base_url.trim_end_matches('/');
         let hash = parsed.chapter.hash;
 
-        let (folder, files) = if !parsed.chapter.data_saver.is_empty() {
-            ("data-saver", parsed.chapter.data_saver)
-        } else {
+        // Prefer full-resolution `data` (crisp text); fall back to `data-saver` only if empty.
+        let (folder, files) = if !parsed.chapter.data.is_empty() {
             ("data", parsed.chapter.data)
+        } else {
+            ("data-saver", parsed.chapter.data_saver)
         };
 
         let pages: Vec<String> = files
@@ -523,6 +593,60 @@ impl MangaDexService {
         }
         Ok(pages)
     }
+}
+
+/// Wraps a raw manga cover URL into the live local image proxy, and cleanly rewrites any
+/// stale `127.0.0.1:{old_port}/image?url=...` saved from an older session!
+pub fn proxy_manga_cover_url(proxy_port: u16, url: &str) -> String {
+    let raw = unwrap_local_image_proxy(url);
+    if raw.contains("mangadex.org") || raw.contains("mangadex.network") {
+        build_image_proxy_url(proxy_port, &raw, Some(MANGADEX_REFERER))
+    } else if raw.contains("imglib.info")
+        || raw.contains("cdnlibs.org")
+        || raw.contains("cdnrulib.link")
+        || raw.contains("mangalib.me")
+    {
+        build_image_proxy_url(proxy_port, &raw, Some(MANGALIB_REFERER))
+    } else if raw.starts_with("http://") || raw.starts_with("https://") {
+        build_image_proxy_url(proxy_port, &raw, None)
+    } else {
+        raw
+    }
+}
+
+pub fn unwrap_local_image_proxy(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some(rest) = trimmed.strip_prefix("http://127.0.0.1:") {
+        if let Some(q_idx) = rest.find("/image?") {
+            let query = &rest[q_idx + 7..];
+            for pair in query.split('&') {
+                if let Some(enc) = pair.strip_prefix("url=") {
+                    if let Ok(decoded) = urlencoding::decode(enc) {
+                        return decoded.into_owned();
+                    }
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn sort_manga_chapters(chapters: &mut [MangaChapter]) {
+    chapters.sort_by(|a, b| {
+        let va = a
+            .volume
+            .as_deref()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(9999.0);
+        let vb = b
+            .volume
+            .as_deref()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(9999.0);
+        let ca = a.chapter.parse::<f32>().unwrap_or(99999.0);
+        let cb = b.chapter.parse::<f32>().unwrap_or(99999.0);
+        va.total_cmp(&vb).then_with(|| ca.total_cmp(&cb))
+    });
 }
 
 fn normalize_title(s: &str) -> String {
@@ -571,7 +695,6 @@ fn map_md_lang(lang: &str) -> &'static str {
 
 fn map_mangalib_summary(
     m: MlMangaItem,
-    proxy_port: u16,
     include_adult: bool,
 ) -> Option<MangaSummary> {
     let age_id = m.age_restriction.as_ref().and_then(|a| a.id).unwrap_or(0);
@@ -597,8 +720,7 @@ fn map_mangalib_summary(
     let cover_url = m
         .cover
         .and_then(|c| c.default.or(c.thumbnail))
-        .filter(|u| u.starts_with("http"))
-        .map(|u| build_image_proxy_url(proxy_port, &u, Some(MANGALIB_REFERER)));
+        .filter(|u| u.starts_with("http"));
 
     let year = m
         .release_date
@@ -654,7 +776,6 @@ fn pick_localized(map: &HashMap<String, String>, preferred: &[&str]) -> Option<S
 fn map_manga_summary(
     m: MdMangaData,
     lang: &str,
-    proxy_port: u16,
     include_adult: bool,
 ) -> Option<MangaSummary> {
     let rating = m
@@ -696,10 +817,8 @@ fn map_manga_summary(
         .and_then(|r| r.attributes.as_ref())
         .and_then(|a| a.file_name.clone());
 
-    let cover_url = cover_file.map(|fname| {
-        let direct = format!("https://uploads.mangadex.org/covers/{}/{fname}.512.jpg", m.id);
-        build_image_proxy_url(proxy_port, &direct, Some(MANGADEX_REFERER))
-    });
+    let cover_url = cover_file
+        .map(|fname| format!("https://uploads.mangadex.org/covers/{}/{fname}.512.jpg", m.id));
 
     let tags: Vec<String> = m
         .attributes

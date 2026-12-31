@@ -187,7 +187,8 @@ export const HomeView = memo(function HomeView({
     );
   }
 
-  const activeHero = heroList[heroIdx % Math.max(1, heroList.length)];
+  const safeHeroIdx = heroList.length > 0 ? heroIdx % heroList.length : 0;
+  const activeHero = heroList[safeHeroIdx];
   const heroAiring = activeHero?.nextAiringEpisode;
 
   return (
@@ -212,7 +213,7 @@ export const HomeView = memo(function HomeView({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 rounded bg-accent px-2 py-0.5 text-xs font-bold text-accent-ink">
                     <Crown size={12} />
-                    <span>#{heroIdx + 1} · {t.heroTopLabel}</span>
+                    <span>#{safeHeroIdx + 1} · {t.heroTopLabel}</span>
                   </span>
                   {activeHero.seasonYear && (
                     <span className="rounded bg-white/10 px-2 py-0.5 text-xs font-medium text-white">
@@ -342,7 +343,7 @@ export const HomeView = memo(function HomeView({
                       aria-label={item.title.romaji}
                       onClick={() => setHeroIdx(idx)}
                       className={`h-2 rounded-full transition-[width,background-color] duration-150 ${
-                        idx === heroIdx
+                        idx === safeHeroIdx
                           ? "w-7 bg-accent"
                           : "w-2 bg-white/40 hover:bg-white/70"
                       }`}

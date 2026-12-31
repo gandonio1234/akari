@@ -1,5 +1,7 @@
 use crate::models::{PlayerKind, PlayerLaunchResult, StreamKind, StreamResult};
-use crate::proxy::{build_abr_master_proxy_url, build_stream_proxy_url};
+use crate::proxy::{
+    build_abr_master_proxy_url, build_stream_proxy_url, build_subtitle_proxy_url,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
@@ -88,6 +90,17 @@ impl PlayerManager {
             } else {
                 stream.proxy_url = Some(build_stream_proxy_url(self.proxy_port, &stream.url, referer));
             }
+            for sub in &mut stream.subtitles {
+                if sub.proxy_url.is_none()
+                    && (sub.url.starts_with("https://") || sub.url.starts_with("http://"))
+                {
+                    sub.proxy_url = Some(build_subtitle_proxy_url(
+                        self.proxy_port,
+                        &sub.url,
+                        referer,
+                    ));
+                }
+            }
         }
 
         match player {
@@ -128,6 +141,10 @@ impl PlayerManager {
         if let Some(header_arg) = format_mpv_headers(&stream) {
             cmd.arg(format!("--http-header-fields={header_arg}"));
         }
+        for sub in stream.subtitles.iter().take(6) {
+            let sub_src = sub.proxy_url.as_deref().unwrap_or(&sub.url);
+            cmd.arg(format!("--sub-file={sub_src}"));
+        }
 
         let child = cmd
             .arg(&stream.url)
@@ -164,6 +181,10 @@ impl PlayerManager {
 
         if let Some(header_arg) = format_mpv_headers(&stream) {
             cmd.arg(format!("--http-header-fields={header_arg}"));
+        }
+        for sub in stream.subtitles.iter().take(6) {
+            let sub_src = sub.proxy_url.as_deref().unwrap_or(&sub.url);
+            cmd.arg(format!("--sub-file={sub_src}"));
         }
 
         cmd.arg(&stream.url)

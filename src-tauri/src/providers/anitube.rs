@@ -1,5 +1,7 @@
-use crate::models::{AnimeLookup, EpisodeSummary, StreamKind, StreamResult, VoiceoverInfo};
-use crate::providers::{ProviderError, SourceProvider};
+use crate::models::{
+    AnimeLookup, EpisodeSummary, StreamKind, StreamResult, SubtitleTrack, VoiceoverInfo,
+};
+use crate::providers::{extract_playerjs_subtitles, ProviderError, SourceProvider};
 use async_trait::async_trait;
 use regex::Regex;
 use reqwest::Client;
@@ -150,7 +152,7 @@ impl AniTubeProvider {
         Ok(voiceovers)
     }
 
-    async fn extract_ashdi_hls(&self, ashdi_url: &str) -> Option<String> {
+    async fn extract_ashdi_hls(&self, ashdi_url: &str) -> Option<(String, Vec<SubtitleTrack>)> {
         let resp = self
             .http
             .get(ashdi_url)
@@ -166,7 +168,9 @@ impl AniTubeProvider {
         static M3U8_RE: OnceLock<Regex> = OnceLock::new();
         let re = M3U8_RE
             .get_or_init(|| Regex::new(r#"https?://[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*"#).unwrap());
-        re.find(&html).map(|m| m.as_str().to_string())
+        let m3u8 = re.find(&html).map(|m| m.as_str().replace("\\/", "/"))?;
+        let subs = extract_playerjs_subtitles(&html);
+        Some((m3u8, subs))
     }
 }
 
@@ -399,7 +403,7 @@ impl SourceProvider for AniTubeProvider {
 
         Ok(list
             .into_iter()
-            .take(12)
+            .take(24)
             .map(|vo| {
                 let is_ashdi = vo
                     .episodes
@@ -463,9 +467,8 @@ impl SourceProvider for AniTubeProvider {
         let vo = list
             .iter()
             .find(|v| v.id == voiceover_id)
-            .or_else(|| list.first())
             .ok_or_else(|| {
-                ProviderError::StreamUnavailable("Украинская озвучка не найдена".into())
+                ProviderError::StreamUnavailable("Выбранная озвучка AniTube не найдена".into())
             })?;
 
         let (_, ep_url) = vo
@@ -481,10 +484,15 @@ impl SourceProvider for AniTubeProvider {
             anime.title_russian.as_deref().unwrap_or(&anime.title_romaji),
             episode
         );
+        let vo_label = if vo.is_sub {
+            format!("{} [UA Суб]", vo.studio_name)
+        } else {
+            format!("{} [UA]", vo.studio_name)
+        };
 
-        // If Ashdi player -> extract DIRECT 1080p HLS `.m3u8` for native Akari CinemaPlayer!
+        // If Ashdi player -> extract DIRECT 1080p HLS `.m3u8` + subtitles for native Akari CinemaPlayer!
         if ep_url.contains("ashdi.vip") {
-            if let Some(m3u8) = self.extract_ashdi_hls(ep_url).await {
+            if let Some((m3u8, subtitles)) = self.extract_ashdi_hls(ep_url).await {
                 let mut headers = HashMap::new();
                 headers.insert("Referer".into(), "https://ashdi.vip/".into());
                 return Ok(StreamResult {
@@ -496,12 +504,14 @@ impl SourceProvider for AniTubeProvider {
                     episode,
                     title,
                     provider_id: self.id().into(),
-                    voiceover_name: format!("{} [UA]", vo.studio_name),
+                    voiceover_name: vo_label,
                     stream_kind: StreamKind::DirectVideo,
                     opening: None,
                     ending: None,
                     is_local: false,
                     quality_urls: HashMap::new(),
+                    subtitles,
+                    sandbox_strict: false,
                 });
             }
         }
@@ -516,12 +526,14 @@ impl SourceProvider for AniTubeProvider {
             episode,
             title,
             provider_id: self.id().into(),
-            voiceover_name: format!("{} [UA]", vo.studio_name),
+            voiceover_name: vo_label,
             stream_kind: StreamKind::EmbedIframe,
             opening: None,
             ending: None,
             is_local: false,
             quality_urls: HashMap::new(),
+            subtitles: Vec::new(),
+            sandbox_strict: true,
         })
     }
 }

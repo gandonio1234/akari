@@ -219,7 +219,7 @@ async fn get_voiceovers(
     lookup: AnimeLookup,
     force_refresh: Option<bool>,
 ) -> Result<Vec<VoiceoverInfo>, String> {
-    let key = SqliteCache::make_key("voiceovers_v6", &lookup.anilist_id).ok();
+    let key = SqliteCache::make_key("voiceovers_v7", &lookup.anilist_id).ok();
     if !force_refresh.unwrap_or(false) {
         if let Some(ref k) = key {
             if let Ok(Some(cached)) = state.cache.get::<Vec<VoiceoverInfo>>(k) {
@@ -284,6 +284,8 @@ async fn play_episode(
             ending: None,
             is_local: true,
             quality_urls: HashMap::new(),
+            subtitles: Vec::new(),
+            sandbox_strict: false,
         };
         return state
             .player
@@ -385,6 +387,8 @@ async fn play_local_file(
         ending: None,
         is_local: true,
         quality_urls: HashMap::new(),
+        subtitles: Vec::new(),
+        sandbox_strict: false,
     };
 
     state
@@ -489,8 +493,12 @@ async fn get_manga_chapter_pages(
 #[tauri::command]
 async fn save_manga_progress(
     state: State<'_, AppState>,
-    progress: MangaProgress,
+    mut progress: MangaProgress,
 ) -> Result<(), String> {
+    // Never persist ephemeral `127.0.0.1:<port>/image?url=...` proxy URLs to SQLite!
+    progress.cover_url = progress
+        .cover_url
+        .map(|u| crate::api::mangadex::unwrap_local_image_proxy(&u));
     state
         .cache
         .save_manga_progress(&progress)
@@ -499,10 +507,17 @@ async fn save_manga_progress(
 
 #[tauri::command]
 async fn get_manga_progress(state: State<'_, AppState>) -> Result<Vec<MangaProgress>, String> {
-    state
+    let mut list = state
         .cache
         .list_manga_progress(20)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    for item in &mut list {
+        item.cover_url = item
+            .cover_url
+            .take()
+            .map(|u| crate::api::mangadex::proxy_manga_cover_url(state.proxy_port, &u));
+    }
+    Ok(list)
 }
 
 // ================= MOVIES & SERIES COMMANDS =================
@@ -520,11 +535,12 @@ async fn search_cinema_suggestions(
     state: State<'_, AppState>,
     query: String,
     kind: String,
+    category: Option<String>,
     offline_mode: bool,
 ) -> Result<Vec<crate::models::CinemaSuggestion>, String> {
     state
         .cinema
-        .search_suggestions(&query, &kind, offline_mode)
+        .search_suggestions(&query, &kind, category.as_deref(), offline_mode)
         .await
 }
 

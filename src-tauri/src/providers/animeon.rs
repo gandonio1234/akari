@@ -1,5 +1,7 @@
-use crate::models::{AnimeLookup, EpisodeSummary, StreamKind, StreamResult, VoiceoverInfo};
-use crate::providers::{ProviderError, SourceProvider};
+use crate::models::{
+    AnimeLookup, EpisodeSummary, StreamKind, StreamResult, SubtitleTrack, VoiceoverInfo,
+};
+use crate::providers::{extract_playerjs_subtitles, ProviderError, SourceProvider};
 use async_trait::async_trait;
 use regex::Regex;
 use reqwest::Client;
@@ -21,7 +23,8 @@ struct AnimeOnVoiceover {
     player_id: i64,
     player_name: String,
     studio_name: String,
-    is_sub: bool,
+    language: String,
+    kind: String, // "dub" | "sub" | "orig"
     is_ashdi: bool,
     episodes_count: u32,
 }
@@ -81,14 +84,23 @@ impl AnimeOnProvider {
                 continue;
             }
             let lower = name.to_lowercase();
-            // Skip pure English dubs on UA provider; keep UA dubs, UA subs, and Original sub
-            if lower == "english" || lower == "англійська" {
-                continue;
-            }
+            let is_orig = lower.contains("оригінал")
+                || lower.contains("оригинал")
+                || lower.contains("original")
+                || lower.contains("raw");
+            let is_en = lower == "english" || lower == "англійська" || lower.contains("english");
             let is_sub = entry.translation.is_sub
                 || lower.contains("субтитр")
-                || lower.contains("sub")
-                || lower.contains("оригінал");
+                || lower.contains("sub");
+            let (language, kind) = if is_sub {
+                (if is_en { "EN" } else { "UA" }.to_string(), "sub".to_string())
+            } else if is_orig {
+                ("JP".to_string(), "orig".to_string())
+            } else if is_en {
+                ("EN".to_string(), "dub".to_string())
+            } else {
+                ("UA".to_string(), "dub".to_string())
+            };
 
             // Prefer Ashdi (direct 1080p HLS `.m3u8`, zero ads!), then Moon, then Fenix
             let best_player = entry
@@ -124,7 +136,8 @@ impl AnimeOnProvider {
                 player_id: player.id,
                 player_name: player.name.clone(),
                 studio_name: name,
-                is_sub,
+                language,
+                kind,
                 is_ashdi,
                 episodes_count: player.episodes_count,
             });
@@ -134,10 +147,15 @@ impl AnimeOnProvider {
             return Err(ProviderError::TitleNotFound(anime.title_romaji.clone()));
         }
 
-        // Prioritize UA dubs with direct Ashdi HLS and highest episode count
+        // Prioritize UA dubs with direct Ashdi HLS and highest episode count, keeping subs & orig
         list.sort_by(|a, b| {
-            a.is_sub
-                .cmp(&b.is_sub)
+            let order_k = |k: &str| match k {
+                "dub" => 0,
+                "sub" => 1,
+                _ => 2,
+            };
+            order_k(&a.kind)
+                .cmp(&order_k(&b.kind))
                 .then_with(|| b.is_ashdi.cmp(&a.is_ashdi))
                 .then_with(|| b.episodes_count.cmp(&a.episodes_count))
         });
@@ -273,7 +291,7 @@ impl AnimeOnProvider {
         Ok(eps)
     }
 
-    async fn extract_ashdi_hls(&self, ashdi_url: &str) -> Option<String> {
+    async fn extract_ashdi_hls(&self, ashdi_url: &str) -> Option<(String, Vec<SubtitleTrack>)> {
         let html = self
             .http
             .get(ashdi_url)
@@ -290,7 +308,9 @@ impl AnimeOnProvider {
         let re = M3U8_RE.get_or_init(|| {
             Regex::new(r#"https?://[^"'\s\\<>]+\.m3u8[^"'\s\\<>]*"#).expect("valid m3u8 regex")
         });
-        re.find(&html).map(|m| m.as_str().replace("\\/", "/"))
+        let m3u8 = re.find(&html).map(|m| m.as_str().replace("\\/", "/"))?;
+        let subs = extract_playerjs_subtitles(&html);
+        Some((m3u8, subs))
     }
 }
 
@@ -402,7 +422,7 @@ impl SourceProvider for AnimeOnProvider {
 
         Ok(list
             .into_iter()
-            .take(12)
+            .take(24)
             .map(|vo| {
                 let episodes: Vec<EpisodeSummary> = (1..=vo.episodes_count)
                     .map(|n| EpisodeSummary {
@@ -420,17 +440,19 @@ impl SourceProvider for AnimeOnProvider {
                     })
                     .collect();
 
+                let display_name = match vo.kind.as_str() {
+                    "sub" => format!("{} [{} Суб]", vo.studio_name, vo.language),
+                    "orig" => format!("{} [Оригинал JP]", vo.studio_name),
+                    _ => format!("{} [{}]", vo.studio_name, vo.language),
+                };
+
                 VoiceoverInfo {
                     id: vo.id,
                     provider_id: self.id().into(),
                     provider_name: self.display_name().into(),
-                    name: if vo.is_sub {
-                        format!("{} [UA Суб]", vo.studio_name)
-                    } else {
-                        format!("{} [UA]", vo.studio_name)
-                    },
-                    language: "UA".into(),
-                    kind: if vo.is_sub { "sub".into() } else { "dub".into() },
+                    name: display_name,
+                    language: vo.language,
+                    kind: vo.kind,
                     episode_count: episodes.len() as u32,
                     episodes,
                     cast_note: Some(if vo.is_ashdi {
@@ -502,14 +524,14 @@ impl SourceProvider for AnimeOnProvider {
             episode
         );
 
-        let vo_label = if vo.is_sub {
-            format!("{} [UA Суб]", vo.studio_name)
-        } else {
-            format!("{} [UA]", vo.studio_name)
+        let vo_label = match vo.kind.as_str() {
+            "sub" => format!("{} [{} Суб]", vo.studio_name, vo.language),
+            "orig" => format!("{} [Оригинал JP]", vo.studio_name),
+            _ => format!("{} [{}]", vo.studio_name, vo.language),
         };
 
         if video.video_url.contains("ashdi.vip") {
-            if let Some(m3u8) = self.extract_ashdi_hls(&video.video_url).await {
+            if let Some((m3u8, subtitles)) = self.extract_ashdi_hls(&video.video_url).await {
                 let mut headers = HashMap::new();
                 headers.insert("Referer".into(), "https://ashdi.vip/".into());
                 return Ok(StreamResult {
@@ -527,6 +549,8 @@ impl SourceProvider for AnimeOnProvider {
                     ending: None,
                     is_local: false,
                     quality_urls: HashMap::new(),
+                    subtitles,
+                    sandbox_strict: false,
                 });
             }
         }
@@ -546,6 +570,8 @@ impl SourceProvider for AnimeOnProvider {
             ending: None,
             is_local: false,
             quality_urls: HashMap::new(),
+            subtitles: Vec::new(),
+            sandbox_strict: true,
         })
     }
 }

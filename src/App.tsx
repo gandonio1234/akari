@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MotionConfig } from "framer-motion";
 import {
   AlertCircle,
@@ -21,11 +22,14 @@ import {
   LogIn,
   LogOut,
   Megaphone,
+  Minus,
   MoreVertical,
   Palette,
   RefreshCw,
   Shield,
   SlidersHorizontal,
+  Sparkles,
+  Square,
   Users,
   Wifi,
   WifiOff,
@@ -185,6 +189,7 @@ type NavTab =
   | "rooms"
   | "manga"
   | "cinema"
+  | "cartoons"
   | "genres"
   | "offline"
   | "moderation";
@@ -321,8 +326,8 @@ export function App() {
   const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig | null>(null);
 
   // Cloud Auth, Profile, Sync & Announcement (instant boot from cached profile — never hangs on spinner!)
-  const [appVersion, setAppVersion] = useState<string>("5.9.0");
-  const appVersionRef = useRef<string>("5.9.0");
+  const [appVersion, setAppVersion] = useState<string>("6.0.0");
+  const appVersionRef = useRef<string>("6.0.0");
   const [userProfile, setUserProfile] = useState<AkariUserProfile | null>(() =>
     loadCachedProfile()
   );
@@ -356,8 +361,33 @@ export function App() {
   } | null>(null);
 
   const headerMenusRef = useRef<HTMLDivElement>(null);
+  const catalogReqIdRef = useRef<number>(0);
   const debouncedSearch = useDebounce(filter.search ?? "", 300);
   const t = DICTIONARIES[lang];
+  const isMobileUa =
+    typeof navigator !== "undefined" &&
+    /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+
+  // Native OS window dragging for Hyprland/Wayland, X11, and Windows (safe on interactive controls)
+  const handleWindowDragMouseDown = useCallback(
+    (e: ReactMouseEvent<HTMLElement>) => {
+      if (isMobileUa || e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          "button, a, input, textarea, select, [role='button'], [data-no-drag]"
+        )
+      ) {
+        return;
+      }
+      if (e.detail === 2) {
+        void getCurrentWindow().toggleMaximize().catch(() => {});
+      } else {
+        void getCurrentWindow().startDragging().catch(() => {});
+      }
+    },
+    [isMobileUa]
+  );
 
   // Apply theme CSS token set immediately
   useEffect(() => {
@@ -645,6 +675,7 @@ export function App() {
       if (e.key === "Escape") {
         setStandaloneStream(null);
         setQueuePlayIndex(null);
+        setFrameSearchOpen(false);
         setDiscordOpen(false);
         setUpdateOpen(false);
         setProfileOpen(false);
@@ -834,6 +865,7 @@ export function App() {
   }, [offlineMode]);
 
   const loadCatalog = useCallback(async () => {
+    const reqId = ++catalogReqIdRef.current;
     setCatalogLoading(true);
     setCatalogError(null);
     try {
@@ -842,11 +874,12 @@ export function App() {
         offlineMode,
         search: debouncedSearch.trim() || undefined,
       });
+      if (reqId !== catalogReqIdRef.current) return;
       setCatalog(data);
     } catch (e) {
-      setCatalogError(String(e));
+      if (reqId === catalogReqIdRef.current) setCatalogError(String(e));
     } finally {
-      setCatalogLoading(false);
+      if (reqId === catalogReqIdRef.current) setCatalogLoading(false);
     }
   }, [
     debouncedSearch,
@@ -938,6 +971,10 @@ export function App() {
         setQueuePlayIndex(null);
         return true;
       }
+      if (frameSearchOpen) {
+        setFrameSearchOpen(false);
+        return true;
+      }
       if (profileOpen) {
         setProfileOpen(false);
         return true;
@@ -984,6 +1021,7 @@ export function App() {
     };
   }, [
     standaloneStream,
+    frameSearchOpen,
     profileOpen,
     discordOpen,
     authModalOpen,
@@ -1069,6 +1107,7 @@ export function App() {
     { id: "rooms", label: "Вместе", icon: Users },
     { id: "manga", label: t.navManga, icon: BookOpen },
     { id: "cinema", label: t.navCinema, icon: Clapperboard },
+    { id: "cartoons", label: t.navCartoons, icon: Sparkles },
     { id: "genres", label: t.navTopGenres, icon: Crown },
     {
       id: "offline",
@@ -1152,6 +1191,7 @@ export function App() {
         {/* Desktop & Tablet Left Navigation Rail (hidden on phones — phones use bottom thumb nav!) */}
         <nav
           aria-label="Primary navigation"
+          onMouseDown={handleWindowDragMouseDown}
           className="hidden shrink-0 flex-col items-stretch border-r border-line bg-surface px-3 py-3.5 md:flex md:w-[206px]"
         >
           <button
@@ -1258,8 +1298,12 @@ export function App() {
 
         {/* Main Workspace */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {/* Clean Top Bar (with Android safe-top inset) */}
-          <header className="safe-top flex items-center justify-between gap-2 border-b border-line bg-canvas/95 px-3 pb-2.5 sm:gap-3 sm:px-5">
+          {/* Clean Top Bar (with Android safe-top inset & native desktop drag region) */}
+          <header
+            data-tauri-drag-region
+            onMouseDown={handleWindowDragMouseDown}
+            className="safe-top flex select-none items-center justify-between gap-2 border-b border-line bg-canvas/95 px-3 pb-2.5 sm:gap-3 sm:px-5"
+          >
             <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
               <button
                 type="button"
@@ -1491,6 +1535,45 @@ export function App() {
                       >
                         <Clapperboard size={14} className="text-accent" />
                         <span>{t.navCinema}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          setSelectedAnime(null);
+                          setActiveTab("cartoons");
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-ink hover:bg-elevated"
+                      >
+                        <Sparkles size={14} className="text-accent" />
+                        <span>{t.navCartoons}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          setSelectedAnime(null);
+                          setActiveTab("schedule");
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-ink hover:bg-elevated"
+                      >
+                        <Calendar size={14} className="text-accent" />
+                        <span>Расписание</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          setSelectedAnime(null);
+                          setActiveTab("genres");
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-ink hover:bg-elevated"
+                      >
+                        <Crown size={14} className="text-accent" />
+                        <span>{t.navTopGenres}</span>
                       </button>
 
                       <button
@@ -1878,6 +1961,39 @@ export function App() {
                   <span>Войти</span>
                 </button>
               )}
+
+              {/* Desktop Window Controls (Minimize / Maximize / Close) */}
+              {!isMobileUa && (
+                <div className="ml-1 hidden items-center gap-0.5 border-l border-line pl-1.5 md:flex">
+                  <button
+                    type="button"
+                    onClick={() => void getCurrentWindow().minimize().catch(() => {})}
+                    title="Свернуть окно"
+                    aria-label="Свернуть"
+                    className="rounded-md p-1.5 text-muted transition-colors hover:bg-elevated hover:text-ink"
+                  >
+                    <Minus size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void getCurrentWindow().toggleMaximize().catch(() => {})}
+                    title="Развернуть / Восстановить"
+                    aria-label="Развернуть"
+                    className="rounded-md p-1.5 text-muted transition-colors hover:bg-elevated hover:text-ink"
+                  >
+                    <Square size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void getCurrentWindow().close().catch(() => {})}
+                    title="Закрыть Akari"
+                    aria-label="Закрыть"
+                    className="rounded-md p-1.5 text-muted transition-colors hover:bg-rosewarn/20 hover:text-rosewarn"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
             </div>
           </header>
 
@@ -2220,7 +2336,7 @@ export function App() {
                 onNotify={notify}
               />
             </Suspense>
-          ) : activeTab === "cinema" ? (
+          ) : activeTab === "cinema" || activeTab === "cartoons" ? (
             <Suspense
               fallback={
                 <div className="flex flex-1 items-center justify-center p-16 text-muted">
@@ -2229,6 +2345,8 @@ export function App() {
               }
             >
               <CinemaView
+                key={activeTab}
+                mode={activeTab === "cartoons" ? "cartoons" : "cinema"}
                 lang={lang}
                 offlineMode={offlineMode}
                 profile={userProfile}

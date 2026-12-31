@@ -256,27 +256,45 @@ fn word_jaccard(a: &str, b: &str) -> i32 {
     ((common as f32 / union as f32) * 85.0) as i32
 }
 
-fn clean_dub_name(raw: &str) -> (String, bool) {
+fn clean_dub_name(raw: &str) -> (String, &'static str, &'static str) {
     let low = raw.to_lowercase();
     let is_sub = low.contains("субтитр") || low.contains("sub");
+    let is_orig = low.contains("оригинал")
+        || low.contains("original")
+        || low.contains("raw")
+        || low.contains("японск");
+    let is_ua = low.contains("укр") || low.contains("[ua]");
+    let is_en = low.contains("english") || low.contains("англ");
+
     let stripped = raw
         .trim()
         .strip_prefix("Озвучка ")
         .or_else(|| raw.trim().strip_prefix("Субтитры "))
         .unwrap_or(raw.trim())
         .trim();
+
+    let (kind, lang) = if is_sub {
+        ("sub", if is_ua { "UA" } else if is_en { "EN" } else { "RU" })
+    } else if is_orig {
+        ("orig", "JP")
+    } else {
+        ("dub", if is_ua { "UA" } else if is_en { "EN" } else { "RU" })
+    };
+
     let name = if stripped.is_empty() {
-        if is_sub {
-            "Субтитры".to_string()
-        } else {
-            "Озвучка".to_string()
+        match kind {
+            "sub" => "Субтитры".to_string(),
+            "orig" => "Оригинал (JP)".to_string(),
+            _ => "Озвучка".to_string(),
         }
-    } else if is_sub && !stripped.to_lowercase().contains("суб") {
+    } else if kind == "sub" && !stripped.to_lowercase().contains("суб") {
         format!("{stripped} (Субтитры)")
+    } else if kind == "orig" && !stripped.to_lowercase().contains("ориг") {
+        format!("{stripped} (Оригинал)")
     } else {
         stripped.to_string()
     };
-    (name, is_sub)
+    (name, lang, kind)
 }
 
 #[async_trait]
@@ -297,7 +315,8 @@ impl SourceProvider for YummyAnimeProvider {
 
         // Keep ONLY Kodik entries so every studio plays as a 100% ad-free DirectVideo HLS stream
         // inside Akari's CinemaPlayer (completely excluding Alloha iframe casino pre-rolls!).
-        let mut groups: HashMap<String, (String, bool, Vec<EpisodeSummary>)> = HashMap::new();
+        let mut groups: HashMap<String, (String, &'static str, &'static str, Vec<EpisodeSummary>)> =
+            HashMap::new();
 
         for v in &videos {
             let player_low = v.data.player.as_deref().unwrap_or("").to_lowercase();
@@ -310,20 +329,20 @@ impl SourceProvider for YummyAnimeProvider {
             }
 
             let dub_raw = v.data.dubbing.as_deref().unwrap_or("Озвучка");
-            let (clean_name, is_sub) = clean_dub_name(dub_raw);
+            let (clean_name, lang, kind) = clean_dub_name(dub_raw);
             let ep_num = v.number.trim().parse::<f32>().unwrap_or(1.0);
 
             let key = format!("Kodik::{clean_name}");
             let entry = groups
                 .entry(key)
-                .or_insert_with(|| (clean_name.clone(), is_sub, Vec::new()));
+                .or_insert_with(|| (clean_name.clone(), lang, kind, Vec::new()));
 
             if !entry
-                .2
+                .3
                 .iter()
                 .any(|existing| (existing.number - ep_num).abs() < 0.01)
             {
-                entry.2.push(EpisodeSummary {
+                entry.3.push(EpisodeSummary {
                     number: ep_num,
                     title: None,
                     duration_sec: None,
@@ -337,7 +356,7 @@ impl SourceProvider for YummyAnimeProvider {
 
         let mut list: Vec<VoiceoverInfo> = groups
             .into_iter()
-            .filter_map(|(key, (name, is_sub, mut eps))| {
+            .filter_map(|(key, (name, lang, kind, mut eps))| {
                 if eps.is_empty() {
                     return None;
                 }
@@ -347,8 +366,8 @@ impl SourceProvider for YummyAnimeProvider {
                     provider_id: self.id().into(),
                     provider_name: self.display_name().into(),
                     name,
-                    language: "RU".into(),
-                    kind: if is_sub { "sub".into() } else { "dub".into() },
+                    language: lang.into(),
+                    kind: kind.into(),
                     episode_count: eps.len() as u32,
                     episodes: eps,
                     cast_note: Some("Прямой HD поток без рекламы · встроенный плеер Akari".into()),
@@ -358,17 +377,20 @@ impl SourceProvider for YummyAnimeProvider {
             })
             .collect();
 
-        // Sort: dubs first (most episodes first), then subtitles
+        // Sort: dubs first (most episodes first), then subtitles, then original
         list.sort_by(|a, b| {
-            let a_sub = a.kind == "sub";
-            let b_sub = b.kind == "sub";
-            a_sub
-                .cmp(&b_sub)
+            let order_k = |k: &str| match k {
+                "dub" => 0,
+                "sub" => 1,
+                _ => 2,
+            };
+            order_k(&a.kind)
+                .cmp(&order_k(&b.kind))
                 .then_with(|| b.episode_count.cmp(&a.episode_count))
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        list.truncate(28);
+        list.truncate(60);
         if list.is_empty() {
             return Err(ProviderError::StreamUnavailable(
                 "Студии не найдены в YummyAnime".into(),
@@ -405,14 +427,8 @@ impl SourceProvider for YummyAnimeProvider {
                 if (ep_num - episode).abs() >= 0.01 {
                     return false;
                 }
-                let (clean_name, _) = clean_dub_name(v.data.dubbing.as_deref().unwrap_or(""));
+                let (clean_name, _, _) = clean_dub_name(v.data.dubbing.as_deref().unwrap_or(""));
                 clean_name == target_dub
-            })
-            .or_else(|| {
-                videos.iter().find(|v| {
-                    is_kodik_video(v)
-                        && (v.number.trim().parse::<f32>().unwrap_or(-1.0) - episode).abs() < 0.01
-                })
             })
             .ok_or_else(|| {
                 ProviderError::StreamUnavailable(format!(
@@ -442,6 +458,8 @@ impl SourceProvider for YummyAnimeProvider {
             ending: None,
             is_local: false,
             quality_urls: direct.quality_urls,
+            subtitles: Vec::new(),
+            sandbox_strict: false,
         })
     }
 }

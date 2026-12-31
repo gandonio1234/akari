@@ -12,7 +12,9 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Sparkles,
   Star,
+  Subtitles,
   Trash2,
   Tv,
   X,
@@ -29,6 +31,7 @@ import { DICTIONARIES, type LangCode } from "../i18n/translations";
 import type { AkariUserProfile } from "../cloud/types";
 import { ContextualSearchInput, type ContextualSuggestion } from "./ContextualSearchInput";
 import { ReviewsSection } from "./ReviewsSection";
+import { SafeImage } from "./SafeImage";
 import { SelectMenu } from "./SelectMenu";
 import type {
   CinemaAddonConfig,
@@ -45,6 +48,7 @@ const CinemaPlayer = lazy(() =>
 interface CinemaViewProps {
   lang: LangCode;
   offlineMode: boolean;
+  mode?: "cinema" | "cartoons";
   profile?: AkariUserProfile | null;
   onRequestAuth?: () => void;
   onNotify: (msg: string, kind?: "info" | "error") => void;
@@ -109,7 +113,41 @@ const FEATURED_SHORTCUTS = [
   { label: "Матрица", kind: "movie" as const, id: "tt0133093" },
 ];
 
-export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify }: CinemaViewProps) {
+const CARTOON_GENRES: { value: string; label: string }[] = [
+  { value: "", label: "Все мультфильмы" },
+  { value: "Adventure", label: "Приключения" },
+  { value: "Comedy", label: "Комедия" },
+  { value: "Fantasy", label: "Фэнтези" },
+  { value: "Family", label: "Семейный" },
+  { value: "Sci-Fi", label: "Фантастика" },
+  { value: "Action", label: "Боевик" },
+  { value: "Drama", label: "Драма" },
+  { value: "Mystery", label: "Детектив" },
+];
+
+const CARTOON_SHORTCUTS = [
+  { label: "Рик и Морти", kind: "series" as const, id: "tt2861424" },
+  { label: "Аркейн", kind: "series" as const, id: "tt11126994" },
+  { label: "Гравити Фолз", kind: "series" as const, id: "tt1865718" },
+  { label: "Аватар: Легенда об Аанге", kind: "series" as const, id: "tt0417299" },
+  { label: "Неуязвимый", kind: "series" as const, id: "tt6741278" },
+  { label: "Шрек", kind: "movie" as const, id: "tt0126029" },
+  { label: "Человек-паук: Паутина вселенных", kind: "movie" as const, id: "tt9362722" },
+  { label: "Головоломка 2", kind: "movie" as const, id: "tt22022452" },
+  { label: "Кунг-фу Панда", kind: "movie" as const, id: "tt0441773" },
+  { label: "Время приключений", kind: "series" as const, id: "tt1305826" },
+  { label: "Симпсоны", kind: "series" as const, id: "tt0096697" },
+];
+
+export function CinemaView({
+  lang,
+  offlineMode,
+  mode = "cinema",
+  profile,
+  onRequestAuth,
+  onNotify,
+}: CinemaViewProps) {
+  const isCartoons = mode === "cartoons";
   const t = DICTIONARIES[lang];
   const [kind, setKind] = useState<"all" | "series" | "movie">("all");
   const [query, setQuery] = useState("");
@@ -117,6 +155,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
   const [year, setYear] = useState("");
   const [sort, setSort] = useState<"popular" | "rating" | "year" | "views">("popular");
   const [page, setPage] = useState(1);
+  const [loadedPage, setLoadedPage] = useState(1);
   const [hasNextPage, setHasNextPage] = useState(false);
   const [sources, setSources] = useState<string[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -139,8 +178,9 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
   const [streams, setStreams] = useState<CinemaStreamOption[]>([]);
   const [streamsLoading, setStreamsLoading] = useState(false);
   const [streamsError, setStreamsError] = useState<string | null>(null);
-  const [dubFilter, setDubFilter] = useState<"all" | "ru" | "ua" | "orig">("all");
+  const [dubFilter, setDubFilter] = useState<"all" | "ru" | "ua" | "sub" | "orig">("all");
   const [preferredDubId, setPreferredDubId] = useState<string | null>(null);
+  const [activeStreamId, setActiveStreamId] = useState<string | null>(null);
   const [activeStream, setActiveStream] = useState<StreamResult | null>(null);
   const playerAnchorRef = useRef<HTMLDivElement>(null);
   const detailReqIdRef = useRef(0);
@@ -170,6 +210,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
       try {
         const res = await fetchCinemaCatalog({
           kind,
+          category: isCartoons ? "cartoons" : "cinema",
           search: query || undefined,
           genre: genre || undefined,
           year: year ? Number(year) : undefined,
@@ -181,6 +222,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
         if (reqId !== catalogReqIdRef.current) return;
         setHasNextPage(res.hasNextPage);
         setSources(res.sources);
+        setLoadedPage(targetPage);
         if (append) {
           setItems((prev) => {
             const seen = new Set(prev.map((x) => x.id));
@@ -198,39 +240,59 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
         }
       }
     },
-    [kind, query, genre, year, sort, page, offlineMode]
+    [kind, isCartoons, query, genre, year, sort, page, offlineMode]
   );
 
   useEffect(() => {
     void loadCatalog(page, false);
-  }, [kind, query, genre, year, sort, page, offlineMode]);
+  }, [kind, isCartoons, query, genre, year, sort, page, offlineMode]);
 
   const handleLoadSuggestions = useCallback(
     async (q: string): Promise<ContextualSuggestion[]> => {
-      const list = await fetchCinemaSuggestions(q, kind, offlineMode);
+      const list = await fetchCinemaSuggestions(
+        q,
+        kind,
+        offlineMode,
+        isCartoons ? "cartoons" : "cinema"
+      );
       return list.map((s) => ({
         id: `${s.kind}::${s.id}`,
         title: s.name,
         subtitle: s.subtitle ?? null,
         meta: s.year ?? null,
-        badge: s.kind === "movie" ? "Фильм" : "Сериал",
+        badge: isCartoons
+          ? s.kind === "movie"
+            ? "Мультфильм"
+            : "Мультсериал"
+          : s.kind === "movie"
+            ? "Фильм"
+            : "Сериал",
         poster: s.poster ?? null,
       }));
     },
-    [kind, offlineMode]
+    [kind, isCartoons, offlineMode]
   );
 
   const genreOptions = useMemo(
-    () => (kind === "movie" ? MOVIE_GENRES : [...MOVIE_GENRES, ...SERIES_EXTRA_GENRES]),
-    [kind]
+    () =>
+      isCartoons
+        ? CARTOON_GENRES
+        : kind === "movie"
+          ? MOVIE_GENRES
+          : [...MOVIE_GENRES, ...SERIES_EXTRA_GENRES],
+    [kind, isCartoons]
   );
 
   const hasActiveFilters = Boolean(query || genre || year || sort !== "popular");
 
-  // Android Back button support inside Cinema detail / Addons modal
+  // Android Back button support inside Cinema detail / Trailer / Addons modal
   useEffect(() => {
     const win = window as unknown as { __akariSubBack?: () => boolean };
     win.__akariSubBack = () => {
+      if (trailerOpen) {
+        setTrailerOpen(false);
+        return true;
+      }
       if (addonsOpen) {
         setAddonsOpen(false);
         return true;
@@ -240,6 +302,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
         streamsReqIdRef.current += 1;
         setSelected(null);
         setActiveStream(null);
+        setActiveStreamId(null);
         return true;
       }
       return false;
@@ -247,17 +310,20 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
     return () => {
       delete win.__akariSubBack;
     };
-  }, [addonsOpen, selected]);
+  }, [trailerOpen, addonsOpen, selected]);
 
-  // Close Stremio Addons modal on Escape
+  // Close Trailer / Stremio Addons modal on Escape
   useEffect(() => {
-    if (!addonsOpen) return;
+    if (!addonsOpen && !trailerOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setAddonsOpen(false);
+      if (e.key === "Escape") {
+        setTrailerOpen(false);
+        setAddonsOpen(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [addonsOpen]);
+  }, [addonsOpen, trailerOpen]);
 
   async function openTitle(targetKind: string, imdbId: string) {
     const reqId = ++detailReqIdRef.current;
@@ -333,6 +399,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
     epNumber: number
   ) {
     setPreferredDubId(opt.id);
+    setActiveStreamId(opt.id);
     setActiveStream({
       url: opt.url,
       proxyUrl: opt.proxyUrl,
@@ -347,6 +414,8 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
       opening: null,
       ending: null,
       isLocal: false,
+      subtitles: opt.subtitles ?? [],
+      sandboxStrict: Boolean(opt.sandboxStrict),
     });
   }
 
@@ -354,13 +423,18 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
     () =>
       streams.filter((st) => {
         const l = st.label.toLowerCase();
-        if (dubFilter === "ru") return l.includes("[ru]");
-        if (dubFilter === "ua") return l.includes("[ua]") || l.includes("укр");
+        const k = st.kind || (l.includes("субтитр") ? "sub" : l.includes("оригинал") || l.includes("original") ? "orig" : "dub");
+        const langCode = st.language || (l.includes("[ua]") || l.includes("укр") ? "UA" : "RU");
+        if (dubFilter === "ru") return langCode === "RU" && k === "dub";
+        if (dubFilter === "ua") return langCode === "UA" && k === "dub";
+        if (dubFilter === "sub") return k === "sub" || (st.subtitles?.length ?? 0) > 0;
         if (dubFilter === "orig") {
           return (
+            k === "orig" ||
             l.includes("оригинал") ||
             l.includes("original") ||
             l.includes("vidsrc") ||
+            l.includes("vidlink") ||
             l.includes("multiembed")
           );
         }
@@ -426,14 +500,12 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                 </button>
 
                 <div className="flex flex-col gap-6 sm:flex-row sm:items-end">
-                  <div className="w-36 shrink-0 rounded-lg border border-line bg-elevated shadow-md sm:w-44">
-                    {detail.summary.poster && (
-                      <img
-                        src={detail.summary.poster}
-                        alt={detail.summary.name}
-                        className="aspect-[2/3] w-full rounded-[7px] object-cover"
-                      />
-                    )}
+                  <div className="w-36 shrink-0 overflow-hidden rounded-lg border border-line bg-elevated shadow-md sm:w-44">
+                    <SafeImage
+                      src={detail.summary.poster}
+                      alt={detail.summary.name}
+                      className="aspect-[2/3] w-full rounded-[7px] object-cover"
+                    />
                   </div>
 
                   <div className="min-w-0 flex-1 space-y-3">
@@ -591,6 +663,28 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                           );
                         }
                       }}
+                      nextVoiceoverLabel={(() => {
+                        if (streams.length <= 1) return undefined;
+                        const curIdx = streams.findIndex((s) => s.id === activeStreamId);
+                        const next = streams[(curIdx + 1) % streams.length];
+                        return next ? next.sourceName : undefined;
+                      })()}
+                      onTryNextVoiceover={
+                        streams.length > 1
+                          ? () => {
+                              const curIdx = streams.findIndex((s) => s.id === activeStreamId);
+                              const next = streams[(curIdx + 1) % streams.length];
+                              if (next) {
+                                launchOption(
+                                  next,
+                                  detail.summary.name,
+                                  detail.summary.kind === "series" ? `S${season}E${episode}` : "",
+                                  episode
+                                );
+                              }
+                            }
+                          : undefined
+                      }
                       onClose={() => setActiveStream(null)}
                     />
                   </Suspense>
@@ -612,13 +706,14 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                       )}
                     </div>
 
-                    {streams.length > 3 && (
-                      <div className="flex rounded-md border border-line bg-elevated p-0.5 text-xs">
+                    {streams.length > 2 && (
+                      <div className="flex flex-wrap rounded-md border border-line bg-elevated p-0.5 text-xs">
                         {(
                           [
                             { id: "all", label: "Все" },
                             { id: "ru", label: "Русский [RU]" },
                             { id: "ua", label: "Українська [UA]" },
+                            { id: "sub", label: "Субтитры" },
                             { id: "orig", label: "Оригинал" },
                           ] as const
                         ).map((tab) => (
@@ -692,6 +787,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                     <div className="flex flex-wrap gap-1.5">
                       {filteredStreams.map((st) => {
                         const isDirect = st.streamKind === "directVideo";
+                        const isSelected = activeStreamId === st.id;
                         return (
                           <button
                             key={st.id}
@@ -706,15 +802,26 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                                 episode
                               )
                             }
-                            className={`rounded-md border px-3 py-1.5 text-xs transition-colors ${
-                              activeStream?.voiceoverName === st.label
+                            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs transition-colors ${
+                              isSelected
                                 ? "border-accent bg-accent/15 font-semibold text-accent"
                                 : isDirect
                                   ? "border-accent/40 bg-elevated text-ink hover:border-accent"
                                   : "border-line bg-elevated text-ink hover:border-accent/60"
                             }`}
                           >
-                            {st.label}
+                            <span>{st.label}</span>
+                            {st.uhd && (
+                              <span className="rounded bg-accent/20 px-1 py-0.2 text-[9px] font-bold text-accent">
+                                4K
+                              </span>
+                            )}
+                            {(st.subtitles?.length ?? 0) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-white/10 px-1 py-0.2 text-[9px] text-muted">
+                                <Subtitles size={9} />
+                                <span>CC</span>
+                              </span>
+                            )}
                           </button>
                         );
                       })}
@@ -1003,9 +1110,13 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center justify-between gap-2.5 sm:justify-start sm:gap-3">
             <div className="flex shrink-0 items-center gap-2">
-              <Clapperboard size={19} className="shrink-0 text-accent" />
+              {isCartoons ? (
+                <Sparkles size={19} className="shrink-0 text-accent" />
+              ) : (
+                <Clapperboard size={19} className="shrink-0 text-accent" />
+              )}
               <h1 className="whitespace-nowrap text-xl font-bold tracking-tight text-ink sm:text-2xl">
-                {t.navCinema}
+                {isCartoons ? t.navCartoons : t.navCinema}
               </h1>
             </div>
 
@@ -1037,7 +1148,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                 }`}
               >
                 <Tv size={13} />
-                <span>{t.cinemaSeries}</span>
+                <span>{isCartoons ? "Мультсериалы" : t.cinemaSeries}</span>
               </button>
               <button
                 type="button"
@@ -1052,7 +1163,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                 }`}
               >
                 <Film size={13} />
-                <span>{t.cinemaMovies}</span>
+                <span>{isCartoons ? "Полнометражные" : t.cinemaMovies}</span>
               </button>
             </div>
           </div>
@@ -1073,7 +1184,11 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                 const [sKind, sId] = s.id.split("::");
                 if (sId) void openTitle(sKind || "movie", sId);
               }}
-              placeholder="Поиск фильмов и сериалов (RU / UA / EN)..."
+              placeholder={
+                isCartoons
+                  ? "Поиск мультфильмов и мультсериалов (RU / UA / EN)..."
+                  : "Поиск фильмов и сериалов (RU / UA / EN)..."
+              }
               shortcutTarget
               className="flex-1"
             />
@@ -1144,7 +1259,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
 
         {/* Instant Iconic Hits Strip */}
         <div className="no-scrollbar -mx-3.5 flex flex-nowrap gap-2 overflow-x-auto px-3.5 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
-          {FEATURED_SHORTCUTS.map((hit) => (
+          {(isCartoons ? CARTOON_SHORTCUTS : FEATURED_SHORTCUTS).map((hit) => (
             <button
               key={hit.id}
               type="button"
@@ -1213,15 +1328,13 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                   className="akari-card group flex flex-col rounded-lg border border-line/80 bg-surface text-left transition-colors hover:border-accent"
                 >
                   <div className="relative aspect-[2/3] w-full overflow-hidden rounded-t-[7px] bg-elevated">
-                    {item.poster && (
-                      <img
-                        src={item.poster}
-                        alt={item.name}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-full w-full object-cover"
-                      />
-                    )}
+                    <SafeImage
+                      src={item.poster}
+                      alt={item.name}
+                      loading="lazy"
+                      decoding="async"
+                      className="h-full w-full object-cover"
+                    />
                     {(item.imdbRating || item.kpRating) && (
                       <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-black/85 px-1.5 py-0.5 text-[11px] font-bold text-accent">
                         <Star size={10} className="fill-current" />
@@ -1234,7 +1347,13 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                       </span>
                     )}
                     <span className="absolute bottom-2 left-2 rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold text-white/90">
-                      {item.kind === "movie" ? "Фильм" : "Сериал"}
+                      {isCartoons
+                        ? item.kind === "movie"
+                          ? "Мультфильм"
+                          : "Мультсериал"
+                        : item.kind === "movie"
+                          ? "Фильм"
+                          : "Сериал"}
                       {item.lastSeason ? ` · ${item.lastSeason} сез.` : ""}
                     </span>
                   </div>
@@ -1289,7 +1408,7 @@ export function CinemaView({ lang, offlineMode, profile, onRequestAuth, onNotify
                 <button
                   type="button"
                   disabled={loadingMore}
-                  onClick={() => void loadCatalog(page + 1, true)}
+                  onClick={() => void loadCatalog(loadedPage + 1, true)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-accent/60 bg-accent/15 px-3.5 py-2 text-xs font-semibold text-accent hover:bg-accent/25 disabled:opacity-50"
                 >
                   {loadingMore && <Loader2 size={13} className="animate-spin" />}

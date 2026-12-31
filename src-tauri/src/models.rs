@@ -251,6 +251,19 @@ pub struct VoiceoverInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SubtitleTrack {
+    pub id: String,
+    pub label: String,
+    pub language: String,
+    pub url: String,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    #[serde(default)]
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StreamResult {
     pub url: String,
     #[serde(default)]
@@ -274,6 +287,10 @@ pub struct StreamResult {
     /// used by the local proxy to synthesize a real ABR Multivariant Master `.m3u8`.
     #[serde(default)]
     pub quality_urls: HashMap<String, String>,
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleTrack>,
+    #[serde(default)]
+    pub sandbox_strict: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -530,6 +547,8 @@ pub struct CinemaSummary {
 pub struct CinemaCatalogFilter {
     #[serde(default = "default_cinema_kind")]
     pub kind: String, // "all" | "series" | "movie"
+    #[serde(default)]
+    pub category: Option<String>, // "cinema" | "cartoons"
     pub search: Option<String>,
     pub genre: Option<String>,
     pub year: Option<i32>,
@@ -618,6 +637,18 @@ pub struct CinemaStreamOption {
     pub proxy_url: Option<String>,
     pub stream_kind: StreamKind,
     pub mime_type: String,
+    #[serde(default)]
+    pub language: String, // "RU" | "UA" | "EN" | "JP" | "MULTI"
+    #[serde(default)]
+    pub kind: String, // "dub" | "sub" | "orig"
+    #[serde(default)]
+    pub uhd: bool,
+    #[serde(default)]
+    pub ad_free: bool,
+    #[serde(default)]
+    pub sandbox_strict: bool,
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleTrack>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

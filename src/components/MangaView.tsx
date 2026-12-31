@@ -21,6 +21,7 @@ import { DICTIONARIES, type LangCode } from "../i18n/translations";
 import type { AkariUserProfile } from "../cloud/types";
 import { ContextualSearchInput, type ContextualSuggestion } from "./ContextualSearchInput";
 import { ReviewsSection } from "./ReviewsSection";
+import { SafeImage } from "./SafeImage";
 import type {
   MangaChapter,
   MangaDetail,
@@ -70,6 +71,7 @@ export function MangaView({
   const detailReqIdRef = useRef(0);
   const chapterReqIdRef = useRef(0);
   const listReqIdRef = useRef(0);
+  const readerScrollRef = useRef<HTMLDivElement>(null);
 
   const loadList = useCallback(async () => {
     const reqId = ++listReqIdRef.current;
@@ -138,7 +140,11 @@ export function MangaView({
     };
   }, [activeChapter, selectedId]);
 
-  async function openManga(id: string) {
+  async function openManga(
+    id: string,
+    resumeChapterId?: string,
+    resumePage?: number
+  ) {
     const reqId = ++detailReqIdRef.current;
     chapterReqIdRef.current += 1;
     setSelectedId(id);
@@ -150,6 +156,12 @@ export function MangaView({
       const d = await fetchMangaDetail(id, lang, includeAdult, offlineMode);
       if (reqId !== detailReqIdRef.current) return;
       setDetail(d);
+      if (resumeChapterId) {
+        const savedCh = d.chapters.find((c) => c.id === resumeChapterId);
+        if (savedCh) {
+          void openChapter(savedCh, resumePage ?? 0, d);
+        }
+      }
     } catch (e) {
       if (reqId !== detailReqIdRef.current) return;
       onNotify(String(e), "error");
@@ -160,18 +172,25 @@ export function MangaView({
     }
   }
 
-  async function openChapter(ch: MangaChapter, startPage = 0) {
-    if (!detail) return;
+  async function openChapter(
+    ch: MangaChapter,
+    startPage = 0,
+    detailOverride?: MangaDetail
+  ) {
+    const currentDetail = detailOverride ?? detail;
+    if (!currentDetail) return;
     const reqId = ++chapterReqIdRef.current;
-    const currentDetail = detail;
     setActiveChapter(ch);
     setPages([]);
     setPageIdx(startPage);
     setPagesLoading(true);
+    readerScrollRef.current?.scrollTo({ top: 0 });
     try {
       const imgs = await fetchMangaChapterPages(ch.id);
       if (reqId !== chapterReqIdRef.current) return;
       setPages(imgs);
+      const clampedPage = Math.max(0, Math.min(startPage, Math.max(0, imgs.length - 1)));
+      setPageIdx(clampedPage);
       if (imgs.length > 0) {
         void saveMangaProgress({
           mangaId: currentDetail.summary.id,
@@ -179,7 +198,7 @@ export function MangaView({
           coverUrl: currentDetail.summary.coverUrl,
           chapterId: ch.id,
           chapterNumber: ch.chapter,
-          pageIndex: Math.min(startPage, imgs.length - 1),
+          pageIndex: clampedPage,
           totalPages: imgs.length,
           updatedAt: Math.floor(Date.now() / 1000),
         }).catch(() => {});
@@ -333,7 +352,20 @@ export function MangaView({
         </div>
 
         {/* Pages canvas (edge-to-edge on mobile phones, centered on desktop) */}
-        <div className="flex-1 overflow-y-auto bg-[#07080b] px-0 py-3 sm:px-4 sm:py-6">
+        <div
+          ref={readerScrollRef}
+          onScroll={(e) => {
+            if (readMode !== "vertical" || pages.length <= 1) return;
+            const el = e.currentTarget;
+            const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
+            const approxIdx = Math.min(
+              pages.length - 1,
+              Math.max(0, Math.round((el.scrollTop / maxScroll) * (pages.length - 1)))
+            );
+            setPageIdx((prev) => (prev === approxIdx ? prev : approxIdx));
+          }}
+          className="flex-1 overflow-y-auto bg-[#07080b] px-0 py-3 sm:px-4 sm:py-6"
+        >
           {pagesLoading ? (
             <div className="flex h-full items-center justify-center">
               <Loader2 size={28} className="animate-spin text-accent" />
@@ -358,11 +390,13 @@ export function MangaView({
               style={{ maxWidth: `${Math.round(820 * (zoomPct / 100))}px` }}
             >
               {pages.map((src, i) => (
-                <img
+                <SafeImage
                   key={`${activeChapter.id}-${i}`}
                   src={src}
                   alt={`Page ${i + 1}`}
                   loading="lazy"
+                  showRetry
+                  fallbackClassName="flex min-h-[260px] w-full flex-col items-center justify-center gap-2 rounded-sm border border-line/50 bg-elevated text-muted"
                   className="w-full select-none rounded-sm bg-elevated"
                 />
               ))}
@@ -379,9 +413,11 @@ export function MangaView({
           ) : (
             <div className="mx-auto flex h-full flex-col items-center justify-center gap-4">
               {pages[pageIdx] && (
-                <img
+                <SafeImage
+                  key={`${activeChapter.id}-single-${pageIdx}`}
                   src={pages[pageIdx]}
                   alt={`Page ${pageIdx + 1}`}
+                  showRetry
                   onClick={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();
                     const rel = (e.clientX - rect.left) / rect.width;
@@ -395,6 +431,7 @@ export function MangaView({
                     );
                   }}
                   style={{ maxHeight: `${Math.round(76 * (zoomPct / 100))}vh` }}
+                  fallbackClassName="flex h-[55vh] w-full max-w-md flex-col items-center justify-center gap-2 rounded border border-line/50 bg-elevated text-muted"
                   className="cursor-pointer select-none rounded object-contain"
                 />
               )}
@@ -454,14 +491,12 @@ export function MangaView({
           ) : (
             <>
               <div className="flex flex-col gap-6 rounded-lg border border-line bg-surface p-5 sm:flex-row">
-                <div className="w-40 shrink-0 self-start rounded-lg border border-line bg-elevated">
-                  {detail.summary.coverUrl && (
-                    <img
-                      src={detail.summary.coverUrl}
-                      alt={detail.summary.title}
-                      className="aspect-[2/3] w-full rounded-[7px] object-cover"
-                    />
-                  )}
+                <div className="w-40 shrink-0 self-start overflow-hidden rounded-lg border border-line bg-elevated">
+                  <SafeImage
+                    src={detail.summary.coverUrl}
+                    alt={detail.summary.title}
+                    className="aspect-[2/3] w-full rounded-[7px] object-cover"
+                  />
                 </div>
 
                 <div className="min-w-0 flex-1 space-y-3">
@@ -507,18 +542,42 @@ export function MangaView({
                     {detail.summary.description || t.noDescription}
                   </p>
 
-                  {detail.chapters.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void openChapter(detail.chapters[0])}
-                      className="inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
-                    >
-                      <BookOpen size={15} />
-                      <span>
-                        {t.mangaRead} · {t.chShort} {detail.chapters[0].chapter}
-                      </span>
-                    </button>
-                  )}
+                  {detail.chapters.length > 0 && (() => {
+                    const saved = history.find((h) => h.mangaId === detail.summary.id);
+                    const resumeCh = saved
+                      ? detail.chapters.find((c) => c.id === saved.chapterId)
+                      : undefined;
+                    return (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {resumeCh && saved && (
+                          <button
+                            type="button"
+                            onClick={() => void openChapter(resumeCh, saved.pageIndex)}
+                            className="inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2 text-xs font-semibold text-accent-ink hover:bg-accent-strong"
+                          >
+                            <BookOpen size={15} />
+                            <span>
+                              Продолжить · {t.chShort} {resumeCh.chapter} (стр. {saved.pageIndex + 1})
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void openChapter(detail.chapters[0])}
+                          className={`inline-flex items-center gap-2 rounded-lg px-5 py-2 text-xs font-semibold ${
+                            resumeCh
+                              ? "border border-line bg-elevated text-ink hover:border-accent"
+                              : "bg-accent text-accent-ink hover:bg-accent-strong"
+                          }`}
+                        >
+                          <BookOpen size={15} />
+                          <span>
+                            {t.mangaRead} · {t.chShort} {detail.chapters[0].chapter}
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -655,17 +714,16 @@ export function MangaView({
                 <button
                   key={h.mangaId}
                   type="button"
-                  onClick={() => void openManga(h.mangaId)}
+                  onClick={() => void openManga(h.mangaId, h.chapterId, h.pageIndex)}
                   className="flex items-center gap-3 rounded-lg border border-line bg-surface p-2.5 text-left transition-colors hover:border-accent"
                 >
                   <div className="h-14 w-10 shrink-0 overflow-hidden rounded bg-elevated">
-                    {h.coverUrl && (
-                      <img
-                        src={h.coverUrl}
-                        alt={h.title}
-                        className="h-full w-full object-cover"
-                      />
-                    )}
+                    <SafeImage
+                      src={h.coverUrl}
+                      alt={h.title}
+                      iconSize={16}
+                      className="h-full w-full object-cover"
+                    />
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-semibold text-ink">
@@ -736,15 +794,13 @@ export function MangaView({
                   className="akari-card group flex flex-col rounded-lg border border-line/80 bg-surface text-left transition-colors hover:border-accent"
                 >
                   <div className="relative aspect-[2/3] w-full overflow-hidden rounded-t-[7px] bg-elevated">
-                    {m.coverUrl && (
-                      <img
-                        src={m.coverUrl}
-                        alt={m.title}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-full w-full object-cover"
-                      />
-                    )}
+                    <SafeImage
+                      src={m.coverUrl}
+                      alt={m.title}
+                      loading="lazy"
+                      decoding="async"
+                      className="h-full w-full object-cover"
+                    />
                     {m.year && (
                       <span className="absolute right-2 top-2 rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-white">
                         {m.year}
@@ -785,7 +841,7 @@ export function MangaView({
               </span>
               <button
                 type="button"
-                disabled={loading || items.length < 18}
+                disabled={loading || items.length === 0}
                 onClick={() => setPage((p) => p + 1)}
                 className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs text-ink hover:border-accent disabled:opacity-40"
               >

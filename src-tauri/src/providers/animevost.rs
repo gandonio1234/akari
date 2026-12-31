@@ -294,11 +294,14 @@ impl SourceProvider for AnimeVostProvider {
         episode: f32,
         preferred_quality: Option<&str>,
     ) -> Result<StreamResult, ProviderError> {
-        let release_id = voiceover_id
+        let release_id = match voiceover_id
             .strip_prefix("animevost:")
             .and_then(|s| s.parse::<i64>().ok())
             .filter(|&id| id > 0)
-            .unwrap_or(self.resolve_release(anime).await?.0);
+        {
+            Some(id) => id,
+            None => self.resolve_release(anime).await?.0,
+        };
 
         let playlist = self.fetch_playlist(release_id).await?;
         let ep = playlist
@@ -359,6 +362,8 @@ impl SourceProvider for AnimeVostProvider {
             ending,
             is_local: false,
             quality_urls: HashMap::new(),
+            subtitles: Vec::new(),
+            sandbox_strict: false,
         })
     }
 }

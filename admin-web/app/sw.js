@@ -1,4 +1,4 @@
-const CACHE_NAME = "akari-ios-pwa-v5.9.0";
+const CACHE_NAME = "akari-ios-pwa-v6.0.0";
 const SHELL_ASSETS = [
   "/app/",
   "/app/index.html",

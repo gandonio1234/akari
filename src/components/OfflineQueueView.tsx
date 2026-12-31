@@ -239,7 +239,10 @@ export function OfflineQueueView({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => onPlayQueueItem(idx)}
+                      onClick={() => {
+                        const realIdx = watchQueue.findIndex((w) => w.id === item.id);
+                        if (realIdx >= 0) onPlayQueueItem(realIdx);
+                      }}
                       className="rounded-md bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/25"
                     >
                       {t.watchNow}

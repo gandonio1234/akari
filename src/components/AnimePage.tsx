@@ -166,7 +166,7 @@ export function AnimePage({
   const [voiceovers, setVoiceovers] = useState<VoiceoverInfo[]>([]);
   const [voLoading, setVoLoading] = useState(false);
   const [voError, setVoError] = useState<string | null>(null);
-  const [studioFilter, setStudioFilter] = useState<"all" | "ru" | "ua" | "sub">("all");
+  const [studioFilter, setStudioFilter] = useState<"all" | "ru" | "ua" | "sub" | "orig">("all");
   const [studioSearch, setStudioSearch] = useState("");
   const [favoriteStudios, setFavoriteStudios] = useState<string[]>(() => loadFavoriteStudios());
   const [selectedVoId, setSelectedVoId] = useState<string>("");
@@ -410,9 +410,10 @@ export function AnimePage({
   const filteredVoiceovers = useMemo(() => {
     const q = studioSearch.trim().toLowerCase();
     const filtered = voiceovers.filter((vo) => {
-      if (studioFilter === "ru" && (vo.language !== "RU" || vo.kind === "sub")) return false;
-      if (studioFilter === "ua" && vo.language !== "UA") return false;
+      if (studioFilter === "ru" && (vo.language !== "RU" || vo.kind !== "dub")) return false;
+      if (studioFilter === "ua" && (vo.language !== "UA" || vo.kind !== "dub")) return false;
       if (studioFilter === "sub" && vo.kind !== "sub") return false;
+      if (studioFilter === "orig" && vo.kind !== "orig") return false;
       if (q && !vo.name.toLowerCase().includes(q) && !vo.providerName.toLowerCase().includes(q)) {
         return false;
       }
@@ -668,7 +669,8 @@ export function AnimePage({
     selectedEpisodeProgress.positionSec >= 10;
 
   const hasSubStudios = voiceovers.some((v) => v.kind === "sub");
-  const hasUaStudios = voiceovers.some((v) => v.language === "UA");
+  const hasUaStudios = voiceovers.some((v) => v.language === "UA" && v.kind === "dub");
+  const hasOrigStudios = voiceovers.some((v) => v.kind === "orig");
 
   return (
     <motion.div
@@ -1302,17 +1304,18 @@ export function AnimePage({
           ) : (
             activeVoiceover && (
               <div className="space-y-4">
-                {/* Language & Dub / Sub filter + quick studio search */}
-                {(voiceovers.length > 4 || hasSubStudios || hasUaStudios) && (
+                {/* Language & Dub / Sub / Original filter + quick studio search */}
+                {(voiceovers.length > 4 || hasSubStudios || hasUaStudios || hasOrigStudios) && (
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex rounded-md border border-line bg-elevated p-0.5 text-xs">
+                    <div className="flex flex-wrap rounded-md border border-line bg-elevated p-0.5 text-xs">
                       {(
                         [
                           { id: "all", label: t.studioFilterAll },
                           { id: "ru", label: "RU Озвучка" },
                           ...(hasUaStudios ? [{ id: "ua", label: "UA Українська" }] : []),
                           ...(hasSubStudios ? [{ id: "sub", label: t.studioFilterSub }] : []),
-                        ] as { id: "all" | "ru" | "ua" | "sub"; label: string }[]
+                          ...(hasOrigStudios ? [{ id: "orig", label: "Оригинал" }] : []),
+                        ] as { id: "all" | "ru" | "ua" | "sub" | "orig"; label: string }[]
                       ).map((tab) => (
                         <button
                           key={tab.id}
@@ -1488,14 +1491,16 @@ export function AnimePage({
                             key={ep.number}
                             type="button"
                             title={tipParts.join(" · ")}
-                            onClick={() =>
-                              void startPlayback(
-                                detail,
-                                activeVoiceover,
-                                ep.number,
-                                ep.qualities[0] ?? selectedQuality
-                              )
-                            }
+                            onClick={() => {
+                              const prefQ = localStorage.getItem("akari_preferred_quality");
+                              const qPick =
+                                prefQ && prefQ !== "auto" && ep.qualities.includes(prefQ)
+                                  ? prefQ
+                                  : ep.qualities.includes("1080p")
+                                    ? "1080p"
+                                    : (ep.qualities[0] ?? selectedQuality);
+                              void startPlayback(detail, activeVoiceover, ep.number, qPick);
+                            }}
                             className={`relative overflow-hidden rounded-md border px-2 py-2 text-center text-xs tabular-nums transition-colors ${
                               active
                                 ? "border-accent bg-accent font-semibold text-accent-ink"

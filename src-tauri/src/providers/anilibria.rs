@@ -353,11 +353,14 @@ impl SourceProvider for AniLibriaProvider {
         episode: f32,
         preferred_quality: Option<&str>,
     ) -> Result<StreamResult, ProviderError> {
-        let release_id = voiceover_id
+        let release_id = match voiceover_id
             .strip_prefix("anilibria:")
             .and_then(|s| s.parse::<i64>().ok())
             .filter(|&id| id > 0)
-            .unwrap_or(self.resolve_release_id(anime).await?);
+        {
+            Some(id) => id,
+            None => self.resolve_release_id(anime).await?,
+        };
 
         let release = self.fetch_release(release_id).await?;
         let ep = release
@@ -412,6 +415,8 @@ impl SourceProvider for AniLibriaProvider {
             ending: ep.ending.and_then(|e| e.into_interval()),
             is_local: false,
             quality_urls,
+            subtitles: Vec::new(),
+            sandbox_strict: false,
         })
     }
 }

@@ -578,7 +578,7 @@ export function WatchTogetherView({
         const hls = new HlsLib({
           enableWorker: true,
           startLevel: -1,
-          abrEwmaDefaultEstimate: 850_000,
+          abrEwmaDefaultEstimate: 2_400_000,
           maxBufferLength: 20,
           maxMaxBufferLength: 45,
           maxBufferHole: 2.5,

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Crown, Shield, Video } from "lucide-react";
 import type { UserRole } from "./types";
 import { AvatarDecorationOverlay, isValidSafeGifUrl } from "./cosmetics";
@@ -102,56 +103,63 @@ export function UserAvatar({
 
   const hasDeco = Boolean(decoration && decoration !== "none");
   const safeGif = isValidSafeGifUrl(avatarGifUrl) ? avatarGifUrl : null;
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [safeGif, avatarDataUrl, avatarId]);
+
+  const preset =
+    PRESET_AVATARS.find((p) => p.id === avatarId) ?? PRESET_AVATARS[0];
 
   let core: JSX.Element;
-  if (safeGif) {
+  if (safeGif && !imgFailed) {
     core = (
       <img
         src={safeGif}
         alt={displayName || "Avatar"}
         loading="lazy"
         decoding="async"
+        onError={() => setImgFailed(true)}
         className="h-full w-full rounded-full border border-line object-cover"
       />
     );
-  } else if (avatarDataUrl && avatarDataUrl.startsWith("data:image/")) {
+  } else if (avatarDataUrl && avatarDataUrl.startsWith("data:image/") && !imgFailed) {
     core = (
       <img
         src={avatarDataUrl}
         alt={displayName || "Avatar"}
+        onError={() => setImgFailed(true)}
         className="h-full w-full rounded-full border border-line object-cover"
       />
     );
+  } else if (preset.src && !imgFailed) {
+    core = (
+      <img
+        src={preset.src}
+        alt={displayName || preset.label}
+        title={displayName || preset.label}
+        loading="lazy"
+        decoding="async"
+        onError={() => setImgFailed(true)}
+        style={{ borderColor: `${preset.accent}88` }}
+        className="h-full w-full rounded-full border object-cover"
+      />
+    );
   } else {
-    const preset =
-      PRESET_AVATARS.find((p) => p.id === avatarId) ?? PRESET_AVATARS[0];
-    if (preset.src) {
-      core = (
-        <img
-          src={preset.src}
-          alt={displayName || preset.label}
-          title={displayName || preset.label}
-          loading="lazy"
-          decoding="async"
-          style={{ borderColor: `${preset.accent}88` }}
-          className="h-full w-full rounded-full border object-cover"
-        />
-      );
-    } else {
-      core = (
-        <div
-          style={{
-            backgroundColor: preset.bg,
-            borderColor: `${preset.accent}66`,
-            color: preset.accent,
-          }}
-          title={displayName || preset.label}
-          className="flex h-full w-full select-none items-center justify-center rounded-full border font-serifjp font-bold"
-        >
-          {preset.glyph}
-        </div>
-      );
-    }
+    core = (
+      <div
+        style={{
+          backgroundColor: preset.bg,
+          borderColor: `${preset.accent}66`,
+          color: preset.accent,
+        }}
+        title={displayName || preset.label}
+        className="flex h-full w-full select-none items-center justify-center rounded-full border font-serifjp font-bold"
+      >
+        {preset.glyph}
+      </div>
+    );
   }
 
   return (

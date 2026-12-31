@@ -196,11 +196,13 @@ export async function fetchCinemaCatalog(
 export async function fetchCinemaSuggestions(
   query: string,
   kind: "all" | "movie" | "series",
-  offlineMode: boolean
+  offlineMode: boolean,
+  category?: "cinema" | "cartoons"
 ): Promise<CinemaSuggestion[]> {
   return invoke<CinemaSuggestion[]>("search_cinema_suggestions", {
     query,
     kind,
+    category: category ?? null,
     offlineMode,
   });
 }

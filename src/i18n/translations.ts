@@ -30,6 +30,7 @@ type Dict = {
   navCatalog: string;
   navManga: string;
   navCinema: string;
+  navCartoons: string;
   navTopGenres: string;
   navOffline: string;
   searchPlaceholder: string;
@@ -141,6 +142,7 @@ const RU: Dict = {
   navCatalog: "Аниме",
   navManga: "Манга",
   navCinema: "Фильмы и сериалы",
+  navCartoons: "Мультфильмы",
   navTopGenres: "Топ-1 жанров",
   navOffline: "Офлайн и очередь",
   searchPlaceholder: "Поиск аниме (ДжоДжо, Фрирен, Code Geass)...",
@@ -303,6 +305,7 @@ const UK: Dict = {
   navCatalog: "Аніме",
   navManga: "Манґа",
   navCinema: "Фільми й серіали",
+  navCartoons: "Мультфільми",
   navTopGenres: "Топ-1 жанрів",
   navOffline: "Офлайн і черга",
   filters: "Фільтри",
@@ -326,6 +329,7 @@ const EN: Dict = {
   navCatalog: "Anime",
   navManga: "Manga",
   navCinema: "Movies & TV",
+  navCartoons: "Cartoons",
   navTopGenres: "#1 by Genre",
   navOffline: "Offline & Queue",
   searchPlaceholder: "Search anime (JoJo, Frieren, Code Geass)...",
@@ -474,6 +478,7 @@ const JA: Dict = {
   navCatalog: "アニメ",
   navManga: "マンガ",
   navCinema: "映画・ドラマ",
+  navCartoons: "カートゥーン",
   navTopGenres: "ジャンル1位",
   navOffline: "オフライン",
   watchNow: "再生",

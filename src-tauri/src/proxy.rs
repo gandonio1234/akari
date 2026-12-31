@@ -9,7 +9,7 @@ use axum::{
 use reqwest::Client;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
@@ -18,13 +18,25 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio::net::TcpListener;
 use tracing::warn;
 
-fn master_store() -> &'static StdRwLock<HashMap<String, String>> {
-    static STORE: OnceLock<StdRwLock<HashMap<String, String>>> = OnceLock::new();
-    STORE.get_or_init(|| StdRwLock::new(HashMap::new()))
+struct MasterStore {
+    map: HashMap<String, String>,
+    order: VecDeque<String>,
 }
 
-fn m3u8_cache() -> &'static StdRwLock<HashMap<String, (Instant, String)>> {
-    static CACHE: OnceLock<StdRwLock<HashMap<String, (Instant, String)>>> = OnceLock::new();
+const MASTER_STORE_CAP: usize = 512;
+
+fn master_store() -> &'static StdRwLock<MasterStore> {
+    static STORE: OnceLock<StdRwLock<MasterStore>> = OnceLock::new();
+    STORE.get_or_init(|| {
+        StdRwLock::new(MasterStore {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    })
+}
+
+fn m3u8_cache() -> &'static StdRwLock<HashMap<(String, String), (Instant, String)>> {
+    static CACHE: OnceLock<StdRwLock<HashMap<(String, String), (Instant, String)>>> = OnceLock::new();
     CACHE.get_or_init(|| StdRwLock::new(HashMap::new()))
 }
 
@@ -78,8 +90,10 @@ pub async fn start_local_proxy(
 
     let app = Router::new()
         .route("/master.m3u8", get(handle_master_playlist).options(handle_cors_preflight))
+        .route("/embed-frame", get(handle_embed_frame).options(handle_cors_preflight))
         .route("/stream", get(handle_remote_stream).options(handle_cors_preflight))
         .route("/stream.m3u8", get(handle_remote_stream).options(handle_cors_preflight))
+        .route("/subtitle", get(handle_remote_subtitle).options(handle_cors_preflight))
         .route("/image", get(handle_remote_image).options(handle_cors_preflight))
         .route("/local", get(handle_local_file).options(handle_cors_preflight))
         .with_state(state);
@@ -122,12 +136,7 @@ pub fn build_stream_proxy_url(port: u16, remote_url: &str, referer: Option<&str>
     url
 }
 
-pub fn build_abr_master_proxy_url(
-    port: u16,
-    variants: &HashMap<String, String>,
-    referer: Option<&str>,
-) -> String {
-    let manifest = render_abr_master_playlist(port, variants, referer);
+pub fn build_custom_master_proxy_url(port: u16, manifest: String) -> String {
     let mut hasher = Sha256::new();
     hasher.update(manifest.as_bytes());
     let digest = hasher.finalize();
@@ -136,12 +145,72 @@ pub fn build_abr_master_proxy_url(
         digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]
     );
     if let Ok(mut guard) = master_store().write() {
-        if guard.len() > 64 {
-            guard.clear();
+        if !guard.map.contains_key(&id) {
+            while guard.map.len() >= MASTER_STORE_CAP {
+                if let Some(old_id) = guard.order.pop_front() {
+                    guard.map.remove(&old_id);
+                } else {
+                    break;
+                }
+            }
+            guard.order.push_back(id.clone());
         }
-        guard.insert(id.clone(), manifest);
+        guard.map.insert(id.clone(), manifest);
     }
     format!("http://127.0.0.1:{port}/master.m3u8?id={id}")
+}
+
+pub fn build_abr_master_proxy_url(
+    port: u16,
+    variants: &HashMap<String, String>,
+    referer: Option<&str>,
+) -> String {
+    let manifest = render_abr_master_playlist(port, variants, referer);
+    build_custom_master_proxy_url(port, manifest)
+}
+
+pub fn build_embed_frame_url(port: u16, remote_url: &str) -> String {
+    format!(
+        "http://127.0.0.1:{port}/embed-frame?src={}",
+        urlencoding::encode(remote_url)
+    )
+}
+
+#[derive(Deserialize)]
+struct EmbedFrameQuery {
+    src: String,
+}
+
+fn escape_html_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+async fn handle_embed_frame(Query(q): Query<EmbedFrameQuery>) -> Response {
+    let src = q.src.trim();
+    if !src.starts_with("https://") && !src.starts_with("http://") {
+        return cors_error(StatusCode::BAD_REQUEST, "Invalid embed URL");
+    }
+    let lower = src.to_lowercase();
+    if lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("file://") {
+        return cors_error(StatusCode::FORBIDDEN, "Local embed blocked");
+    }
+    let escaped = escape_html_attr(src);
+    // Serves a tiny local HTTP wrapper so desktop Linux WebKitGTK (`tauri://localhost`)
+    // sends `Referer: http://127.0.0.1:<port>/` instead of `tauri://localhost/` (which Alloha 404s!).
+    let html = format!(
+        r#"<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,iframe{{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden}}</style></head><body><iframe src="{escaped}" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture" referrerpolicy="origin"></iframe></body></html>"#
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(html))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 fn render_abr_master_playlist(
@@ -154,6 +223,8 @@ fn render_abr_master_playlist(
         ("480p", 950_000, "854x480"),
         ("720p", 2_200_000, "1280x720"),
         ("1080p", 4_500_000, "1920x1080"),
+        ("1440p", 9_000_000, "2560x1440"),
+        ("2160p", 16_000_000, "3840x2160"),
     ];
     let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:3\n");
     for &(label, bw, res) in specs {
@@ -171,7 +242,7 @@ async fn handle_master_playlist(Query(q): Query<MasterQuery>) -> Response {
     let body = master_store()
         .read()
         .ok()
-        .and_then(|g| g.get(&q.id).cloned());
+        .and_then(|g| g.map.get(&q.id).cloned());
     let Some(manifest) = body else {
         return cors_error(StatusCode::NOT_FOUND, "Master playlist expired");
     };
@@ -182,6 +253,20 @@ async fn handle_master_playlist(Query(q): Query<MasterQuery>) -> Response {
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(manifest))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+pub fn build_subtitle_proxy_url(port: u16, remote_url: &str, referer: Option<&str>) -> String {
+    let mut url = format!(
+        "http://127.0.0.1:{port}/subtitle?url={}",
+        urlencoding::encode(remote_url)
+    );
+    if let Some(ref_val) = referer {
+        if !ref_val.is_empty() {
+            url.push_str("&referer=");
+            url.push_str(&urlencoding::encode(ref_val));
+        }
+    }
+    url
 }
 
 pub fn build_image_proxy_url(port: u16, remote_url: &str, referer: Option<&str>) -> String {
@@ -205,6 +290,114 @@ pub fn build_local_proxy_url(port: u16, path: &str) -> String {
     )
 }
 
+/// Converts SubRip (`.srt`) text to WebVTT (`.vtt`) so HTML5 `<track>` renders it everywhere.
+pub fn srt_to_vtt(raw: &str) -> String {
+    let cleaned = raw
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    if cleaned.trim_start().starts_with("WEBVTT") {
+        return cleaned;
+    }
+    let mut out = String::with_capacity(cleaned.len() + 32);
+    out.push_str("WEBVTT\n\n");
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        if trimmed.contains("-->") {
+            let mut fixed = String::with_capacity(trimmed.len());
+            let chars: Vec<char> = trimmed.chars().collect();
+            for (i, &ch) in chars.iter().enumerate() {
+                if ch == ','
+                    && i > 0
+                    && i + 3 < chars.len()
+                    && chars[i - 1].is_ascii_digit()
+                    && chars[i + 1].is_ascii_digit()
+                {
+                    fixed.push('.');
+                } else {
+                    fixed.push(ch);
+                }
+            }
+            out.push_str(&fixed);
+            out.push('\n');
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+async fn handle_remote_subtitle(
+    State(state): State<Arc<ProxyState>>,
+    Query(q): Query<StreamQuery>,
+) -> Response {
+    if !q.url.starts_with("https://") && !q.url.starts_with("http://") {
+        return cors_error(StatusCode::BAD_REQUEST, "Invalid subtitle URL");
+    }
+    let retry_delays_ms = [150_u64, 400];
+    let mut resp_opt = None;
+    for attempt in 0..=retry_delays_ms.len() {
+        let mut req = state
+            .http
+            .get(&q.url)
+            .header(header::ACCEPT, "text/vtt, text/plain, */*;q=0.8");
+        if let Some(ref r) = q.referer {
+            req = req.header(header::REFERER, r);
+            let origin = extract_origin(r);
+            if !origin.is_empty() {
+                req = req.header(header::ORIGIN, origin);
+            }
+        }
+        match req.send().await {
+            Ok(r) if r.status().is_success() => {
+                resp_opt = Some(r);
+                break;
+            }
+            Ok(r)
+                if matches!(r.status().as_u16(), 429 | 502 | 503 | 504)
+                    && attempt < retry_delays_ms.len() =>
+            {
+                tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;
+            }
+            Err(_) if attempt < retry_delays_ms.len() => {
+                tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;
+            }
+            _ => break,
+        }
+    }
+    let Some(resp) = resp_opt else {
+        return cors_error(StatusCode::BAD_GATEWAY, "Failed to load subtitle track");
+    };
+    let text = match resp.text().await {
+        Ok(t) => t,
+        Err(_) => return cors_error(StatusCode::BAD_GATEWAY, "Invalid subtitle encoding"),
+    };
+    let vtt = srt_to_vtt(&text);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::CACHE_CONTROL, "public, max-age=3600")
+        .body(Body::from(vtt))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn mangalib_fallback_image_urls(url: &str) -> Vec<String> {
+    let mut urls = vec![url.to_string()];
+    for (from, to) in [
+        ("img2.imglib.info", "img3.cdnlibs.org"),
+        ("img2.imglib.info", "img3.cdnrulib.link"),
+        ("img3.cdnlibs.org", "img2.imglib.info"),
+        ("img3.cdnrulib.link", "img3.cdnlibs.org"),
+    ] {
+        if url.contains(from) {
+            urls.push(url.replace(from, to));
+        }
+    }
+    urls
+}
+
 async fn handle_remote_image(
     State(state): State<Arc<ProxyState>>,
     Query(q): Query<StreamQuery>,
@@ -212,29 +405,82 @@ async fn handle_remote_image(
     if !q.url.starts_with("https://") && !q.url.starts_with("http://") {
         return (StatusCode::BAD_REQUEST, "Invalid image URL").into_response();
     }
-    let mut req = state.http.get(&q.url);
-    if let Some(ref r) = q.referer {
-        req = req.header(header::REFERER, r);
+    let candidates = mangalib_fallback_image_urls(&q.url);
+    let retry_delays_ms = [150_u64, 400];
+
+    for candidate in &candidates {
+        let is_mangadex = candidate.contains("mangadex.org") || candidate.contains("mangadex.network");
+        for attempt in 0..=retry_delays_ms.len() {
+            let mut req = state
+                .http
+                .get(candidate)
+                .header(header::ACCEPT, "image/avif,image/webp,image/*,*/*;q=0.8");
+            if is_mangadex {
+                // MangaDex WAF blocks generic Chrome UAs with an HTML challenge; honest app UA passes cleanly.
+                req = req.header(
+                    header::USER_AGENT,
+                    "Akari/6.0.0 (+https://github.com/gandonio1234/akari)",
+                );
+            }
+            if let Some(ref r) = q.referer {
+                req = req.header(header::REFERER, r);
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let code = resp.status().as_u16();
+                    let ct = resp
+                        .headers()
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_lowercase();
+
+                    if resp.status().is_success() {
+                        // Guard against HTML challenge / error pages served with HTTP 200.
+                        if ct.starts_with("text/html") || ct.starts_with("application/json") {
+                            if attempt < retry_delays_ms.len() {
+                                tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;
+                                continue;
+                            }
+                            break;
+                        }
+                        let final_ct = if ct.is_empty() {
+                            "image/jpeg".to_string()
+                        } else {
+                            ct
+                        };
+                        return Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, final_ct)
+                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .header(header::CACHE_CONTROL, "public, max-age=86400")
+                            .body(Body::from_stream(resp.bytes_stream()))
+                            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                    }
+
+                    if matches!(code, 429 | 502 | 503 | 504) && attempt < retry_delays_ms.len() {
+                        tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;
+                        continue;
+                    }
+                    break;
+                }
+                Err(_) => {
+                    if attempt < retry_delays_ms.len() {
+                        tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
     }
-    let resp = match req.send().await {
-        Ok(r) => r,
-        Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
-    };
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
-    let ct = resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("image/jpeg")
-        .to_string();
 
     Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, ct)
+        .status(StatusCode::BAD_GATEWAY)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(header::CACHE_CONTROL, "public, max-age=86400")
-        .body(Body::from_stream(resp.bytes_stream()))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from("Image fetch failed"))
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
 }
 
 fn cors_error(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -256,10 +502,11 @@ async fn handle_remote_stream(
     }
 
     // Serve cached rewritten `.m3u8` playlists in <0.1ms so quality switches & skips never re-fetch manifests!
+    let cache_key = (q.url.clone(), q.referer.clone().unwrap_or_default());
     let url_looks_m3u8 = q.url.contains(".m3u8");
     if url_looks_m3u8 {
         if let Ok(guard) = m3u8_cache().read() {
-            if let Some((expires, cached_body)) = guard.get(&q.url) {
+            if let Some((expires, cached_body)) = guard.get(&cache_key) {
                 if Instant::now() < *expires {
                     return Response::builder()
                         .status(StatusCode::OK)
@@ -284,6 +531,10 @@ async fn handle_remote_stream(
         }
         if let Some(ref ref_val) = q.referer {
             req = req.header(header::REFERER, ref_val);
+            let origin = extract_origin(ref_val);
+            if !origin.is_empty() {
+                req = req.header(header::ORIGIN, origin);
+            }
         }
 
         match req.send().await {
@@ -353,7 +604,7 @@ async fn handle_remote_stream(
                 guard.clear();
             }
             guard.insert(
-                q.url.clone(),
+                cache_key,
                 (Instant::now() + Duration::from_secs(240), rewritten.clone()),
             );
         }
@@ -367,9 +618,15 @@ async fn handle_remote_stream(
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
+    let url_no_query = q.url.split('?').next().unwrap_or(&q.url).to_lowercase();
+    let final_content_type = if url_no_query.ends_with(".vtt") || url_no_query.ends_with(".webvtt") {
+        "text/vtt; charset=utf-8".to_string()
+    } else {
+        content_type
+    };
     let mut builder = Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_TYPE, final_content_type)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Length, Content-Range")
         .header(header::ACCEPT_RANGES, "bytes");
@@ -515,12 +772,26 @@ async fn handle_local_file(
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
+    if ext == "srt" {
+        let Ok(raw_srt) = tokio::fs::read_to_string(&path).await else {
+            return cors_error(StatusCode::NOT_FOUND, "Local subtitle not found");
+        };
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(srt_to_vtt(&raw_srt)))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
     let mime = match ext.as_str() {
         "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
         "mkv" => "video/x-matroska",
         "ts" => "video/mp2t",
         "mov" => "video/quicktime",
+        "vtt" | "webvtt" => "text/vtt; charset=utf-8",
         _ => return cors_error(StatusCode::FORBIDDEN, "Unsupported file extension"),
     };
 
@@ -685,5 +956,14 @@ mod tests {
         let p720 = m3u8.find("NAME=\"720p\"").unwrap();
         assert!(p360 < p480 && p480 < p720);
         assert!(m3u8.contains("http://127.0.0.1:12345/stream.m3u8?url="));
+    }
+
+    #[test]
+    fn converts_srt_to_webvtt() {
+        let srt = "\u{feff}1\r\n00:00:01,250 --> 00:00:04,500\r\nПривет, мир!\r\n";
+        let vtt = srt_to_vtt(srt);
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        assert!(vtt.contains("00:00:01.250 --> 00:00:04.500"));
+        assert!(vtt.contains("Привет, мир!"));
     }
 }

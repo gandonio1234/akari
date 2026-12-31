@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { Clock, Crown, Film } from "lucide-react";
+import { Clock, Crown } from "lucide-react";
 import { DICTIONARIES, type LangCode } from "../i18n/translations";
 import {
   formatCountdown,
@@ -8,6 +8,7 @@ import {
   type AnimeSummary,
 } from "../types/anime";
 import { ChibiHeroes } from "./ChibiHeroes";
+import { SafeImage } from "./SafeImage";
 import { StarRating } from "./StarRating";
 
 interface AnimeCardProps {
@@ -80,19 +81,14 @@ export const AnimeCard = memo(function AnimeCard({
           genreChampionLabel ? "" : "rounded-t-[7px]"
         }`}
       >
-        {anime.coverImage ? (
-          <img
-            src={anime.coverImage}
-            alt={displayTitle}
-            loading="lazy"
-            decoding="async"
-            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-          />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center text-muted">
-            <Film size={28} />
-          </div>
-        )}
+        <SafeImage
+          src={anime.coverImage}
+          alt={displayTitle}
+          loading="lazy"
+          decoding="async"
+          iconSize={28}
+          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+        />
 
         <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/75 via-black/25 to-transparent" />
 

@@ -21,6 +21,7 @@ import {
   RotateCw,
   Settings2,
   SkipForward,
+  Subtitles,
   Volume2,
   VolumeX,
   X,
@@ -126,6 +127,15 @@ export function CinemaPlayer({
   const [hlsLevels, setHlsLevels] = useState<{ index: number; label: string }[]>([]);
   const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1); // -1 = Auto ABR
   const [activeAbrLabel, setActiveAbrLabel] = useState<string | null>(null);
+  const [hlsSubTracks, setHlsSubTracks] = useState<
+    { id: string; index: number; label: string; language: string }[]
+  >([]);
+  const [hlsAudioTracks, setHlsAudioTracks] = useState<
+    { index: number; label: string; language: string }[]
+  >([]);
+  const [selectedAudioTrack, setSelectedAudioTrack] = useState<number>(-1);
+  const [activeSubId, setActiveSubId] = useState<string>("off");
+  const lastSubIdRef = useRef<string>("");
   const [buffering, setBuffering] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -302,6 +312,21 @@ export function CinemaPlayer({
     setHlsLevels([]);
     setSelectedHlsLevel(-1);
     setActiveAbrLabel(null);
+    setHlsSubTracks([]);
+    setHlsAudioTracks([]);
+    setSelectedAudioTrack(-1);
+    const defaultExtSub =
+      stream.subtitles && stream.subtitles.length > 0
+        ? (stream.subtitles.find((s) => s.default) ?? stream.subtitles[0]).id
+        : null;
+    const prefSubOn = localStorage.getItem("akari_subs_enabled") === "1";
+    if (defaultExtSub) {
+      lastSubIdRef.current = defaultExtSub;
+      setActiveSubId(prefSubOn ? defaultExtSub : "off");
+    } else {
+      lastSubIdRef.current = "";
+      setActiveSubId("off");
+    }
 
     if (isEmbed) return;
     const video = videoRef.current;
@@ -408,6 +433,27 @@ export function CinemaPlayer({
         hls.attachMedia(video);
         hls.on(HlsLib.Events.MANIFEST_PARSED, (_evt, data) => {
           if (disposed) return;
+          if (hls?.subtitleTracks && hls.subtitleTracks.length > 0) {
+            const subs = hls.subtitleTracks.map((st, index) => ({
+              id: `hls-sub:${index}`,
+              index,
+              label: st.name || st.lang || `Субтитры #${index + 1}`,
+              language: st.lang || "und",
+            }));
+            setHlsSubTracks(subs);
+            if (!lastSubIdRef.current && subs[0]) {
+              lastSubIdRef.current = subs[0].id;
+            }
+          }
+          if (hls?.audioTracks && hls.audioTracks.length > 1) {
+            const auds = hls.audioTracks.map((at, index) => ({
+              index,
+              label: at.name || at.lang || `Дорожка #${index + 1}`,
+              language: at.lang || "und",
+            }));
+            setHlsAudioTracks(auds);
+            setSelectedAudioTrack(hls.audioTrack);
+          }
           if (data.levels && data.levels.length > 1) {
             const parsed = data.levels.map((lvl, index) => ({
               index,
@@ -804,6 +850,8 @@ export function CinemaPlayer({
         void togglePiP();
       } else if (key === "s") {
         handleSmartSkipOp();
+      } else if (key === "c") {
+        toggleSubtitlesQuick();
       } else if (key === "n" && hasNextEpisodeRef.current && onPlayNextRef.current) {
         onPlayNextRef.current();
       } else if (e.key === "[") {
@@ -816,7 +864,89 @@ export function CinemaPlayer({
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [isEmbed, volume, speed, skipAction, hotkeysOpen, settingsOpen, episodesOpen]);
+  }, [isEmbed, volume, speed, skipAction, hotkeysOpen, settingsOpen, episodesOpen, activeSubId, hlsSubTracks, stream.subtitles]);
+
+  const externalSubs = stream.subtitles ?? [];
+  const allSubTracks = [
+    ...externalSubs.map((s) => ({
+      id: s.id,
+      label: s.label,
+      language: s.language,
+      isHls: false,
+      hlsIndex: -1,
+    })),
+    ...hlsSubTracks.map((s) => ({
+      id: s.id,
+      label: s.label,
+      language: s.language,
+      isHls: true,
+      hlsIndex: s.index,
+    })),
+  ];
+
+  // Apply chosen subtitle track to native <video>.textTracks and hls.js
+  useEffect(() => {
+    const v = videoRef.current;
+    const hls = hlsRef.current;
+    if (hls) {
+      if (activeSubId.startsWith("hls-sub:")) {
+        const idx = Number(activeSubId.slice("hls-sub:".length));
+        if (Number.isFinite(idx)) hls.subtitleTrack = idx;
+      } else {
+        hls.subtitleTrack = -1;
+      }
+    }
+    if (v && v.textTracks) {
+      for (let i = 0; i < v.textTracks.length; i++) {
+        const track = v.textTracks[i];
+        const extMatch = externalSubs[i];
+        const matchId = extMatch?.id ?? track.id;
+        if (activeSubId !== "off" && !activeSubId.startsWith("hls-sub:") && matchId === activeSubId) {
+          track.mode = "showing";
+        } else {
+          track.mode = "disabled";
+        }
+      }
+    }
+  }, [activeSubId, externalSubs, hlsSubTracks]);
+
+  function selectSubtitleTrack(id: string) {
+    setActiveSubId(id);
+    if (id === "off") {
+      localStorage.setItem("akari_subs_enabled", "0");
+      flashHud("Субтитры: Выкл");
+    } else {
+      lastSubIdRef.current = id;
+      localStorage.setItem("akari_subs_enabled", "1");
+      const found = allSubTracks.find((x) => x.id === id);
+      flashHud(`Субтитры: ${found?.label ?? "Вкл"}`);
+    }
+  }
+
+  function toggleSubtitlesQuick() {
+    if (allSubTracks.length === 0) {
+      flashHud("Субтитров нет для этого потока");
+      return;
+    }
+    if (activeSubId !== "off") {
+      selectSubtitleTrack("off");
+    } else {
+      const target =
+        (lastSubIdRef.current && allSubTracks.some((x) => x.id === lastSubIdRef.current)
+          ? lastSubIdRef.current
+          : allSubTracks[0].id);
+      selectSubtitleTrack(target);
+    }
+  }
+
+  function selectAudioTrack(idx: number) {
+    const hls = hlsRef.current;
+    if (!hls) return;
+    hls.audioTrack = idx;
+    setSelectedAudioTrack(idx);
+    const lbl = hlsAudioTracks.find((a) => a.index === idx)?.label ?? `#${idx + 1}`;
+    flashHud(`Аудио: ${lbl}`);
+  }
 
   function togglePlay() {
     const v = videoRef.current;
@@ -1302,6 +1432,18 @@ export function CinemaPlayer({
             </>
           )}
 
+          {isEmbed && onTryNextVoiceover && (
+            <button
+              type="button"
+              onClick={onTryNextVoiceover}
+              className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2 py-1 text-[11px] font-medium text-white/85 transition-colors hover:border-accent hover:text-accent"
+              title="Если плеер не грузит, переключиться на другую озвучку"
+            >
+              <RefreshCw size={11} />
+              <span>{nextVoiceoverLabel ? `→ ${nextVoiceoverLabel}` : "Другая озвучка"}</span>
+            </button>
+          )}
+
           {episodesList && episodesList.length > 1 && onSelectEpisode && (
             <button
               type="button"
@@ -1379,11 +1521,16 @@ export function CinemaPlayer({
       >
         {isEmbed ? (
           <iframe
-            key={stream.url}
-            src={stream.url}
+            key={playableSrc}
+            src={playableSrc}
             title={stream.title}
             allowFullScreen
-            referrerPolicy="no-referrer-when-downgrade"
+            sandbox={
+              stream.sandboxStrict === true
+                ? "allow-scripts allow-same-origin allow-forms allow-presentation"
+                : undefined
+            }
+            referrerPolicy="origin"
             allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
             className="h-full w-full border-0"
           />
@@ -1398,7 +1545,19 @@ export function CinemaPlayer({
               className={`h-full w-full cursor-pointer ${
                 fillZoom ? "object-cover" : "object-contain"
               }`}
-            />
+            >
+              {externalSubs.map((sub) => (
+                <track
+                  key={sub.id}
+                  id={sub.id}
+                  kind="subtitles"
+                  src={sub.proxyUrl || sub.url}
+                  srcLang={sub.language}
+                  label={sub.label}
+                  default={activeSubId === sub.id}
+                />
+              ))}
+            </video>
 
             {/* Center buffering spinner */}
             {buffering && !errorMsg && (
@@ -1529,6 +1688,61 @@ export function CinemaPlayer({
                   </div>
                 ) : null}
 
+                {allSubTracks.length > 0 && (
+                  <div>
+                    <p className="mb-1.5 text-[11px] text-white/60">Субтитры (C)</p>
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        onClick={() => selectSubtitleTrack("off")}
+                        className={`rounded border px-2 py-1 font-semibold ${
+                          activeSubId === "off"
+                            ? "border-accent bg-accent text-accent-ink"
+                            : "border-white/15 bg-white/5 text-white/80 hover:border-accent"
+                        }`}
+                      >
+                        Выкл
+                      </button>
+                      {allSubTracks.map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => selectSubtitleTrack(st.id)}
+                          className={`rounded border px-2 py-1 font-medium ${
+                            activeSubId === st.id
+                              ? "border-accent bg-accent text-accent-ink"
+                              : "border-white/15 bg-white/5 text-white/80 hover:border-accent"
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {hlsAudioTracks.length > 1 && (
+                  <div>
+                    <p className="mb-1.5 text-[11px] text-white/60">Аудиодорожка</p>
+                    <div className="flex flex-wrap gap-1">
+                      {hlsAudioTracks.map((at) => (
+                        <button
+                          key={at.index}
+                          type="button"
+                          onClick={() => selectAudioTrack(at.index)}
+                          className={`rounded border px-2 py-1 font-medium ${
+                            selectedAudioTrack === at.index
+                              ? "border-accent bg-accent text-accent-ink"
+                              : "border-white/15 bg-white/5 text-white/80 hover:border-accent"
+                          }`}
+                        >
+                          {at.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {(effectiveOpening || effectiveEnding) && (
                   <div className="flex items-center justify-between pt-0.5">
                     <span className="text-white/75">AniSkip · Автопропуск</span>
@@ -1623,6 +1837,7 @@ export function CinemaPlayer({
                     ["J / L / 2×клик", "Перемотка ±10 сек"],
                     ["↑ / ↓", "Громкость ±5%"],
                     ["S", "Пропустить опенинг / +85 сек"],
+                    ["C", "Субтитры (Вкл / Выкл)"],
                     ["N", "Следующая серия"],
                     ["[ / ]", "Скорость видео"],
                     ["F / T / P", "Полный экран / Театр / PiP"],
@@ -1917,6 +2132,26 @@ export function CinemaPlayer({
                       ))}
                     </div>
                   ) : null}
+
+                  {allSubTracks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={toggleSubtitlesQuick}
+                      title={
+                        activeSubId !== "off"
+                          ? "Выключить субтитры (C)"
+                          : "Включить субтитры (C)"
+                      }
+                      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-semibold transition-colors ${
+                        activeSubId !== "off"
+                          ? "bg-accent text-accent-ink"
+                          : "bg-white/10 text-white/80 hover:bg-white/20 hover:text-white"
+                      }`}
+                    >
+                      <Subtitles size={14} />
+                      <span className="hidden sm:inline">CC</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

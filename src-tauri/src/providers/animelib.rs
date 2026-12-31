@@ -320,23 +320,47 @@ impl SourceProvider for AnimeLibProvider {
                 .as_ref()
                 .and_then(|t| t.label.as_deref())
                 .unwrap_or("Озвучка");
-            let is_sub = kind_label.to_lowercase().contains("суб");
-            let dedup_key = format!("{}::{}", team_name.to_lowercase(), is_sub);
+            let kind_low = kind_label.to_lowercase();
+            let team_low = team_name.to_lowercase();
+            let kind = if kind_low.contains("суб") || team_low.contains("субтитр") {
+                "sub"
+            } else if kind_low.contains("ориг")
+                || kind_low.contains("raw")
+                || team_low.contains("оригинал")
+                || team_low.contains("original")
+                || team_low.contains("raw")
+            {
+                "orig"
+            } else {
+                "dub"
+            };
+            let language = if kind == "orig" {
+                "JP"
+            } else if team_low.contains("укр") || team_low.contains("[ua]") {
+                "UA"
+            } else if team_low.contains("english") || team_low.contains("англ") {
+                "EN"
+            } else {
+                "RU"
+            };
+            let dedup_key = format!("{}::{kind}", team_name.to_lowercase());
             if !seen.insert(dedup_key) {
                 continue;
             }
 
+            let display_name = match kind {
+                "sub" if !team_low.contains("суб") => format!("{team_name} (Субтитры)"),
+                "orig" if !team_low.contains("ориг") => format!("{team_name} (Оригинал)"),
+                _ => team_name.clone(),
+            };
+
             voiceovers.push(VoiceoverInfo {
-                id: format!("animelib:{team_name}:{}", if is_sub { "sub" } else { "dub" }),
+                id: format!("animelib:{team_name}:{kind}"),
                 provider_id: self.id().into(),
                 provider_name: self.display_name().into(),
-                name: if is_sub {
-                    format!("{team_name} (Субтитры)")
-                } else {
-                    team_name
-                },
-                language: "RU".into(),
-                kind: if is_sub { "sub".into() } else { "dub".into() },
+                name: display_name,
+                language: language.into(),
+                kind: kind.into(),
                 episode_count: episode_summaries.len() as u32,
                 episodes: episode_summaries.clone(),
                 cast_note: Some("Прямой HD поток без рекламы · встроенный плеер Akari".into()),
@@ -344,7 +368,7 @@ impl SourceProvider for AnimeLibProvider {
                 downloadable: true,
             });
 
-            if voiceovers.len() >= 24 {
+            if voiceovers.len() >= 50 {
                 break;
             }
         }
@@ -381,22 +405,43 @@ impl SourceProvider for AnimeLibProvider {
         let players = self.fetch_episode_players(ep_meta.id).await?;
         let rest = voiceover_id.strip_prefix("animelib:").unwrap_or(voiceover_id);
         let (target_team, target_kind) = rest.rsplit_once(':').unwrap_or((rest, "dub"));
-        let want_sub = target_kind == "sub";
 
         let matched = players
             .iter()
             .find(|p| {
+                let Some(ref src) = p.src else { return false };
+                let src_low = src.to_lowercase();
+                if src.trim().is_empty()
+                    || (!src_low.contains("kodik") && !src_low.contains("aniqit"))
+                {
+                    return false;
+                }
                 let team = p.team.as_ref().map(|t| t.name.trim()).unwrap_or("");
-                let is_sub = p
+                let kind_low = p
                     .translation_type
                     .as_ref()
                     .and_then(|t| t.label.as_deref())
-                    .is_some_and(|l| l.to_lowercase().contains("суб"));
-                team.eq_ignore_ascii_case(target_team) && is_sub == want_sub
+                    .unwrap_or("")
+                    .to_lowercase();
+                let team_low = team.to_lowercase();
+                let p_kind = if kind_low.contains("суб") || team_low.contains("субтитр") {
+                    "sub"
+                } else if kind_low.contains("ориг")
+                    || kind_low.contains("raw")
+                    || team_low.contains("оригинал")
+                    || team_low.contains("original")
+                    || team_low.contains("raw")
+                {
+                    "orig"
+                } else {
+                    "dub"
+                };
+                team.eq_ignore_ascii_case(target_team) && p_kind == target_kind
             })
-            .or_else(|| players.first())
             .ok_or_else(|| {
-                ProviderError::StreamUnavailable("Поток для выбранной студии недоступен".into())
+                ProviderError::StreamUnavailable(format!(
+                    "Серия {episode} недоступна для студии {target_team}"
+                ))
             })?;
 
         let raw_src = matched
@@ -444,6 +489,8 @@ impl SourceProvider for AnimeLibProvider {
             ending: None,
             is_local: false,
             quality_urls: direct.quality_urls,
+            subtitles: Vec::new(),
+            sandbox_strict: false,
         })
     }
 }

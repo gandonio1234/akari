@@ -30,6 +30,9 @@ export const ChibiHeroes = memo(function ChibiHeroes({ characters }: ChibiHeroes
             alt={hero.name}
             loading="lazy"
             decoding="async"
+            onError={(e) => {
+              e.currentTarget.style.display = "none";
+            }}
             className="chibi-avatar h-8 w-8 bg-elevated ring-1 ring-gold/60 sm:h-9 sm:w-9"
           />
         </div>

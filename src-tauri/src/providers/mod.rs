@@ -1,3 +1,4 @@
+pub mod alloha_anime;
 pub mod anilibria;
 pub mod animelib;
 pub mod animeon;
@@ -8,8 +9,9 @@ pub mod yummyanime;
 
 use crate::models::{
     AnimeLookup, CustomSourceConfig, EpisodeSummary, SkipInterval, SourcesFile, StreamKind,
-    StreamResult, VoiceoverInfo,
+    StreamResult, SubtitleTrack, VoiceoverInfo,
 };
+use crate::providers::alloha_anime::AllohaAnimeProvider;
 use crate::providers::anilibria::AniLibriaProvider;
 use crate::providers::animelib::AnimeLibProvider;
 use crate::providers::animeon::AnimeOnProvider;
@@ -214,6 +216,8 @@ impl SourceProvider for CustomJsonProvider {
             ending: None,
             is_local: false,
             quality_urls: HashMap::new(),
+            subtitles: Vec::new(),
+            sandbox_strict: false,
         })
     }
 }
@@ -271,6 +275,7 @@ impl ProviderRegistry {
             Arc::new(AniTubeProvider::new(http.clone())),
             Arc::new(YummyAnimeProvider::new(http.clone())),
             Arc::new(AnimeLibProvider::new(http.clone())),
+            Arc::new(AllohaAnimeProvider::new(http.clone())),
         ];
 
         let configs = Self::read_config_file(&config_path).unwrap_or_default();
@@ -428,6 +433,16 @@ impl ProviderRegistry {
             return Err(ProviderError::StreamUnavailable(detail));
         }
 
+        // Sort by DirectVideo preference + episode count DESC BEFORE deduplication so fuller
+        // and ad-free direct releases always win over partial or embed duplicates!
+        results.sort_by(|a, b| {
+            let a_direct = a.stream_kind == StreamKind::DirectVideo;
+            let b_direct = b.stream_kind == StreamKind::DirectVideo;
+            b_direct
+                .cmp(&a_direct)
+                .then_with(|| b.episode_count.cmp(&a.episode_count))
+        });
+
         // Keep fast ad-free Kodik direct HLS AniLibria alongside anilibria.rs 1080p backup!
         let mut seen = std::collections::HashSet::new();
         results.retain(|vo| {
@@ -458,18 +473,24 @@ impl ProviderRegistry {
             seen.insert(key)
         });
 
-        // Order: Fast ad-free AniLibria direct HLS first, then AnimeVost/AniTube UA,
+        // Order: Fast ad-free AniLibria direct HLS first, then AnimeVost/AniTube/AnimeON UA,
         // then popular flagship dubs (Studio Band, AniDUB, Dream Cast, SHIZA, JAM Club, etc.),
-        // then AniLibria 1080p backup, then remaining dubs, then subtitles.
+        // then AniLibria 1080p backup, then remaining direct dubs, then embed dubs, then subtitles & original.
         results.sort_by(|a, b| {
             let rank = |vo: &VoiceoverInfo| -> u8 {
                 let low = vo.name.to_lowercase();
-                let is_sub = vo.kind == "sub";
-                if is_sub {
-                    return 8;
+                if vo.kind == "orig" {
+                    return 9;
+                }
+                if vo.kind == "sub" {
+                    return if vo.stream_kind == StreamKind::DirectVideo {
+                        7
+                    } else {
+                        8
+                    };
                 }
                 let is_libria = low.contains("anilibria") || low.contains("анилибрия");
-                if is_libria && vo.provider_id != "anilibria" {
+                if is_libria && vo.provider_id != "anilibria" && vo.stream_kind == StreamKind::DirectVideo {
                     return 0;
                 }
                 if vo.provider_id == "animevost"
@@ -478,24 +499,25 @@ impl ProviderRegistry {
                 {
                     return 1;
                 }
-                if [
-                    "studio band",
-                    "студийная банда",
-                    "anidub",
-                    "dream cast",
-                    "shiza",
-                    "jam",
-                    "anistar",
-                    "sovetromantica",
-                    "дубляжная",
-                    "2x2",
-                    "реанимедиа",
-                    "reanimedia",
-                    "kansai",
-                    "anifilm",
-                ]
-                .iter()
-                .any(|kw| low.contains(kw))
+                if vo.stream_kind == StreamKind::DirectVideo
+                    && [
+                        "studio band",
+                        "студийная банда",
+                        "anidub",
+                        "dream cast",
+                        "shiza",
+                        "jam",
+                        "anistar",
+                        "sovetromantica",
+                        "дубляжная",
+                        "2x2",
+                        "реанимедиа",
+                        "reanimedia",
+                        "kansai",
+                        "anifilm",
+                    ]
+                    .iter()
+                    .any(|kw| low.contains(kw))
                 {
                     return 2;
                 }
@@ -505,7 +527,7 @@ impl ProviderRegistry {
                 if vo.stream_kind == StreamKind::DirectVideo {
                     return 4;
                 }
-                5
+                6
             };
             rank(a)
                 .cmp(&rank(b))
@@ -636,6 +658,82 @@ impl ProviderRegistry {
 fn is_safe_http_url(url: &str) -> bool {
     let trimmed = url.trim();
     trimmed.starts_with("https://") || trimmed.starts_with("http://")
+}
+
+/// Parses PlayerJS / Ashdi / HDVBUA `subtitle:` specs (e.g. `"[Українські]https://...vtt,[Русские]https://...srt"`)
+/// into structured `SubtitleTrack` entries so native `<video>` and `mpv` render subtitles seamlessly.
+pub fn extract_playerjs_subtitles(html: &str) -> Vec<SubtitleTrack> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+
+    static SUB_ATTR_RE: OnceLock<Regex> = OnceLock::new();
+    let attr_re = SUB_ATTR_RE.get_or_init(|| {
+        Regex::new(r#"subtitle["']?\s*[:=]\s*["']([^"']{8,2000})["']"#).unwrap()
+    });
+    static LABELED_URL_RE: OnceLock<Regex> = OnceLock::new();
+    let labeled_re = LABELED_URL_RE.get_or_init(|| {
+        Regex::new(r#"(?:\[([^\]]+)\])?\s*(https?://[^,\s"'<>\\]+\.(?:vtt|srt)[^,\s"'<>\\]*)"#)
+            .unwrap()
+    });
+    static ANY_SUB_RE: OnceLock<Regex> = OnceLock::new();
+    let any_re = ANY_SUB_RE
+        .get_or_init(|| Regex::new(r#"https?://[^\s"'<>\\]+\.(?:vtt|srt)[^\s"'<>\\]*"#).unwrap());
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let push_track = |out: &mut Vec<SubtitleTrack>,
+                      seen: &mut std::collections::HashSet<String>,
+                      label_opt: Option<&str>,
+                      raw_url: &str| {
+        let url = raw_url.replace("\\/", "/");
+        if !url.starts_with("http") || !seen.insert(url.clone()) {
+            return;
+        }
+        let label = label_opt
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Субтитры")
+            .to_string();
+        let low = label.to_lowercase();
+        let language = if low.contains("укр") || low.contains("ukr") || low.contains("ua") {
+            "uk"
+        } else if low.contains("eng") || low.contains("англ") {
+            "en"
+        } else if low.contains("jap") || low.contains("яп") || low.contains("orig") {
+            "ja"
+        } else {
+            "ru"
+        };
+        let idx = out.len();
+        out.push(SubtitleTrack {
+            id: format!("pjs:{idx}"),
+            label,
+            language: language.into(),
+            url,
+            proxy_url: None,
+            default: idx == 0,
+        });
+    };
+
+    for cap in attr_re.captures_iter(html) {
+        let spec = &cap[1];
+        for m in labeled_re.captures_iter(spec) {
+            push_track(&mut out, &mut seen, m.get(1).map(|g| g.as_str()), &m[2]);
+        }
+    }
+
+    if out.is_empty() {
+        for m in any_re.find_iter(html) {
+            push_track(&mut out, &mut seen, None, m.as_str());
+            if out.len() >= 4 {
+                break;
+            }
+        }
+    }
+
+    out.truncate(8);
+    out
 }
 
 #[derive(Deserialize)]
