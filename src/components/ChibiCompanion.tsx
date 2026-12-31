@@ -179,7 +179,7 @@ export function ChibiCompanion({
           : "akari-chibi-idle";
 
   return (
-    <div className="pointer-events-none fixed bottom-[68px] right-3 z-40 flex flex-col items-end gap-2 sm:bottom-5 sm:right-5">
+    <div className="pointer-events-none fixed bottom-[calc(68px+env(safe-area-inset-bottom,0px))] right-3 z-40 flex flex-col items-end gap-2 md:bottom-5 md:right-5">
       {/* Compact 2.5D Companion Chat Panel */}
       {open && (
         <section

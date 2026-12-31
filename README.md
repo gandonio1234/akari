@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://akari-anime-cloud.web.app/app/">Открыть в браузере (Web)</a> ·
   <a href="https://akari-anime-cloud.web.app/download.html">Скачать (выбор ОС)</a> ·
-  <a href="https://github.com/gandonio1234/akari/releases/tag/v6.0.0">Релиз v6.0.0</a> ·
+  <a href="https://github.com/gandonio1234/akari/releases/tag/v6.1.0">Релиз v6.1.0</a> ·
   <a href="#установка">Установка</a>
 </p>
 
@@ -24,7 +24,9 @@
 
 ---
 
-## Что нового в Akari Web (v6.1.0 Web / Rust + WASM)
+## Что нового в v6.1.0 (Desktop + Android + Web / Rust + WASM)
+
+- **2.5D чиби-помощники (Akari, Годжо, Канеки, Фрирен) на ПК, телефоне и сайте:** советуют аниме, мангу, фильмы и сериалы по настроению и жанру, общаются в характере, имеют дневной лимит (6 запросов) и встроенную защиту от кода/спама. На телефоне чиби размещён строго над нижней навигацией (`safe-area-inset-bottom`), скрывается в комнатах «Вместе» и модерации, а при желании отключается в 1 клик (вернуть можно в меню тем).
 
 - **Полная веб-версия прямо в браузере:** [https://akari-anime-cloud.web.app/app/](https://akari-anime-cloud.web.app/app/) — аниме, манга, фильмы, сериалы, мультфильмы, списки, прогресс, отзывы и комнаты «Вместе» работают с любого ПК, телефона или планшета без установки.
 - **Скомпилированное ядро Rust → WebAssembly (`akari_core.wasm`, ~60 КБ, ABI `60100`):** переписывание мульти-аудио `Collaps master.m3u8` (выбор RU/UA/Original озвучки, удаление `failover`- и `delete`-дорожек, фолбэк для не-`audio0` групп, защита от небезопасных URI), конвертер `SRT → WebVTT`, классификация студий по границам слов и SemVer 2.0 (включая prerelease) выполняются на Rust прямо в браузере.
@@ -113,7 +115,7 @@
 
 ## Установка
 
-Готовые файлы лежат в **[Releases v6.0.0](https://github.com/gandonio1234/akari/releases/tag/v6.0.0)**.
+Готовые файлы лежат в **[Releases v6.1.0](https://github.com/gandonio1234/akari/releases/tag/v6.1.0)**.
 
 ### Android (`Akari-Android.apk`)
 1. Скачай `Akari-Android.apk` со страницы последнего релиза.
@@ -157,13 +159,13 @@ GitHub Actions собирает файл `Akari-iOS-Unsigned.ipa` на `macos-15
    ```
 4. Для полного экрана нажми `F11`.
 
-### Контрольные суммы v6.0.0 (SHA-256)
+### Контрольные суммы v6.1.0 (SHA-256)
 
 | Файл | SHA-256 |
 | --- | --- |
-| `Akari-Android.apk` | `f4f723a8b9dad9fb61ad546a4d3c57e6023413b34ec9cb084d47b10227a09076` |
-| `Akari-Windows-x64.exe` | `2d0d022ace1527676e9c8669e8805960e9830056f48867b22523031ddd70a47b` |
-| `akari-linux-x86_64` | `850c3464101db4b821e0e391356eff071ee63bf6ecb58a939618dcd17b752fcd` |
+| `Akari-Android.apk` | `99ff4849d1d58b3b7dbca8c6eb644a634ecb294e756b1abfbaf54f038ada3418` |
+| `Akari-Windows-x64.exe` | `ca45fa6b1e4ec01f4e3902fac30794fd3b55b2ba7d4288dce3561e5566f4ac01` |
+| `akari-linux-x86_64` | `da20f5d77d67388f94e4a2ee3ea40904ddf3a6f551aa2bf922a2d2db5f51abf5` |
 
 ---
 
