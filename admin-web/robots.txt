@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Allow: /download.html
+Allow: /app/
+Disallow: /auth-desktop.html
+Disallow: /version.json
+Disallow: /admin.html
+
+Sitemap: https://akari-anime-cloud.web.app/sitemap.xml

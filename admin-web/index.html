@@ -6,8 +6,103 @@
     <title>Akari — Скачать лаунчер аниме, манги и кино без рекламы</title>
     <meta
       name="description"
-      content="Бесплатный лаунчер аниме, манги и сериалов без рекламы в 1080p Full HD для Android, Windows и Linux. Комнаты «Вместе», Discord-статус и свои иконки."
+      content="Бесплатный веб-сайт и лаунчер аниме, манги, фильмов, сериалов и мультфильмов без рекламы в 1080p Full HD для браузера, Android, iOS, Windows и Linux. Комнаты «Вместе» и Discord-статус."
     />
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large"
+    />
+    <link rel="canonical" href="https://akari-anime-cloud.web.app/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Akari" />
+    <meta property="og:locale" content="ru_RU" />
+    <meta property="og:url" content="https://akari-anime-cloud.web.app/" />
+    <meta property="og:title" content="Akari — аниме, манга, кино и мультфильмы без рекламы" />
+    <meta
+      property="og:description"
+      content="1080p Full HD, 45+ RU и UA озвучек, совместный просмотр с друзьями и общая синхронизация. В браузере, на Android, Windows, Linux и iOS."
+    />
+    <meta property="og:image" content="https://akari-anime-cloud.web.app/og-banner.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Интерфейс Akari — бесплатного лаунчера аниме, манги и кино без рекламы" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Akari — аниме, манга, кино и мультфильмы без рекламы" />
+    <meta
+      name="twitter:description"
+      content="1080p Full HD, 45+ RU и UA озвучек и комнаты «Вместе». Работает прямо в браузере, на Android, Windows, Linux и iOS."
+    />
+    <meta name="twitter:image" content="https://akari-anime-cloud.web.app/og-banner.jpg" />
+    <meta name="theme-color" content="#0a0c12" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "SoftwareApplication",
+            "name": "Akari",
+            "applicationCategory": "MultimediaApplication",
+            "operatingSystem": "Web, Android, Windows, Linux, iOS",
+            "url": "https://akari-anime-cloud.web.app/",
+            "downloadUrl": "https://akari-anime-cloud.web.app/download.html",
+            "softwareVersion": "6.0.0",
+            "inLanguage": "ru",
+            "image": "https://akari-anime-cloud.web.app/og-banner.jpg",
+            "description": "Бесплатный веб-сайт и лаунчер аниме, манги, фильмов, сериалов и мультфильмов без рекламы в 1080p Full HD с комнатами совместного просмотра.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Как установить Akari на Android?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Скачайте файл Akari-Android.apk и откройте его в загрузках. Если телефон попросит разрешение на установку из браузера, включите его. Все будущие обновления можно ставить поверх без удаления приложения."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Почему Windows SmartScreen показывает предупреждение при первом запуске?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Akari — бесплатный независимый проект без платного корпоративного сертификата Microsoft. Нажмите «Подробнее» и «Выполнить в любом случае». Перед запуском вы можете проверить файл на VirusTotal и сверить его SHA-256 с релизом на GitHub."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Нужна ли регистрация, чтобы просто посмотреть аниме?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Нет, на экране входа есть гостевой режим. Аккаунт через Google или почту нужен только для синхронизации закладок между телефоном и ПК, друзей и комнат «Вместе»."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Как установить Akari на iPhone (iOS)?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Откройте akari-anime-cloud.web.app/app/ в Safari, нажмите «Поделиться» и выберите «На экран «Домой»». Также в релизах GitHub собирается Akari-iOS-Unsigned.ipa под AltStore и SideStore."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Как запустить версию для Linux?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Выдайте права на запуск командой chmod +x akari-linux-x86_64 и запустите ./akari-linux-x86_64. По умолчанию включено аппаратное ускорение WebKit (GPU DMA-BUF); на старых драйверах можно задать AKARI_SAFE_RENDER=1."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
     <link rel="icon" type="image/png" href="/avatars/icon-classic.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -722,7 +817,7 @@
             <details>
               <summary>Как установить Akari на iPhone (iOS)?</summary>
               <p>
-                Самый быстрый способ (за 5 секунд, без компьютера и без App Store): откройте <a href="/app/" style="color: var(--accent);">akari-anime-cloud.web.app/app/</a> в Safari, нажмите «Поделиться» (квадрат со стрелкой вверх) и выберите «На экран Домой». Для продвинутых пользователей в релизах GitHub также собирается файл Akari-iOS-Unsigned.ipa под AltStore / SideStore.
+                Самый быстрый способ (за 5 секунд, без компьютера и без App Store): откройте <a href="/app/" style="color: var(--accent);">akari-anime-cloud.web.app/app/</a> в Safari, нажмите «Поделиться» (квадрат со стрелкой вверх) и выберите «На экран «Домой»». Для продвинутых пользователей в релизах GitHub также собирается файл Akari-iOS-Unsigned.ipa под AltStore / SideStore.
               </p>
             </details>
             <details>
@@ -743,6 +838,7 @@
           <a href="https://github.com/gandonio1234/akari" target="_blank" rel="noreferrer">Исходный код на GitHub</a>
           <a href="https://github.com/gandonio1234/akari/releases" target="_blank" rel="noreferrer">История релизов</a>
           <a href="/version.json">version.json</a>
+          <a href="#share" id="shareSiteBtn">Поделиться</a>
         </div>
       </div>
     </footer>
@@ -846,6 +942,22 @@
             stageCap.textContent = sl.caption;
           });
         });
+        var shareBtn = document.getElementById("shareSiteBtn");
+        if (shareBtn) {
+          shareBtn.addEventListener("click", function (e) {
+            e.preventDefault();
+            var url = "https://akari-anime-cloud.web.app/";
+            var text = "Akari — аниме, манга, кино и мультфильмы без рекламы (сайт + Android/Windows/Linux/iOS)";
+            if (navigator.share) {
+              navigator.share({ title: "Akari", text: text, url: url }).catch(function () {});
+            } else if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(url).then(function () {
+                shareBtn.textContent = "Ссылка скопирована";
+                setTimeout(function () { shareBtn.textContent = "Поделиться"; }, 2200);
+              }).catch(function () {});
+            }
+          });
+        }
       })();
     </script>
   </body>
